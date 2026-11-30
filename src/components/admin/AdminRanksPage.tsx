@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { PageId } from '../../types';
+import { databaseService } from '../../services/db/databaseService';
+import { rankService } from '../../services/rankService';
 import { 
   Award, 
   Search, 
@@ -75,8 +77,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۳ ماتریس (سطوح ۱ تا ۳)',
     unlockedLevelsCount: 3,
     leadershipPoolPoints: 0,
-    totalHolders: 1420,
-    activeHolders: 1280
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-2',
@@ -97,8 +99,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۵ ماتریس (سطوح ۱ تا ۵)',
     unlockedLevelsCount: 5,
     leadershipPoolPoints: 0,
-    totalHolders: 640,
-    activeHolders: 590
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-3',
@@ -119,8 +121,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۱۰ ماتریس (سطوح ۱ تا ۱۰)',
     unlockedLevelsCount: 10,
     leadershipPoolPoints: 0,
-    totalHolders: 280,
-    activeHolders: 265
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-4',
@@ -141,8 +143,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۱۵ ماتریس (سطوح ۱ تا ۱۵)',
     unlockedLevelsCount: 15,
     leadershipPoolPoints: 0,
-    totalHolders: 110,
-    activeHolders: 104
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-5',
@@ -163,8 +165,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۲۰ — کامل (هر ۲۰ سطح ماتریس)',
     unlockedLevelsCount: 20,
     leadershipPoolPoints: 0,
-    totalHolders: 42,
-    activeHolders: 41
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-6',
@@ -185,8 +187,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۲۰ — کامل + استخر رهبری (۱۰ امتیاز)',
     unlockedLevelsCount: 20,
     leadershipPoolPoints: 10,
-    totalHolders: 18,
-    activeHolders: 18
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-7',
@@ -207,8 +209,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۲۰ — کامل + استخر رهبری (۲۰ امتیاز)',
     unlockedLevelsCount: 20,
     leadershipPoolPoints: 20,
-    totalHolders: 8,
-    activeHolders: 8
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-8',
@@ -229,8 +231,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۲۰ — کامل + استخر رهبری (۳۰ امتیاز)',
     unlockedLevelsCount: 20,
     leadershipPoolPoints: 30,
-    totalHolders: 4,
-    activeHolders: 4
+    totalHolders: 0,
+    activeHolders: 0
   },
   {
     id: 'rnk-9',
@@ -251,8 +253,8 @@ export const INITIAL_9_RANKS: RankConfig[] = [
     unlockedMatrixLevels: 'تا سطح ۲۰ — کامل + استخر رهبری (۴۰ امتیاز)',
     unlockedLevelsCount: 20,
     leadershipPoolPoints: 40,
-    totalHolders: 2,
-    activeHolders: 2
+    totalHolders: 0,
+    activeHolders: 0
   }
 ];
 
@@ -285,9 +287,72 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
   const [isEditing, setIsEditing] = useState(false);
   const [activeTab, setActiveTab] = useState<'ranks' | 'rules' | 'pool' | 'matrix'>('ranks');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [dbTick, setDbTick] = useState(0);
 
   // Simulated Pool Calculator State
   const [simulatedMonthlyRealizedProfit, setSimulatedMonthlyRealizedProfit] = useState<number>(500000);
+
+  useEffect(() => {
+    const sync = () => setDbTick((t) => t + 1);
+    window.addEventListener('tgex_db_updated', sync);
+    window.addEventListener('tgex_database_updated', sync);
+    window.addEventListener('tgex_rank_upgraded', sync);
+    return () => {
+      window.removeEventListener('tgex_db_updated', sync);
+      window.removeEventListener('tgex_database_updated', sync);
+      window.removeEventListener('tgex_rank_upgraded', sync);
+    };
+  }, []);
+
+  const liveRanks = useMemo(() => {
+    const dbUsers = databaseService.getUsers();
+    const countsByOrder = new Map<number, { total: number; active: number }>();
+
+    for (const u of dbUsers) {
+      const resolved = rankService.getUserCurrentRank({
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        username: u.username,
+        role: 'user',
+        isVerified: true,
+        kycStatus: u.kycStatus,
+        referralCode: u.id,
+        sponsorId: u.sponsorId || 'ROOT',
+        sponsorName: u.sponsorName,
+        placementParentId: u.placementParentId || u.sponsorId || 'ROOT',
+        networkLevel: u.level || 'Level A',
+        rankName: u.rank,
+        activeCapitalUsdt: u.volumeUsdt || 0,
+        directReferralsCount: 0,
+        activeNetworkCount: 0,
+        totalNetworkCount: 0,
+        networkVolumeUsdt: u.volumeUsdt || 0,
+        totalEarningsUsdt: u.totalEarningsUsdt || 0,
+        currentMonthEarningsUsdt: u.currentMonthEarningsUsdt || 0,
+        networkProfitUsdt: u.profitUsdt || 0,
+        tokenBalance: 0,
+        twoFactorEnabled: u.twoFactorEnabled,
+        createdAt: u.registrationDate
+      });
+      const order = resolved?.tierOrder || 1;
+      const prev = countsByOrder.get(order) || { total: 0, active: 0 };
+      prev.total += 1;
+      if (u.accountStatus === 'active') {
+        prev.active += 1;
+      }
+      countsByOrder.set(order, prev);
+    }
+
+    return ranks.map((r) => {
+      const stats = countsByOrder.get(r.rankNumber) || { total: 0, active: 0 };
+      return {
+        ...r,
+        totalHolders: stats.total,
+        activeHolders: stats.active
+      };
+    });
+  }, [ranks, dbTick]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -301,12 +366,12 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
     showToast(`شرایط و امتیازات رتبه ${selectedRank.persianName} با موفقیت ذخیره شد.`);
   };
 
-  const totalHoldersCount = ranks.reduce((acc, r) => acc + r.totalHolders, 0);
-  const totalActiveHoldersCount = ranks.reduce((acc, r) => acc + r.activeHolders, 0);
+  const totalHoldersCount = liveRanks.reduce((acc, r) => acc + r.totalHolders, 0);
+  const totalActiveHoldersCount = liveRanks.reduce((acc, r) => acc + r.activeHolders, 0);
 
   // Leadership Pool (Article 14) Calculation
   const poolFundUsdt = simulatedMonthlyRealizedProfit * 0.03; // 3% of Realized Profit
-  const qualifyingPoolRanks = ranks.filter(r => r.leadershipPoolPoints > 0);
+  const qualifyingPoolRanks = liveRanks.filter(r => r.leadershipPoolPoints > 0);
   const totalPoolPoints = qualifyingPoolRanks.reduce((acc, r) => acc + (r.leadershipPoolPoints * r.activeHolders), 0);
 
   return (
@@ -402,9 +467,9 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
       {activeTab === 'ranks' && (
         <div className="space-y-6">
           
-          {/* 9 Ranks Cards Grid */}
+          {/* 9 Ranks Cards Grid (Live Website User Counts) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
-            {ranks.map((rank) => {
+            {liveRanks.map((rank) => {
               const isSelected = selectedRank?.id === rank.id;
               return (
                 <div 

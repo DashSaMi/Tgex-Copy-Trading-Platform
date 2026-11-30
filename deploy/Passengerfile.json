@@ -1,0 +1,10 @@
+{
+  "app_type": "node",
+  "startup_file": "dist/server.cjs",
+  "environment": "production",
+  "port": 3000,
+  "min_instances": 2,
+  "max_pool_size": 6,
+  "sticky_sessions": true,
+  "friendly_error_pages": false
+}

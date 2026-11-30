@@ -6,7 +6,7 @@ import {
   MOCK_PLACEMENT_INFO,
   getUserNetworkTree 
 } from '../../data/mockData';
-import { databaseService } from '../../services/db/databaseService';
+import { databaseService, formatReferralCode } from '../../services/db/databaseService';
 import { 
   Users, 
   UserCheck, 
@@ -73,13 +73,11 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
   const indirectNet = relationalData ? relationalData.indirectReferralsCount : Math.max(0, totalNet - directNet);
   const activityRate = totalNet > 0 ? ((activeNet / totalNet) * 100).toFixed(1) : '0';
 
-  const userReferralCode = user.referralCode || relationalData?.user?.referralCode || (user.id ? user.id.replace('usr_', '').replace('DX-', '') : '482917635');
-  const referralLink = `https://tgex.com/register?ref=${userReferralCode}`;
+  const userReferralCode = formatReferralCode(user.referralCode || relationalData?.user?.referralCode || user.id || 'DX-482917');
 
   const [copiedCode, setCopiedCode] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
 
-  const copyToClipboard = (text: string, type: 'link' | 'code') => {
+  const copyToClipboard = (text: string) => {
     try {
       if (navigator?.clipboard?.writeText) {
         navigator.clipboard.writeText(text).catch(() => {
@@ -91,13 +89,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     } catch {
       fallbackCopy(text);
     }
-    if (type === 'link') {
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } else {
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
-    }
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const fallbackCopy = (text: string) => {
@@ -398,7 +391,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                 {isRtl ? 'در حال حاضر هیچ کاربری به شبکه شما متصل نشده است' : 'No downline members connected yet'}
               </span>
               <p className="text-[11px] text-slate-500">
-                {isRtl ? 'با اشتراک‌گذاری کد و لینک دعوت خود، کاربران ثبت‌نامی مستقیماً در زیرمجموعه درختی شما قرار خواهند گرفت.' : 'Share your referral code to grow your network.'}
+                {isRtl ? 'با اشتراک‌گذاری کد معرف خود، کاربران ثبت‌نامی مستقیماً در زیرمجموعه درختی شما قرار خواهند گرفت.' : 'Share your referral code to grow your network.'}
               </p>
             </div>
           </div>
@@ -546,8 +539,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                 REF
               </div>
               <div className="min-w-0">
-                <h3 className="text-sm font-bold text-white truncate">{isRtl ? 'کد معرف و لینک دعوت شما' : 'Your Referral & Invite Link'}</h3>
-                <span className="text-[11px] text-slate-400 truncate block">{isRtl ? 'مشخصات اختصاصی دعوت شما' : 'Your exclusive invitation details'}</span>
+                <h3 className="text-sm font-bold text-white truncate">{isRtl ? 'کد معرف اختصاصی شما' : 'Your Referral Code'}</h3>
+                <span className="text-[11px] text-slate-400 truncate block">{isRtl ? 'مشخصات اختصاصی دعوت شما' : 'Your exclusive referral details'}</span>
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 text-xs font-bold font-mono shrink-0">
@@ -569,33 +562,11 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                 />
                 <button
                   type="button"
-                  onClick={() => copyToClipboard(activeUser.referralCode, 'code')}
+                  onClick={() => copyToClipboard(activeUser.referralCode)}
                   className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 border border-white/10 transition cursor-pointer"
                 >
                   {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-300" />}
                   <span>{copiedCode ? (isRtl ? 'کپی شد' : 'Copied') : (isRtl ? 'کپی کد' : 'Copy Code')}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Direct Referral Link Row with Copy Button */}
-            <div className="space-y-1.5 min-w-0">
-              <span className="text-slate-400 text-[11px] block">{isRtl ? 'لینک دعوت اختصاصی شما:' : 'Your Direct Invite Link:'}</span>
-              <div className="flex items-center gap-2 min-w-0">
-                <input
-                  type="text"
-                  readOnly
-                  value={referralLink}
-                  dir="ltr"
-                  className="w-full min-w-0 bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-xs font-mono text-cyan-300 focus:outline-none truncate"
-                />
-                <button
-                  type="button"
-                  onClick={() => copyToClipboard(referralLink, 'link')}
-                  className="px-3.5 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition cursor-pointer"
-                >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5 text-white" />}
-                  <span>{copiedLink ? (isRtl ? 'کپی شد' : 'Copied') : (isRtl ? 'کپی لینک' : 'Copy Link')}</span>
                 </button>
               </div>
             </div>
@@ -610,8 +581,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed pt-2 border-t border-white/5">
               {isRtl 
-                ? 'کلیه کاربرانی که با کد معرف یا لینک دعوت شما ثبت‌نام نمایند، به طور مستقیم و خودکار در ساختار زیرمجموعه شما قرار می‌گیرند.'
-                : 'All users registered with your referral code or link are automatically connected directly under your hierarchy tree.'}
+                ? 'کلیه کاربرانی که با کد معرف شما ثبت‌نام نمایند، به طور مستقیم و خودکار در ساختار زیرمجموعه شما قرار می‌گیرند.'
+                : 'All users registered with your referral code are automatically connected directly under your hierarchy tree.'}
             </p>
           </div>
         </div>

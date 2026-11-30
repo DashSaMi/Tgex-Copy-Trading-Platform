@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { DashboardTab, User, PageId } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
@@ -49,6 +50,15 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   const { t, dir, language } = useLanguage();
   const isFa = language === 'fa';
 
+  useEffect(() => {
+    if (!isOpenMobile) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpenMobile]);
+
   const navGroups: {
     groupLabel: string;
     items: { id: DashboardTab; label: string; icon: any; count?: string | number }[];
@@ -96,9 +106,9 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
 
   const renderSidebarContent = (collapsed: boolean) => {
     return (
-      <div className="h-full flex flex-col justify-between px-3 py-4 text-slate-200 select-none" dir={dir}>
+      <div className="h-full min-h-0 flex flex-col justify-between px-3 py-4 text-slate-200 select-none" dir={dir}>
         {/* Top Section */}
-        <div className="space-y-4 overflow-y-auto overflow-x-visible pr-0.5">
+        <div className="flex-1 min-h-0 space-y-4 overflow-y-auto overflow-x-visible pr-0.5">
           {/* Header Row */}
           <div className="flex items-center justify-between px-1">
             {collapsed ? (
@@ -240,7 +250,7 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
         </div>
 
         {/* Bottom Actions */}
-        <div className="pt-3 border-t border-white/[0.07] space-y-1">
+        <div className="shrink-0 pt-3 border-t border-white/[0.07] space-y-1">
           {collapsed ? (
             <>
               <div className="relative group flex justify-center">
@@ -316,33 +326,36 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
         </div>
       </aside>
 
-      {/* Mobile & Tablet Slide-Over Drawer */}
-      <AnimatePresence>
-        {isOpenMobile && (
-          <div className="fixed inset-0 z-[9999] md:hidden">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.18 }}
-              onClick={onCloseMobile}
-              className="fixed inset-0 bg-[#05070A]/85 backdrop-blur-md z-[9998]"
-            />
+      {/* Mobile & Tablet Slide-Over Drawer (Portaled to document.body so height is strictly screen 100dvh, never page height) */}
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+          {isOpenMobile && (
+            <div className="fixed inset-0 z-[99999] md:hidden">
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.18 }}
+                onClick={onCloseMobile}
+                className="fixed inset-0 bg-[#05070A]/85 backdrop-blur-md z-[99998]"
+              />
 
-            <motion.div
-              initial={{ x: dir === 'rtl' ? '100%' : '-100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: dir === 'rtl' ? '100%' : '-100%' }}
-              transition={{ type: 'spring', damping: 30, stiffness: 320 }}
-              className={`fixed top-0 bottom-0 ${
-                dir === 'rtl' ? 'right-0 border-l' : 'left-0 border-r'
-              } w-72 max-w-[85vw] bg-[#080C14] border-white/10 shadow-2xl overflow-y-auto z-[9999]`}
-            >
-              {renderSidebarContent(false)}
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+              <motion.div
+                initial={{ x: dir === 'rtl' ? '100%' : '-100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: dir === 'rtl' ? '100%' : '-100%' }}
+                transition={{ type: 'spring', damping: 30, stiffness: 320 }}
+                className={`fixed top-0 bottom-0 ${
+                  dir === 'rtl' ? 'right-0 border-l' : 'left-0 border-r'
+                } w-72 max-w-[85vw] h-[100dvh] max-h-[100dvh] bg-[#080C14] border-white/10 shadow-2xl overflow-hidden flex flex-col z-[99999]`}
+              >
+                {renderSidebarContent(false)}
+              </motion.div>
+            </div>
+          )}
+        </AnimatePresence>,
+        document.body
+      )}
     </>
   );
 };

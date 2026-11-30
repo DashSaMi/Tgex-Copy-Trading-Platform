@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { PageId } from '../../types';
+import { databaseService, LEVEL_COMMISSION_RATES } from '../../services/db/databaseService';
 import { 
   DollarSign, 
   Layers, 
@@ -29,38 +30,54 @@ interface CommissionLevelConfig {
   tierGroup: string;
 }
 
-const INITIAL_COMMISSIONS: CommissionLevelConfig[] = [
-  { letter: 'A', levelNumber: 1, ratePercent: 3.00, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 54200, pendingPayoutUsdt: 2400, tierGroup: 'پایه‌ای' },
-  { letter: 'B', levelNumber: 2, ratePercent: 2.00, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 38100, pendingPayoutUsdt: 1650, tierGroup: 'پایه‌ای' },
-  { letter: 'C', levelNumber: 3, ratePercent: 1.60, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 29400, pendingPayoutUsdt: 1200, tierGroup: 'پایه‌ای' },
-  { letter: 'D', levelNumber: 4, ratePercent: 1.20, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 22800, pendingPayoutUsdt: 950, tierGroup: 'پایه‌ای' },
-  { letter: 'E', levelNumber: 5, ratePercent: 0.90, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 17500, pendingPayoutUsdt: 740, tierGroup: 'توسعه' },
-  { letter: 'F', levelNumber: 6, ratePercent: 0.80, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 14600, pendingPayoutUsdt: 610, tierGroup: 'توسعه' },
-  { letter: 'G', levelNumber: 7, ratePercent: 0.70, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 12300, pendingPayoutUsdt: 520, tierGroup: 'توسعه' },
-  { letter: 'H', levelNumber: 8, ratePercent: 0.60, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 10400, pendingPayoutUsdt: 440, tierGroup: 'توسعه' },
-  { letter: 'I', levelNumber: 9, ratePercent: 0.50, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 8900, pendingPayoutUsdt: 380, tierGroup: 'رهبری' },
-  { letter: 'J', levelNumber: 10, ratePercent: 0.45, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 7800, pendingPayoutUsdt: 320, tierGroup: 'رهبری' },
-  { letter: 'K', levelNumber: 11, ratePercent: 0.40, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 6700, pendingPayoutUsdt: 270, tierGroup: 'رهبری' },
-  { letter: 'L', levelNumber: 12, ratePercent: 0.35, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 5600, pendingPayoutUsdt: 230, tierGroup: 'رهبری' },
-  { letter: 'M', levelNumber: 13, ratePercent: 0.30, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 4500, pendingPayoutUsdt: 190, tierGroup: 'مدیریتی' },
-  { letter: 'N', levelNumber: 14, ratePercent: 0.25, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 3700, pendingPayoutUsdt: 150, tierGroup: 'مدیریتی' },
-  { letter: 'O', levelNumber: 15, ratePercent: 0.25, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 3200, pendingPayoutUsdt: 130, tierGroup: 'مدیریتی' },
-  { letter: 'P', levelNumber: 16, ratePercent: 0.20, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 2500, pendingPayoutUsdt: 100, tierGroup: 'مدیریتی' },
-  { letter: 'Q', levelNumber: 17, ratePercent: 0.20, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 2100, pendingPayoutUsdt: 80, tierGroup: 'حاکمیتی' },
-  { letter: 'R', levelNumber: 18, ratePercent: 0.15, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 1600, pendingPayoutUsdt: 60, tierGroup: 'حاکمیتی' },
-  { letter: 'S', levelNumber: 19, ratePercent: 0.10, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 1100, pendingPayoutUsdt: 40, tierGroup: 'حاکمیتی' },
-  { letter: 'T', levelNumber: 20, ratePercent: 0.05, status: 'active', effectiveDate: '2026-01-01', updatedBy: 'super.admin@tgex.io', totalDistributedUsdt: 600, pendingPayoutUsdt: 20, tierGroup: 'حاکمیتی' }
-];
+const buildLiveCommissions = (): CommissionLevelConfig[] => {
+  const rel = databaseService.getRelative20LevelsForUser('DX-482917');
+  const pendingWithdrawals = databaseService
+    .getWithdrawalRequests()
+    .filter(w => w.status === 'pending')
+    .reduce((acc, w) => acc + (w.amountUsdt || 0), 0);
+
+  return LEVEL_COMMISSION_RATES.map((def, idx) => {
+    const levelStat = rel.levels[idx];
+    const earned = levelStat?.commissionEarnedUsdt || 0;
+    return {
+      letter: def.letter,
+      levelNumber: def.levelNumber,
+      ratePercent: def.rate,
+      status: 'active',
+      effectiveDate: new Date().toISOString().slice(0, 10),
+      updatedBy: 'callex-sync@tgex.io',
+      totalDistributedUsdt: earned,
+      pendingPayoutUsdt: idx === 0 ? Math.round(pendingWithdrawals * 100) / 100 : 0,
+      tierGroup: def.tierGroup.split(' ')[0]
+    };
+  });
+};
 
 export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => void }> = () => {
-  const [commissions, setCommissions] = useState<CommissionLevelConfig[]>(INITIAL_COMMISSIONS);
+  const [commissions, setCommissions] = useState<CommissionLevelConfig[]>(() => buildLiveCommissions());
   const [editingLetter, setEditingLetter] = useState<string | null>(null);
   const [newRate, setNewRate] = useState<number>(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isSettling, setIsSettling] = useState(false);
 
-  const totalDistributed = commissions.reduce((acc, c) => acc + c.totalDistributedUsdt, 0);
-  const totalPending = commissions.reduce((acc, c) => acc + c.pendingPayoutUsdt, 0);
+  const refreshFromDb = useCallback(() => {
+    setCommissions(buildLiveCommissions());
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener('tgex_db_updated', refreshFromDb);
+    window.addEventListener('tgex_database_updated', refreshFromDb);
+    window.addEventListener('tgex_withdrawals_updated', refreshFromDb);
+    return () => {
+      window.removeEventListener('tgex_db_updated', refreshFromDb);
+      window.removeEventListener('tgex_database_updated', refreshFromDb);
+      window.removeEventListener('tgex_withdrawals_updated', refreshFromDb);
+    };
+  }, [refreshFromDb]);
+
+  const totalDistributed = Math.round(commissions.reduce((acc, c) => acc + c.totalDistributedUsdt, 0) * 100) / 100;
+  const totalPending = Math.round(commissions.reduce((acc, c) => acc + c.pendingPayoutUsdt, 0) * 100) / 100;
   const totalPercentage = commissions.reduce((acc, c) => acc + (c.status === 'active' ? c.ratePercent : 0), 0);
 
   const showToast = (msg: string) => {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import adSticker1 from '../../assets/images/ad_sticker_1.jpg';
 import adSticker2 from '../../assets/images/ad_sticker_2.jpg';
 import adSticker3 from '../../assets/images/ad_sticker_3.jpg';
@@ -17,6 +17,7 @@ function localizeStickerUrl(url: string): string {
   }
   return url;
 }
+
 import { 
   Megaphone, 
   Paintbrush, 
@@ -24,21 +25,13 @@ import {
   Image as ImageIcon, 
   Share2, 
   Save, 
-  Trash2, 
-  Undo, 
   Plus, 
   Maximize2, 
   Minimize2,
   Sparkles, 
-  Eye, 
-  Copy, 
   Check, 
   X,
-  FileSpreadsheet,
-  Palette,
-  Layers,
-  Download,
-  RotateCcw
+  FileSpreadsheet
 } from 'lucide-react';
 
 interface TextElement {
@@ -46,6 +39,7 @@ interface TextElement {
   text: string;
   x: number; // 0 to 1280
   y: number; // 0 to 720
+  width?: number; // fixed logical box width in 1280px space
   color: string;
   fontSize: number;
 }
@@ -66,15 +60,20 @@ interface AdCanvasPageProps {
 
 const CANVAS_WIDTH = 1280;
 const CANVAS_HEIGHT = 720;
+const DEFAULT_TEXT_BOX_WIDTH = 440;
+
+const clamp = (val: number, min: number, max: number) => Math.max(min, Math.min(max, val));
 
 export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShared = false }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const boardWrapperRef = useRef<HTMLDivElement | null>(null);
 
+  const [stageScale, setStageScale] = useState(1);
   const [isDrawing, setIsDrawing] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  
+  const [confirmClear, setConfirmClear] = useState(false);
+
   // Paint tool settings
   const [brushColor, setBrushColor] = useState('#3b82f6');
   const [brushSize, setBrushSize] = useState(5);
@@ -83,6 +82,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   // Dynamic board elements
   const [texts, setTexts] = useState<TextElement[]>([]);
   const [images, setImages] = useState<ImageElement[]>([]);
+  const [selectedElement, setSelectedElement] = useState<{ id: string; type: 'text' | 'image' } | null>(null);
 
   // Input states for creating elements
   const [newText, setNewText] = useState('');
@@ -90,72 +90,210 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   const [newTextSize, setNewTextSize] = useState(24);
   const [imageUrlInput, setImageUrlInput] = useState('');
 
-  // Dragging states
-  const [activeDragId, setActiveDragId] = useState<string | null>(null);
-  const [activeDragType, setActiveDragType] = useState<'text' | 'image' | null>(null);
-  const [dragOffset, setDragOffset] = useState({ x: 0, y: 0 });
+  // Dragging & corner resizing states (in logical 1280x720 coordinates)
+  const [interaction, setInteraction] = useState<{
+    mode: 'drag' | 'resize';
+    id: string;
+    type: 'text' | 'image';
+    offsetX: number;
+    offsetY: number;
+    startX: number;
+    startY: number;
+    startWidth: number;
+    startHeight: number;
+  } | null>(null);
+
+  const boardKey = (userId || '').trim();
+  const getBoardStorageKey = (id: string) => `tgex_user_board_${id}`;
 
   // Share, copy, and save status states
   const [copied, setCopied] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [boardNotFound, setBoardNotFound] = useState(false);
+  const [isLoadingBoard, setIsLoadingBoard] = useState(false);
   const [boardTitle, setBoardTitle] = useState('پیشنهاد فوق‌العاده سرمایه‌گذاری تریدرهای حرفه‌ای TGEX');
 
-  // Load saved state
-  useEffect(() => {
-    // Try multiple keys for maximum reliability
-    const saved = localStorage.getItem(`tgex_user_board_${userId}`) || localStorage.getItem('tgex_user_board_default');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (parsed.texts && Array.isArray(parsed.texts)) setTexts(parsed.texts);
-        if (parsed.images && Array.isArray(parsed.images)) {
-          setImages(
-            parsed.images.map((img: ImageElement) => ({
-              ...img,
-              url: localizeStickerUrl(img.url)
-            }))
-          );
-        }
-        if (parsed.title) setBoardTitle(parsed.title);
-        
-        // Restore canvas drawing
-        if (parsed.canvasImage && canvasRef.current) {
-          const ctx = canvasRef.current.getContext('2d');
-          if (ctx) {
-            const img = new Image();
-            img.crossOrigin = 'anonymous';
-            img.onload = () => {
-              ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-              ctx.drawImage(img, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-            };
-            img.src = parsed.canvasImage;
-          }
-        }
-      } catch (err) {
-        console.error('Error parsing saved board', err);
+  // Keep stage scale strictly proportional to container width across mobile/tablet/desktop/fullscreen
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    const updateScale = () => {
+      const width = el.getBoundingClientRect().width;
+      if (width > 0) {
+        setStageScale(width / CANVAS_WIDTH);
       }
-    } else if (!isPublicShared) {
-      // Seed rich 16:9 defaults
+    };
+
+    updateScale();
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateScale);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateScale);
+    return () => window.removeEventListener('resize', updateScale);
+  }, [isFullscreen]);
+
+  // Load saved state strictly scoped to this specific userId (no shared default fallback)
+  useEffect(() => {
+    let cancelled = false;
+
+    const clearCanvasSurface = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+      }
+    };
+
+    const applyBoardData = (parsed: any) => {
+      if (cancelled || !parsed) return;
+      setBoardNotFound(false);
+
+      if (Array.isArray(parsed.texts)) {
+        setTexts(
+          parsed.texts.map((t: TextElement) => {
+            const boxW = clamp(t.width || DEFAULT_TEXT_BOX_WIDTH, 140, CANVAS_WIDTH - 40);
+            return {
+              ...t,
+              width: boxW,
+              x: clamp(t.x ?? 80, 0, CANVAS_WIDTH - boxW),
+              y: clamp(t.y ?? 80, 0, CANVAS_HEIGHT - 56)
+            };
+          })
+        );
+      } else {
+        setTexts([]);
+      }
+
+      if (Array.isArray(parsed.images)) {
+        setImages(
+          parsed.images.map((img: ImageElement) => {
+            const w = clamp(img.width || 240, 64, CANVAS_WIDTH - 20);
+            const h = clamp(img.height || w, 64, CANVAS_HEIGHT - 20);
+            return {
+              ...img,
+              url: localizeStickerUrl(img.url),
+              width: w,
+              height: h,
+              x: clamp(img.x ?? 80, 0, CANVAS_WIDTH - w),
+              y: clamp(img.y ?? 80, 0, CANVAS_HEIGHT - h)
+            };
+          })
+        );
+      } else {
+        setImages([]);
+      }
+
+      if (typeof parsed.title === 'string' && parsed.title.trim()) {
+        setBoardTitle(parsed.title);
+      }
+
+      if (parsed.canvasImage && canvasRef.current) {
+        const ctx = canvasRef.current.getContext('2d');
+        if (ctx) {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            if (cancelled) return;
+            ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+            ctx.drawImage(img, 0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+          };
+          img.src = parsed.canvasImage;
+        }
+      } else {
+        clearCanvasSurface();
+      }
+    };
+
+    const seedCreatorBoard = () => {
+      if (cancelled) return;
+      setBoardNotFound(false);
+      clearCanvasSurface();
       setTexts([
-        { id: 't1', text: '📊 بازدهی میانگین ماهانه کپی تریدینگ: ۴۲٪', x: 80, y: 80, color: '#10b981', fontSize: 32 },
-        { id: 't2', text: '🚀 به شبکه پیشرفته و سودآور ۲۰ لایه‌ای TGEX بپیوندید', x: 80, y: 170, color: '#3b82f6', fontSize: 26 },
-        { id: 't3', text: 'کد دعوت انحصاری من: DX-482917', x: 80, y: 250, color: '#f59e0b', fontSize: 24 }
+        { id: 't1', text: '📊 بازدهی میانگین ماهانه کپی تریدینگ: ۴۲٪', x: 80, y: 80, width: 640, color: '#10b981', fontSize: 32 },
+        { id: 't2', text: '🚀 به شبکه پیشرفته و سودآور ۲۰ لایه‌ای TGEX بپیوندید', x: 80, y: 175, width: 640, color: '#3b82f6', fontSize: 26 },
+        { id: 't3', text: boardKey ? `شناسه بورد اختصاصی من: ${boardKey}` : 'بورد اختصاصی کپی تریدینگ TGEX', x: 80, y: 265, width: 560, color: '#f59e0b', fontSize: 24 }
       ]);
       setImages([
         { id: 'img1', url: adSticker3, x: 860, y: 80, width: 320, height: 320 }
       ]);
-    } else {
-      // Shared page with general template
-      setTexts([
-        { id: 't1', text: '📈 سیستم هوشمند کپی تریدینگ TGEX Live', x: 80, y: 90, color: '#3b82f6', fontSize: 34 },
-        { id: 't2', text: 'بدون نیاز به دانش قبلی، سود تریدرهای درجه یک را کپی کنید.', x: 80, y: 180, color: '#e2e8f0', fontSize: 26 },
-        { id: 't3', text: 'پاداش مستقیم ۲ لایه‌ای و تا ۲۰ لایه کارمزد معاملاتی ماتریسی', x: 80, y: 260, color: '#a78bfa', fontSize: 22 }
-      ]);
-      setImages([
-        { id: 'img1', url: adSticker2, x: 880, y: 90, width: 300, height: 300 }
-      ]);
+    };
+
+    if (!boardKey) {
+      clearCanvasSurface();
+      setTexts([]);
+      setImages([]);
+      if (isPublicShared) setBoardNotFound(true);
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [userId, isPublicShared]);
+
+    let localParsed: any = null;
+    try {
+      const saved = localStorage.getItem(getBoardStorageKey(boardKey));
+      if (saved) {
+        localParsed = JSON.parse(saved);
+        applyBoardData(localParsed);
+      }
+    } catch (err) {
+      console.error('Error parsing local saved board', err);
+    }
+
+    const loadRemoteBoard = async () => {
+      setIsLoadingBoard(true);
+      try {
+        const res = await fetch(`/api/ad-boards/${encodeURIComponent(boardKey)}`, {
+          cache: 'no-store'
+        });
+        if (cancelled) return;
+
+        if (res.ok) {
+          const json = await res.json();
+          if (cancelled) return;
+          if (json?.success && json.board) {
+            const remoteTime = json.board.updatedAt ? Date.parse(json.board.updatedAt) : 0;
+            const localTime = localParsed?.updatedAt ? Date.parse(localParsed.updatedAt) : 0;
+
+            if (!localParsed || (isPublicShared ? remoteTime >= localTime : remoteTime > localTime)) {
+              applyBoardData(json.board);
+              try {
+                localStorage.setItem(getBoardStorageKey(boardKey), JSON.stringify(json.board));
+              } catch {
+                // ignore storage quota errors
+              }
+            }
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn('Could not load remote ad board, using local copy if available:', err);
+      } finally {
+        if (!cancelled) setIsLoadingBoard(false);
+      }
+
+      if (cancelled || localParsed) return;
+
+      if (!isPublicShared) {
+        seedCreatorBoard();
+      } else {
+        clearCanvasSurface();
+        setTexts([]);
+        setImages([]);
+        setBoardNotFound(true);
+      }
+    };
+
+    loadRemoteBoard();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [boardKey, isPublicShared]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -186,42 +324,48 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
     }
   };
 
-  // Canvas drawing coordinate mapper
-  const getEventCoords = (
-    e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>, 
-    canvas: HTMLCanvasElement
-  ) => {
-    const rect = canvas.getBoundingClientRect();
-    const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
-    const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
-    
-    const x = ((clientX - rect.left) / rect.width) * CANVAS_WIDTH;
-    const y = ((clientY - rect.top) / rect.height) * CANVAS_HEIGHT;
-    return { x: Math.max(0, Math.min(CANVAS_WIDTH, x)), y: Math.max(0, Math.min(CANVAS_HEIGHT, y)) };
+  // Map pointer position into logical 1280x720 coordinate space
+  const getLogicalCoords = (clientX: number, clientY: number) => {
+    const container = containerRef.current;
+    if (!container) return { x: 0, y: 0 };
+    const rect = container.getBoundingClientRect();
+    const x = ((clientX - rect.left) / (rect.width || 1)) * CANVAS_WIDTH;
+    const y = ((clientY - rect.top) / (rect.height || 1)) * CANVAS_HEIGHT;
+    return {
+      x: clamp(x, 0, CANVAS_WIDTH),
+      y: clamp(y, 0, CANVAS_HEIGHT)
+    };
   };
 
-  // Drawing Events
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
+  // Freehand Canvas Pointer Events
+  const startDrawing = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (isPublicShared) return;
+    setSelectedElement(null);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const coords = getEventCoords(e, canvas);
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unavailable
+    }
+
+    const coords = getLogicalCoords(e.clientX, e.clientY);
     ctx.beginPath();
     ctx.moveTo(coords.x, coords.y);
     setIsDrawing(true);
   };
 
-  const draw = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
+  const draw = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isDrawing || isPublicShared) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const coords = getEventCoords(e, canvas);
+    const coords = getLogicalCoords(e.clientX, e.clientY);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = brushSize;
@@ -230,18 +374,29 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
     ctx.stroke();
   };
 
-  const stopDrawing = () => {
-    setIsDrawing(false);
-  };
-
-  const clearCanvas = () => {
-    if (window.confirm('آیا از پاک کردن کامل نقاشی روی بورد اطمینان دارید؟')) {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+  const stopDrawing = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (isDrawing) {
+      setIsDrawing(false);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
       }
     }
+  };
+
+  const handleClearCanvas = () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      setTimeout(() => setConfirmClear(false), 3500);
+      return;
+    }
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+    }
+    setConfirmClear(false);
   };
 
   // Add Custom Elements
@@ -249,116 +404,190 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
     e.preventDefault();
     if (!newText.trim()) return;
 
+    const boxW = Math.min(540, Math.max(260, newText.trim().length * (newTextSize * 0.65) + 48));
     const newEl: TextElement = {
       id: `text_${Date.now()}`,
       text: newText,
-      x: 120,
+      x: clamp(120, 0, CANVAS_WIDTH - boxW),
       y: 200,
+      width: boxW,
       color: newTextColor,
       fontSize: newTextSize
     };
 
     setTexts(prev => [...prev, newEl]);
+    setSelectedElement({ id: newEl.id, type: 'text' });
     setNewText('');
   };
 
   const addImageElement = (e: React.FormEvent) => {
     e.preventDefault();
     const url = imageUrlInput.trim() || adSticker2;
-    
-    const newEl: ImageElement = {
-      id: `img_${Date.now()}`,
-      url: url,
-      x: 400,
-      y: 180,
-      width: 240,
-      height: 240
+
+    const createWithSize = (w: number, h: number) => {
+      const newEl: ImageElement = {
+        id: `img_${Date.now()}`,
+        url,
+        x: clamp(Math.round((CANVAS_WIDTH - w) / 2), 0, CANVAS_WIDTH - w),
+        y: clamp(Math.round((CANVAS_HEIGHT - h) / 2), 0, CANVAS_HEIGHT - h),
+        width: w,
+        height: h
+      };
+      setImages(prev => [...prev, newEl]);
+      setSelectedElement({ id: newEl.id, type: 'image' });
     };
 
-    setImages(prev => [...prev, newEl]);
+    const probe = new Image();
+    probe.crossOrigin = 'anonymous';
+    probe.onload = () => {
+      const natW = probe.naturalWidth || 240;
+      const natH = probe.naturalHeight || 240;
+      const targetW = 260;
+      const targetH = clamp(Math.round(targetW * (natH / natW)), 80, 520);
+      createWithSize(targetW, targetH);
+    };
+    probe.onerror = () => {
+      createWithSize(240, 240);
+    };
+    probe.src = url;
     setImageUrlInput('');
   };
 
-  // Drag and drop in 16:9 coordinate space
-  const handleElementMouseDown = (
-    e: React.MouseEvent | React.TouchEvent, 
-    id: string, 
-    type: 'text' | 'image'
+  // Pointer Drag & Corner Resize in strict 1280x720 coordinate space
+  const startElementInteraction = (
+    e: React.PointerEvent,
+    id: string,
+    type: 'text' | 'image',
+    mode: 'drag' | 'resize'
   ) => {
     if (isPublicShared) return;
-    
-    const container = containerRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    
-    const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
-    const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
-    
-    const currX = ((clientX - rect.left) / rect.width) * CANVAS_WIDTH;
-    const currY = ((clientY - rect.top) / rect.height) * CANVAS_HEIGHT;
+    e.stopPropagation();
 
-    setActiveDragId(id);
-    setActiveDragType(type);
+    try {
+      containerRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if pointer capture unavailable
+    }
 
-    let elementX = 0;
-    let elementY = 0;
+    const coords = getLogicalCoords(e.clientX, e.clientY);
+    setSelectedElement({ id, type });
 
     if (type === 'text') {
       const el = texts.find(t => t.id === id);
-      if (el) {
-        elementX = el.x;
-        elementY = el.y;
-      }
+      if (!el) return;
+      const currentW = el.width || DEFAULT_TEXT_BOX_WIDTH;
+      setInteraction({
+        mode,
+        id,
+        type,
+        offsetX: coords.x - el.x,
+        offsetY: coords.y - el.y,
+        startX: coords.x,
+        startY: coords.y,
+        startWidth: currentW,
+        startHeight: el.fontSize
+      });
     } else {
       const el = images.find(img => img.id === id);
-      if (el) {
-        elementX = el.x;
-        elementY = el.y;
+      if (!el) return;
+      setInteraction({
+        mode,
+        id,
+        type,
+        offsetX: coords.x - el.x,
+        offsetY: coords.y - el.y,
+        startX: coords.x,
+        startY: coords.y,
+        startWidth: el.width,
+        startHeight: el.height
+      });
+    }
+  };
+
+  const handleContainerPointerMove = (e: React.PointerEvent) => {
+    if (!interaction || isPublicShared) return;
+    const coords = getLogicalCoords(e.clientX, e.clientY);
+
+    if (interaction.mode === 'drag') {
+      if (interaction.type === 'text') {
+        setTexts(prev =>
+          prev.map(t => {
+            if (t.id !== interaction.id) return t;
+            const boxW = t.width || DEFAULT_TEXT_BOX_WIDTH;
+            const maxX = Math.max(0, CANVAS_WIDTH - boxW);
+            const maxY = Math.max(0, CANVAS_HEIGHT - 56);
+            return {
+              ...t,
+              x: clamp(Math.round(coords.x - interaction.offsetX), 0, maxX),
+              y: clamp(Math.round(coords.y - interaction.offsetY), 0, maxY)
+            };
+          })
+        );
+      } else {
+        setImages(prev =>
+          prev.map(img => {
+            if (img.id !== interaction.id) return img;
+            const maxX = Math.max(0, CANVAS_WIDTH - img.width);
+            const maxY = Math.max(0, CANVAS_HEIGHT - img.height);
+            return {
+              ...img,
+              x: clamp(Math.round(coords.x - interaction.offsetX), 0, maxX),
+              y: clamp(Math.round(coords.y - interaction.offsetY), 0, maxY)
+            };
+          })
+        );
+      }
+    } else {
+      // Corner resize mode
+      const dx = coords.x - interaction.startX;
+      const dy = coords.y - interaction.startY;
+      if (interaction.type === 'image') {
+        setImages(prev =>
+          prev.map(img => {
+            if (img.id !== interaction.id) return img;
+            const newW = clamp(Math.round(interaction.startWidth + dx), 64, CANVAS_WIDTH - img.x);
+            const newH = clamp(Math.round(interaction.startHeight + dy), 64, CANVAS_HEIGHT - img.y);
+            return { ...img, width: newW, height: newH };
+          })
+        );
+      } else {
+        setTexts(prev =>
+          prev.map(t => {
+            if (t.id !== interaction.id) return t;
+            const newW = clamp(Math.round(interaction.startWidth + dx), 140, CANVAS_WIDTH - t.x);
+            return { ...t, width: newW };
+          })
+        );
       }
     }
-
-    setDragOffset({
-      x: currX - elementX,
-      y: currY - elementY
-    });
   };
 
-  const handleContainerMouseMove = (e: React.MouseEvent | React.TouchEvent) => {
-    if (!activeDragId || !activeDragType) return;
-    const container = containerRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    
-    const clientX = 'touches' in e ? e.touches[0].clientX : e.clientX;
-    const clientY = 'touches' in e ? e.touches[0].clientY : e.clientY;
-    
-    const currX = ((clientX - rect.left) / rect.width) * CANVAS_WIDTH;
-    const currY = ((clientY - rect.top) / rect.height) * CANVAS_HEIGHT;
-
-    const newX = Math.max(10, Math.min(CANVAS_WIDTH - 80, currX - dragOffset.x));
-    const newY = Math.max(10, Math.min(CANVAS_HEIGHT - 60, currY - dragOffset.y));
-
-    if (activeDragType === 'text') {
-      setTexts(prev => prev.map(t => t.id === activeDragId ? { ...t, x: newX, y: newY } : t));
-    } else {
-      setImages(prev => prev.map(img => img.id === activeDragId ? { ...img, x: newX, y: newY } : img));
+  const handleInteractionEnd = (e?: React.PointerEvent) => {
+    if (e) {
+      try {
+        if (containerRef.current?.hasPointerCapture(e.pointerId)) {
+          containerRef.current.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
     }
-  };
-
-  const handleDragEnd = () => {
-    setActiveDragId(null);
-    setActiveDragType(null);
+    setInteraction(null);
   };
 
   const removeText = (id: string) => {
     setTexts(prev => prev.filter(t => t.id !== id));
+    if (selectedElement?.id === id) setSelectedElement(null);
   };
 
   const removeImage = (id: string) => {
     setImages(prev => prev.filter(img => img.id !== id));
+    if (selectedElement?.id === id) setSelectedElement(null);
   };
 
-  const handleSaveBoard = () => {
+  const persistCurrentBoard = async (): Promise<boolean> => {
+    if (!boardKey) return false;
+
     let canvasImage = '';
     const canvas = canvasRef.current;
     if (canvas) {
@@ -370,6 +599,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
     }
 
     const dataToSave = {
+      ownerId: boardKey,
       texts,
       images,
       title: boardTitle,
@@ -377,12 +607,27 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
       updatedAt: new Date().toISOString()
     };
 
-    const serialized = JSON.stringify(dataToSave);
-    if (userId) {
-      localStorage.setItem(`tgex_user_board_${userId}`, serialized);
+    try {
+      localStorage.setItem(getBoardStorageKey(boardKey), JSON.stringify(dataToSave));
+    } catch (err) {
+      console.warn('LocalStorage save warning:', err);
     }
-    localStorage.setItem('tgex_user_board_default', serialized);
 
+    try {
+      const res = await fetch(`/api/ad-boards/${encodeURIComponent(boardKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(dataToSave)
+      });
+      return res.ok;
+    } catch (err) {
+      console.warn('Remote AdBoard save warning:', err);
+      return false;
+    }
+  };
+
+  const handleSaveBoard = async () => {
+    await persistCurrentBoard();
     setSavedSuccess(true);
     setTimeout(() => {
       setSavedSuccess(false);
@@ -390,15 +635,37 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   };
 
   const getShareLink = () => {
-    return `${window.location.origin}?shareAds=${userId}`;
+    return `${window.location.origin}/?shareAds=${encodeURIComponent(boardKey)}`;
   };
 
-  const handleCopyLink = () => {
+  const handleCopyLink = async () => {
+    // Persist the creator's exact current board before copying so the public link always shows this user's board
+    await persistCurrentBoard();
     const link = getShareLink();
-    navigator.clipboard.writeText(link).then(() => {
+    const onDone = () => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
-    });
+    };
+    const fallbackCopy = () => {
+      const ta = document.createElement('textarea');
+      ta.value = link;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      document.body.removeChild(ta);
+      onDone();
+    };
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(link).then(onDone).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
   };
 
   const STICKERS = [
@@ -411,13 +678,14 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   const handleAddSticker = (url: string) => {
     const newEl: ImageElement = {
       id: `img_${Date.now()}`,
-      url: url,
+      url,
       x: 480,
       y: 200,
       width: 220,
       height: 220
     };
     setImages(prev => [...prev, newEl]);
+    setSelectedElement({ id: newEl.id, type: 'image' });
   };
 
   return (
@@ -542,10 +810,14 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
 
               <button
                 type="button"
-                onClick={clearCanvas}
-                className="py-1.5 px-2 rounded-xl text-[10px] font-bold bg-rose-950/40 text-rose-300 border border-rose-500/20 hover:bg-rose-900/30 transition text-center"
+                onClick={handleClearCanvas}
+                className={`py-1.5 px-2 rounded-xl text-[10px] font-bold border transition text-center ${
+                  confirmClear
+                    ? 'bg-rose-600 text-white border-rose-400'
+                    : 'bg-rose-950/40 text-rose-300 border-rose-500/20 hover:bg-rose-900/30'
+                }`}
               >
-                پاک کردن بورد
+                {confirmClear ? 'تایید پاک‌سازی؟' : 'پاک کردن بورد'}
               </button>
             </div>
           </div>
@@ -646,7 +918,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
             </div>
             <div>
               <h1 className="text-lg font-black text-white">{boardTitle}</h1>
-              <p className="text-xs text-slate-400 mt-0.5">صفحه رسمی تبلیغات و بورد اختصاصی TGEX Live (شناسه ناشر: {userId})</p>
+              <p className="text-xs text-slate-400 mt-0.5">صفحه رسمی تبلیغات و بورد اختصاصی TGEX Live (شناسه ناشر: {boardKey})</p>
             </div>
           </div>
 
@@ -665,9 +937,15 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
         </div>
       )}
 
+      {isPublicShared && !isLoadingBoard && boardNotFound && (
+        <div className="p-4 rounded-2xl bg-amber-950/30 border border-amber-500/30 text-amber-200 text-xs text-center font-bold">
+          این بورد تبلیغاتی برای شناسه ({boardKey}) هنوز توسط کاربر ذخیره یا منتشر نشده است.
+        </div>
+      )}
+
       {/* 
         ========================================================================
-        FULL-WIDTH 16:9 CANVAS BOARD CONTAINER (STRICT 16:9 ASPECT RATIO ALWAYS)
+        FULL-WIDTH 16:9 CANVAS BOARD CONTAINER (UNIFORMLY SCALED 1280x720 STAGE)
         ========================================================================
       */}
       <div 
@@ -713,114 +991,160 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
           </div>
         )}
 
-        {/* The 16:9 Canvas Sandbox Box */}
+        {/* The 16:9 Responsive Wrapper with Uniformly Scaled 1280x720 Coordinate Stage */}
         <div
           ref={containerRef}
-          onMouseMove={handleContainerMouseMove}
-          onTouchMove={handleContainerMouseMove}
-          onMouseUp={handleDragEnd}
-          onTouchEnd={handleDragEnd}
-          className="relative w-full aspect-[16/9] rounded-3xl bg-[#090d16] border border-white/15 overflow-hidden select-none shadow-2xl shadow-black/90 mx-auto"
+          onPointerMove={handleContainerPointerMove}
+          onPointerUp={handleInteractionEnd}
+          onPointerCancel={handleInteractionEnd}
+          onPointerLeave={handleInteractionEnd}
+          className={`relative aspect-[16/9] rounded-2xl sm:rounded-3xl bg-[#090d16] border border-white/15 overflow-hidden select-none shadow-2xl shadow-black/90 mx-auto ${
+            isFullscreen ? 'w-full max-w-[min(100%,calc((100vh-120px)*16/9))]' : 'w-full'
+          }`}
           style={{ touchAction: 'none' }}
+          dir="ltr"
         >
-          {/* Google Sheets / Spreadsheet Style Background Grid Matrix */}
-          <div className="absolute inset-0 grid grid-cols-16 grid-rows-9 opacity-15 pointer-events-none">
-            {Array.from({ length: 144 }).map((_, i) => (
-              <div key={i} className="border-r border-b border-white/30" />
-            ))}
+          {/* Fixed 1280x720 Logical Coordinate Stage — scales identically on mobile, tablet & desktop */}
+          <div
+            style={{
+              width: `${CANVAS_WIDTH}px`,
+              height: `${CANVAS_HEIGHT}px`,
+              transform: `scale(${stageScale})`,
+              transformOrigin: 'top left'
+            }}
+            className="relative"
+          >
+            {/* Google Sheets / Spreadsheet Style Background Grid Matrix */}
+            <div className="absolute inset-0 grid grid-cols-16 grid-rows-9 opacity-15 pointer-events-none">
+              {Array.from({ length: 144 }).map((_, i) => (
+                <div key={i} className="border-r border-b border-white/30" />
+              ))}
+            </div>
+
+            {/* High-Resolution 16:9 Canvas for Freehand Drawing */}
+            <canvas
+              ref={canvasRef}
+              width={CANVAS_WIDTH}
+              height={CANVAS_HEIGHT}
+              onPointerDown={startDrawing}
+              onPointerMove={draw}
+              onPointerUp={stopDrawing}
+              onPointerCancel={stopDrawing}
+              className={`absolute inset-0 w-full h-full z-10 ${
+                isPublicShared ? 'pointer-events-none' : 'cursor-crosshair'
+              }`}
+            />
+
+            {/* Text Overlays — Positioned and sized strictly in 1280x720 pixel coordinates */}
+            {texts.map((t) => {
+              const isSelected = !isPublicShared && selectedElement?.id === t.id && selectedElement?.type === 'text';
+              const boxWidth = t.width || DEFAULT_TEXT_BOX_WIDTH;
+              return (
+                <div
+                  key={t.id}
+                  onPointerDown={(e) => startElementInteraction(e, t.id, 'text', 'drag')}
+                  dir="rtl"
+                  style={{
+                    left: `${t.x}px`,
+                    top: `${t.y}px`,
+                    width: `${boxWidth}px`,
+                    color: t.color,
+                    fontSize: `${t.fontSize}px`
+                  }}
+                  className={`absolute z-20 px-4 py-2 rounded-2xl select-none font-black leading-snug text-right whitespace-pre-wrap break-words ${
+                    isPublicShared
+                      ? 'border border-transparent bg-slate-950/45 backdrop-blur-sm'
+                      : isSelected
+                        ? 'border-2 border-blue-400 bg-slate-950/90 cursor-move shadow-xl ring-4 ring-blue-500/20'
+                        : 'border border-dashed border-white/35 hover:border-blue-400 bg-slate-950/85 cursor-move shadow-lg'
+                  }`}
+                >
+                  <span>{t.text}</span>
+                  {!isPublicShared && (
+                    <>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => removeText(t.id)}
+                        className={`absolute -top-3 -right-3 w-7 h-7 rounded-full bg-rose-600 text-white hover:bg-rose-500 flex items-center justify-center shadow-lg transition cursor-pointer ${
+                          isSelected ? 'opacity-100' : 'opacity-0 hover:opacity-100 focus:opacity-100'
+                        }`}
+                        title="حذف متن"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                      {isSelected && (
+                        <div
+                          onPointerDown={(e) => startElementInteraction(e, t.id, 'text', 'resize')}
+                          title="تغییر عرض کادر"
+                          className="absolute -bottom-2 -right-2 w-5 h-5 rounded-md bg-blue-500 border-2 border-white cursor-ew-resize shadow-md"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Image & Sticker Overlays — Exact 1280x720 position & dimensions */}
+            {images.map((img) => {
+              const isSelected = !isPublicShared && selectedElement?.id === img.id && selectedElement?.type === 'image';
+              return (
+                <div
+                  key={img.id}
+                  onPointerDown={(e) => startElementInteraction(e, img.id, 'image', 'drag')}
+                  style={{
+                    left: `${img.x}px`,
+                    top: `${img.y}px`,
+                    width: `${img.width}px`,
+                    height: `${img.height}px`
+                  }}
+                  className={`absolute z-20 select-none p-1 rounded-2xl ${
+                    isPublicShared
+                      ? 'border border-transparent overflow-hidden'
+                      : isSelected
+                        ? 'border-2 border-purple-400 cursor-move bg-slate-950/40 shadow-2xl ring-4 ring-purple-500/20'
+                        : 'border border-dashed border-white/35 hover:border-purple-400 cursor-move bg-slate-950/40 shadow-xl'
+                  }`}
+                >
+                  <img
+                    src={img.url}
+                    alt="Ad Graphic"
+                    className="w-full h-full object-contain rounded-xl pointer-events-none"
+                  />
+                  {!isPublicShared && (
+                    <>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => removeImage(img.id)}
+                        className={`absolute -top-3 -right-3 w-7 h-7 rounded-full bg-rose-600 text-white hover:bg-rose-500 flex items-center justify-center shadow-lg transition z-30 cursor-pointer ${
+                          isSelected ? 'opacity-100' : 'opacity-80 hover:opacity-100'
+                        }`}
+                        title="حذف تصویر"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                      <div
+                        onPointerDown={(e) => startElementInteraction(e, img.id, 'image', 'resize')}
+                        title="تغییر اندازه تصویر"
+                        className={`absolute -bottom-2 -right-2 w-5 h-5 rounded-md bg-purple-500 border-2 border-white cursor-nwse-resize shadow-md z-30 transition ${
+                          isSelected ? 'opacity-100 scale-110' : 'opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-          {/* High-Resolution 16:9 Canvas for Freehand Drawing */}
-          <canvas
-            ref={canvasRef}
-            width={CANVAS_WIDTH}
-            height={CANVAS_HEIGHT}
-            onMouseDown={startDrawing}
-            onTouchStart={startDrawing}
-            onMouseMove={draw}
-            onTouchMove={draw}
-            onMouseUp={stopDrawing}
-            onTouchEnd={stopDrawing}
-            onMouseLeave={stopDrawing}
-            className={`absolute inset-0 w-full h-full object-contain z-10 ${
-              isPublicShared ? 'pointer-events-none' : 'cursor-crosshair'
-            }`}
-          />
-
-          {/* Dynamic Interactive Overlay Elements (Positioned via Percentage to stay 100% accurate in 16:9) */}
-          
-          {/* Text Overlays */}
-          {texts.map((t) => (
-            <div
-              key={t.id}
-              onMouseDown={(e) => handleElementMouseDown(e, t.id, 'text')}
-              onTouchStart={(e) => handleElementMouseDown(e, t.id, 'text')}
-              style={{ 
-                left: `${(t.x / CANVAS_WIDTH) * 100}%`, 
-                top: `${(t.y / CANVAS_HEIGHT) * 100}%`, 
-                color: t.color, 
-                fontSize: `clamp(12px, ${t.fontSize * 0.12}vw, ${t.fontSize}px)` 
-              }}
-              className={`absolute z-20 px-3 py-1.5 rounded-xl select-none font-black flex items-center gap-1.5 group leading-normal max-w-[45%] text-right whitespace-pre-wrap ${
-                isPublicShared 
-                  ? 'border-0 bg-slate-950/40 backdrop-blur-sm' 
-                  : 'border border-dashed border-white/30 hover:border-blue-400 bg-slate-950/90 cursor-move shadow-lg'
-              }`}
-            >
-              <span>{t.text}</span>
-              {!isPublicShared && (
-                <button
-                  onClick={() => removeText(t.id)}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded-full bg-rose-950 text-rose-300 hover:bg-rose-900 transition shrink-0"
-                  title="حذف متن"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          ))}
-
-          {/* Image & Sticker Overlays */}
-          {images.map((img) => (
-            <div
-              key={img.id}
-              onMouseDown={(e) => handleElementMouseDown(e, img.id, 'image')}
-              onTouchStart={(e) => handleElementMouseDown(e, img.id, 'image')}
-              style={{ 
-                left: `${(img.x / CANVAS_WIDTH) * 100}%`, 
-                top: `${(img.y / CANVAS_HEIGHT) * 100}%`,
-                width: `${(img.width / CANVAS_WIDTH) * 100}%`,
-                height: 'auto',
-                aspectRatio: '1/1'
-              }}
-              className={`absolute z-20 select-none group ${
-                isPublicShared 
-                  ? 'border-0' 
-                  : 'border border-dashed border-white/30 hover:border-purple-400 cursor-move bg-slate-950/40 p-1 rounded-2xl shadow-xl'
-              }`}
-            >
-              <img 
-                src={img.url} 
-                alt="Ad Graphic" 
-                className="w-full h-full object-cover rounded-xl pointer-events-none" 
-              />
-              {!isPublicShared && (
-                <button
-                  onClick={() => removeImage(img.id)}
-                  className="absolute -top-2 -right-2 p-1 rounded-full bg-rose-950 text-rose-300 hover:bg-rose-900 transition z-30 shadow-lg"
-                  title="حذف تصویر"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          ))}
-
           {/* Floating Canvas Quick Actions */}
-          <div className="absolute top-4 left-4 z-30 flex items-center gap-2">
+          <div className="absolute top-3 left-3 sm:top-4 sm:left-4 z-30 flex items-center gap-2">
             <button
+              type="button"
               onClick={toggleFullscreen}
-              className="p-2.5 rounded-xl bg-slate-950/80 hover:bg-slate-800 text-white border border-white/10 backdrop-blur-md shadow-lg transition cursor-pointer"
+              className="p-2 sm:p-2.5 rounded-xl bg-slate-950/80 hover:bg-slate-800 text-white border border-white/10 backdrop-blur-md shadow-lg transition cursor-pointer"
               title="تمام‌صفحه"
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4 text-cyan-400" /> : <Maximize2 className="w-4 h-4 text-cyan-400" />}
@@ -828,7 +1152,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
           </div>
 
           {/* Watermark Notice */}
-          <div className="absolute bottom-3 left-4 z-30 text-[10px] text-slate-500 font-mono pointer-events-none bg-slate-950/70 px-2 py-0.5 rounded-md border border-white/5">
+          <div className="hidden sm:block absolute bottom-3 left-4 z-30 text-[10px] text-slate-500 font-mono pointer-events-none bg-slate-950/70 px-2 py-0.5 rounded-md border border-white/5">
             TGEX AdSpace 16:9 • {CANVAS_WIDTH}x{CANVAS_HEIGHT}
           </div>
         </div>
@@ -839,7 +1163,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
         <div className="p-4 rounded-2xl bg-blue-950/30 border border-blue-500/20 text-xs text-blue-300 flex flex-col sm:flex-row items-center gap-3 justify-between">
           <span className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-blue-400 shrink-0" />
-            <span>بورد در تمام دستگاه‌ها (تبلت، لپ‌تاپ و موبایل) نسبت ابعاد ۱۶:۹ استاندارد را حفظ کرده و به صورت تمام‌صفحه قابل ارائه است.</span>
+            <span>بورد در تمام دستگاه‌ها (تبلت، لپ‌تاپ و موبایل) نسبت ابعاد ۱۶:۹ و جایگاه دقیق تمام کادرها را به صورت یکپارچه حفظ می‌کند.</span>
           </span>
 
           <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
@@ -853,3 +1177,4 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
     </div>
   );
 };
+

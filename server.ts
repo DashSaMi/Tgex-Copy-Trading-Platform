@@ -1,10 +1,12 @@
 import express from 'express';
 import path from 'path';
+import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
+import compression from 'compression';
 
 // Load environment variables
 dotenv.config();
@@ -12,23 +14,45 @@ dotenv.config();
 // Define __dirname for CJS/ESM compatibility when bundled
 const __dirname = path.resolve();
 
-// Create reusable nodemailer transporter for Gmail
-const smtpUser = process.env.SMTP_USER || 'letsguesswhat.yt@gmail.com';
-const smtpPass = (process.env.SMTP_PASS || 'kktx tycw uipg lbvt').replace(/\s+/g, '');
-const mailTransporter = nodemailer.createTransport({
-  service: 'gmail',
-  auth: {
-    user: smtpUser,
-    pass: smtpPass
-  }
-});
+// Create reusable nodemailer transporter for Gmail when configured via environment variables
+const smtpUser = (process.env.SMTP_USER || '').trim();
+const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
+const mailTransporter = smtpUser && smtpPass
+  ? nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: smtpUser,
+        pass: smtpPass
+      }
+    })
+  : null;
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  // Phusion Passenger (Apache/cPanel) passes either a TCP port or a Unix domain
+  // socket path via PORT. Coercing it with Number() would turn a socket path into
+  // NaN and break binding behind Apache, so the raw value must be preserved.
+  const PORT: string | number = process.env.PORT || 3000;
+
+  // Performance, Proxy & Security Hardening
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  app.set('etag', 'strong');
+  app.use(compression({ threshold: 1024 }));
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
 
   // Middleware
-  app.use(express.json());
+  app.use(express.json({ limit: '6mb' }));
+  const uploadsSeoDir = path.join(process.cwd(), 'uploads', 'seo');
+  fs.mkdirSync(uploadsSeoDir, { recursive: true });
+  app.use('/uploads', express.static(path.join(process.cwd(), 'uploads'), {
+    maxAge: '30d',
+    index: false
+  }));
 
   // ==========================================
   // AUTHENTICATION & EMAIL OTP ROUTES
@@ -89,46 +113,48 @@ async function startServer() {
         </div>
       `;
 
-      // 1. Try sending via Gmail SMTP (Nodemailer)
-      try {
-        await mailTransporter.sendMail({
-          from: `"TGEX Security" <${smtpUser}>`,
-          to: cleanEmail,
-          subject: `🔐 کد تأیید TGEX: ${code}`,
-          text: `کد تأیید ورود شما به سامانه TGEX: ${code} (معتبر تا ۵ دقیقه)`,
-          html: emailHtml
-        });
-        liveSent = true;
-        sendProvider = 'gmail-smtp';
-        console.log(`[EMAIL DISPATCH] Sent live email via Gmail SMTP (${smtpUser}) to ${cleanEmail}`);
-      } catch (smtpErr: any) {
-        console.error('[EMAIL DISPATCH ERROR] Gmail SMTP error:', smtpErr?.message || smtpErr);
+      // 1. Try sending via Gmail SMTP (Nodemailer) if configured in environment variables
+      if (mailTransporter && smtpUser) {
+        try {
+          await mailTransporter.sendMail({
+            from: `"TGEX Security" <${smtpUser}>`,
+            to: cleanEmail,
+            subject: `🔐 کد تأیید TGEX: ${code}`,
+            text: `کد تأیید ورود شما به سامانه TGEX: ${code} (معتبر تا ۵ دقیقه)`,
+            html: emailHtml
+          });
+          liveSent = true;
+          sendProvider = 'gmail-smtp';
+          console.log(`[EMAIL DISPATCH] Sent live email via Gmail SMTP (${smtpUser}) to ${cleanEmail}`);
+        } catch (smtpErr: any) {
+          console.error('[EMAIL DISPATCH ERROR] Gmail SMTP error:', smtpErr?.message || smtpErr);
+        }
+      }
 
-        // 2. Fallback to Resend if configured
-        if (resendApiKey) {
-          try {
-            const r = await fetch('https://api.resend.com/emails', {
-              method: 'POST',
-              headers: {
-                'Authorization': `Bearer ${resendApiKey}`,
-                'Content-Type': 'application/json'
-              },
-              body: JSON.stringify({
-                from: emailFrom,
-                to: [cleanEmail],
-                subject: `🔐 کد تأیید TGEX: ${code}`,
-                html: emailHtml
-              })
-            });
+      // 2. Fallback to Resend if configured
+      if (!liveSent && resendApiKey) {
+        try {
+          const r = await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({
+              from: emailFrom,
+              to: [cleanEmail],
+              subject: `🔐 کد تأیید TGEX: ${code}`,
+              html: emailHtml
+            })
+          });
 
-            if (r.ok) {
-              liveSent = true;
-              sendProvider = 'resend';
-              console.log(`[EMAIL DISPATCH] Sent live email via Resend to ${cleanEmail}`);
-            }
-          } catch (mailErr) {
-            console.error('[EMAIL DISPATCH ERROR] Resend error:', mailErr);
+          if (r.ok) {
+            liveSent = true;
+            sendProvider = 'resend';
+            console.log(`[EMAIL DISPATCH] Sent live email via Resend to ${cleanEmail}`);
           }
+        } catch (mailErr) {
+          console.error('[EMAIL DISPATCH ERROR] Resend error:', mailErr);
         }
       }
 
@@ -314,27 +340,862 @@ async function startServer() {
   });
 
   // ==========================================
-  // EXCHANGE API ROUTES (PROXY)
+  // EXCHANGE API ROUTES (CALLEX SERVER PROXY)
   // ==========================================
-  
+
+  const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  let lastCallexSyncAt: string | null = null;
+  let lastCallexSyncCount = 0;
+  const recentCallexEvents: Array<{
+    timestamp: string;
+    action: string;
+    detail: string;
+    status: 'success' | 'warning';
+  }> = [];
+
+  const pushCallexEvent = (action: string, detail: string, status: 'success' | 'warning' = 'success') => {
+    recentCallexEvents.unshift({
+      timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC',
+      action,
+      detail,
+      status
+    });
+    if (recentCallexEvents.length > 15) {
+      recentCallexEvents.length = 15;
+    }
+  };
+
+  const getCallexConfig = () => {
+    const token = (process.env.EXCHANGE_API_KEY || process.env.EXCHANGE_API_SECRET || '').trim();
+    const endpoint = (process.env.EXCHANGE_API_URL || 'https://callex.exchange/api/v1/user/summary').trim();
+    const maskedToken = token.length > 8
+      ? `${token.slice(0, 4)}••••••••••••••••${token.slice(-4)}`
+      : token.length > 0
+      ? '••••••••'
+      : 'UNCONFIGURED';
+    return { token, endpoint, maskedToken, configured: token.length > 0 };
+  };
+
+  const fetchCallexUserSummary = async (email: string): Promise<{
+    configured: boolean;
+    registered: boolean;
+    email: string;
+    total_deposits: number;
+    total_copytrade_profit: number;
+    total_balance: number;
+    message?: string;
+  }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    const { token, endpoint, configured } = getCallexConfig();
+
+    if (!configured) {
+      return {
+        configured: false,
+        registered: false,
+        email: cleanEmail,
+        total_deposits: 0,
+        total_copytrade_profit: 0,
+        total_balance: 0,
+        message: 'EXCHANGE_API_KEY / EXCHANGE_API_SECRET is not configured on the server.'
+      };
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+    try {
+      const formData = new FormData();
+      formData.append('email', cleanEmail);
+
+      const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Accept': 'application/json',
+          'x-token': token
+        },
+        body: formData,
+        signal: controller.signal
+      });
+
+      const payload: any = await response.json().catch(() => null);
+
+      if (!response.ok || !payload?.success || !payload?.data) {
+        return {
+          configured: true,
+          registered: false,
+          email: cleanEmail,
+          total_deposits: 0,
+          total_copytrade_profit: 0,
+          total_balance: 0,
+          message: payload?.message || `Callex returned status ${response.status}`
+        };
+      }
+
+      const deposits = Math.max(0, Number(payload.data.total_deposits) || 0);
+      const copyProfit = Math.max(0, Number(payload.data.total_copytrade_profit) || 0);
+      const totalBalance = Math.round((deposits + copyProfit) * 100) / 100;
+
+      return {
+        configured: true,
+        registered: true,
+        email: (payload.data.email || cleanEmail).toString().trim().toLowerCase(),
+        total_deposits: Math.round(deposits * 100) / 100,
+        total_copytrade_profit: Math.round(copyProfit * 100) / 100,
+        total_balance: totalBalance
+      };
+    } catch (err: any) {
+      return {
+        configured: true,
+        registered: false,
+        email: cleanEmail,
+        total_deposits: 0,
+        total_copytrade_profit: 0,
+        total_balance: 0,
+        message: err?.name === 'AbortError' ? 'Callex request timed out' : 'Callex API unreachable'
+      };
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  };
+
   // Health check endpoint
   app.get('/api/health', (req, res) => {
     res.json({ 
       status: 'ok',
-      service: 'dijex-admin-api',
+      service: 'tgex-exchange-api',
       timestamp: new Date().toISOString()
     });
   });
 
-  // Example Exchange API endpoint proxy
+  // Callex Exchange API status endpoint (never exposes raw secrets)
   app.get('/api/exchange/status', (req, res) => {
-    // This route will securely use the exchange API keys on the server
-    const hasExchangeKey = !!process.env.EXCHANGE_API_SECRET;
-    
+    const { endpoint, maskedToken, configured } = getCallexConfig();
     res.json({
-      connected: hasExchangeKey,
-      mockMode: !hasExchangeKey,
-      message: hasExchangeKey ? 'Live Exchange Engine Active' : 'Mock Mode Active'
+      connected: configured,
+      mockMode: !configured,
+      configured,
+      endpoint,
+      maskedToken,
+      lastSyncAt: lastCallexSyncAt,
+      lastSyncCount: lastCallexSyncCount,
+      recentEvents: recentCallexEvents,
+      message: configured ? 'Live Callex API Gateway Active' : 'Callex API Token Pending Configuration'
+    });
+  });
+
+  // Single user Callex summary lookup
+  app.post('/api/exchange/user-summary', async (req, res) => {
+    const { email } = req.body || {};
+    if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
+      return res.status(400).json({
+        success: false,
+        configured: getCallexConfig().configured,
+        registered: false,
+        message: 'Valid email address is required.'
+      });
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+    const summary = await fetchCallexUserSummary(cleanEmail);
+    const syncedAt = new Date().toISOString();
+    lastCallexSyncAt = syncedAt;
+    lastCallexSyncCount += 1;
+
+    pushCallexEvent(
+      'POST /api/exchange/user-summary',
+      summary.registered
+        ? `Synced ${cleanEmail} ($${summary.total_balance.toLocaleString()})`
+        : `Checked ${cleanEmail} (Not registered / $0.00)`,
+      summary.configured ? 'success' : 'warning'
+    );
+
+    return res.json({
+      success: true,
+      configured: summary.configured,
+      registered: summary.registered,
+      syncedAt,
+      data: {
+        email: summary.email,
+        total_deposits: summary.total_deposits,
+        total_copytrade_profit: summary.total_copytrade_profit,
+        total_balance: summary.total_balance
+      },
+      message: summary.message
+    });
+  });
+
+  // Admin-authenticated batch Callex summary sync
+  app.post('/api/exchange/sync-users', async (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const verified = verifyAdminToken(token);
+    if (!verified) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+
+    const { emails } = req.body || {};
+    if (!Array.isArray(emails)) {
+      return res.status(400).json({ success: false, message: 'emails array is required.' });
+    }
+
+    const uniqueEmails = Array.from(
+      new Set(
+        emails
+          .filter((e): e is string => typeof e === 'string' && EMAIL_REGEX.test(e.trim()))
+          .map((e) => e.trim().toLowerCase())
+      )
+    ).slice(0, 200);
+
+    const { configured } = getCallexConfig();
+    const results: Array<{
+      email: string;
+      registered: boolean;
+      total_deposits: number;
+      total_copytrade_profit: number;
+      total_balance: number;
+    }> = [];
+
+    const BATCH_SIZE = 5;
+    for (let i = 0; i < uniqueEmails.length; i += BATCH_SIZE) {
+      const slice = uniqueEmails.slice(i, i + BATCH_SIZE);
+      const batchRes = await Promise.all(slice.map((em) => fetchCallexUserSummary(em)));
+      batchRes.forEach((item) => {
+        results.push({
+          email: item.email,
+          registered: item.registered,
+          total_deposits: item.total_deposits,
+          total_copytrade_profit: item.total_copytrade_profit,
+          total_balance: item.total_balance
+        });
+      });
+    }
+
+    const syncedAt = new Date().toISOString();
+    lastCallexSyncAt = syncedAt;
+    lastCallexSyncCount = results.length;
+
+    const registeredCount = results.filter((r) => r.registered).length;
+    pushCallexEvent(
+      'POST /api/exchange/sync-users',
+      `Batch synced ${results.length} live users (${registeredCount} found on Callex)`,
+      configured ? 'success' : 'warning'
+    );
+
+    return res.json({
+      success: true,
+      configured,
+      syncedAt,
+      results
+    });
+  });
+
+  // ==========================================
+  // DYNAMIC SEO, SITEMAP.XML, ROBOTS.TXT & DEVOPS ROUTES
+  // ==========================================
+
+  interface ServerSeoEntry {
+    id: string;
+    routeKey: string;
+    path: string;
+    category: 'public' | 'blog' | 'non_index';
+    noindex: boolean;
+    title: string;
+    description: string;
+    keywords?: string;
+    ogImage?: string;
+    ogImageAlt?: string;
+    canonicalPath: string;
+    changefreq: string;
+    priority: string;
+    lastmod: string;
+    blogStatus?: string;
+  }
+
+  interface ServerRobotsConfig {
+    userAgent: string;
+    allowAllPublic: boolean;
+    crawlDelay?: number;
+    customRules: string;
+    includeSitemap: boolean;
+  }
+
+  const todayIso = new Date().toISOString().split('T')[0];
+
+  const sanitizePath = (raw: unknown): string => {
+    if (typeof raw !== 'string') return '/';
+    const cleaned = raw.replace(/[\r\n\0]/g, '').trim();
+    if (!cleaned) return '/';
+    if (cleaned.startsWith('http://') || cleaned.startsWith('https://')) {
+      try {
+        return new URL(cleaned).pathname || '/';
+      } catch {
+        return '/';
+      }
+    }
+    return cleaned.startsWith('/') ? (cleaned.startsWith('//') ? '/' : cleaned) : `/${cleaned}`;
+  };
+
+  const sanitizeAssetOrHttpUrl = (raw: unknown, fallback = ''): string => {
+    if (typeof raw !== 'string') return fallback;
+    const trimmed = raw.replace(/[\r\n\0]/g, '').trim();
+    if (!trimmed) return fallback;
+    if (trimmed.startsWith('/')) {
+      return trimmed.startsWith('//') ? fallback : trimmed;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.toString();
+      }
+    } catch {
+      return fallback;
+    }
+    return fallback;
+  };
+
+  const escapeXml = (str: unknown): string => {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&apos;');
+  };
+
+  const resolveRequestOrigin = (req: express.Request, configuredBaseUrl?: string): string => {
+    const envUrl = sanitizeAssetOrHttpUrl(process.env.APP_URL || '', '');
+    if (envUrl && envUrl.startsWith('http')) {
+      return envUrl.replace(/\/+$/, '');
+    }
+    const hostHeader = req.get('x-forwarded-host') || req.get('host');
+    const protoHeader = (req.get('x-forwarded-proto') || req.protocol || 'https').split(',')[0].trim();
+    if (hostHeader && !hostHeader.includes('localhost:3000')) {
+      return `${protoHeader}://${hostHeader}`.replace(/\/+$/, '');
+    }
+    const fallbackCfg = sanitizeAssetOrHttpUrl(configuredBaseUrl || '', '');
+    if (fallbackCfg && fallbackCfg.startsWith('http')) {
+      return fallbackCfg.replace(/\/+$/, '');
+    }
+    if (hostHeader) {
+      return `${protoHeader}://${hostHeader}`.replace(/\/+$/, '');
+    }
+    return 'https://tgex.io';
+  };
+
+  let serverSeoState: {
+    siteName: string;
+    baseUrl: string;
+    updatedAt: string;
+    robots: ServerRobotsConfig;
+    pages: ServerSeoEntry[];
+  } = {
+    siteName: 'تیجکس (TGEX)',
+    baseUrl: sanitizeAssetOrHttpUrl(process.env.APP_URL || '', 'https://tgex.io'),
+    updatedAt: new Date().toISOString(),
+    robots: {
+      userAgent: '*',
+      allowAllPublic: true,
+      crawlDelay: 0,
+      customRules: '',
+      includeSitemap: true
+    },
+    pages: [
+      { id: 'seo-home', routeKey: 'home', path: '/', category: 'public', noindex: false, title: 'تیجکس (TGEX) — پلتفرم کپی تریدینگ و ماتریس ۲۰ سطحی', description: 'کپی تریدینگ غیرحضانتی و ساختار ۲۰ سطحی بر پایه سود واقعی', keywords: 'تیجکس, TGEX, کپی تریدینگ', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Platform', canonicalPath: '/', changefreq: 'daily', priority: '1.0', lastmod: todayIso },
+      { id: 'seo-about', routeKey: 'about', path: '/about', category: 'public', noindex: false, title: 'درباره تیجکس (TGEX)', description: 'معماری امنیتی غیرحضانتی تیجکس', keywords: 'درباره تیجکس', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'About TGEX', canonicalPath: '/about', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
+      { id: 'seo-levels', routeKey: 'levels', path: '/levels', category: 'public', noindex: false, title: 'سطوح ۲۰ گانه ماتریس تیجکس', description: 'جدول کامل لول‌های A تا T', keywords: 'سطوح ۲۰ گانه', ogImage: '/og-tgex-levels.jpg', ogImageAlt: 'TGEX Levels', canonicalPath: '/levels', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-ranks', routeKey: 'ranks', path: '/ranks', category: 'public', noindex: false, title: 'رتبه‌ها و استخر رهبری ۳٪', description: 'شرایط ارتقا و استخر رهبری تیجکس', keywords: 'رتبه‌های تیجکس', ogImage: '/og-tgex-ranks.jpg', ogImageAlt: 'TGEX Ranks', canonicalPath: '/ranks', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-blog', routeKey: 'blog', path: '/blog', category: 'public', noindex: false, title: 'بلاگ و ولاگ تحلیلی تیجکس', description: 'آموزش کپی تریدینگ و مدیریت ریسک', keywords: 'بلاگ تیجکس', ogImage: '/og-tgex-blog.jpg', ogImageAlt: 'TGEX Blog', canonicalPath: '/blog', changefreq: 'daily', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-faq', routeKey: 'faq', path: '/faq', category: 'public', noindex: false, title: 'سوالات متداول تیجکس', description: 'پاسخ به سوالات رایج کاربران', keywords: 'سوالات متداول', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX FAQ', canonicalPath: '/faq', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
+      { id: 'seo-terms', routeKey: 'terms', path: '/terms', category: 'public', noindex: false, title: 'قوانین و شرایط استفاده', description: 'آیین‌نامه قانونی فعالیت در تیجکس', keywords: 'قوانین تیجکس', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Terms', canonicalPath: '/terms', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-privacy', routeKey: 'privacy', path: '/privacy', category: 'public', noindex: false, title: 'سیاست حفظ حریم خصوصی', description: 'محرمانگی داده‌ها و رمزنگاری API', keywords: 'حریم خصوصی', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Privacy', canonicalPath: '/privacy', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-risk', routeKey: 'risk', path: '/risk', category: 'public', noindex: false, title: 'بیانیه افشای ریسک معاملات', description: 'اطلاع‌رسانی ریسک بازارهای مالی', keywords: 'افشای ریسک', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Risk', canonicalPath: '/risk', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-blog-post-1', routeKey: 'blog:complete-guide-to-20-level-matrix-rewards', path: '/blog/complete-guide-to-20-level-matrix-rewards', category: 'blog', noindex: false, title: 'راهنمای جامع ماتریس ۲۰ سطحی تیجکس', description: 'بررسی ساختار توزیع ۱۴٪ پورسانت شبکه و ۳٪ استخر رهبری', ogImage: '/og-tgex-blog.jpg', ogImageAlt: '20 Level Matrix Guide', canonicalPath: '/blog/complete-guide-to-20-level-matrix-rewards', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-blog-post-2', routeKey: 'blog:risk-management-in-copy-trading', path: '/blog/risk-management-in-copy-trading', category: 'blog', noindex: false, title: 'اصول مدیریت ریسک و حفظ سرمایه در انتخاب مستر تریدرها', description: 'تحلیل دراداون و تنوع‌بخشی سبد تریدرها', ogImage: '/og-tgex-blog.jpg', ogImageAlt: 'Copy Trading Risk Management', canonicalPath: '/blog/risk-management-in-copy-trading', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-blog-post-3', routeKey: 'blog:tgex-security-and-read-only-api', path: '/blog/tgex-security-and-read-only-api', category: 'blog', noindex: false, title: 'امنیت دارایی‌ها در تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟', description: 'معماری اتصال صرافی بدون مجوز برداشت', ogImage: '/og-tgex-blog.jpg', ogImageAlt: 'TGEX API Security', canonicalPath: '/blog/tgex-security-and-read-only-api', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-login', routeKey: 'login', path: '/login', category: 'non_index', noindex: true, title: 'ورود کاربران', description: 'صفحه ورود', canonicalPath: '/login', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
+      { id: 'seo-signup', routeKey: 'signup', path: '/signup', category: 'non_index', noindex: true, title: 'ثبت‌نام کاربران', description: 'صفحه ثبت‌نام', canonicalPath: '/signup', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
+      { id: 'seo-forgot-password', routeKey: 'forgot-password', path: '/forgot-password', category: 'non_index', noindex: true, title: 'بازیابی رمز عبور', description: 'بازیابی دسترسی', canonicalPath: '/forgot-password', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
+      { id: 'seo-reset-password', routeKey: 'reset-password', path: '/reset-password', category: 'non_index', noindex: true, title: 'تغییر رمز عبور', description: 'تنظیم رمز جدید', canonicalPath: '/reset-password', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
+      { id: 'seo-verify-email', routeKey: 'verify-email', path: '/verify-email', category: 'non_index', noindex: true, title: 'تایید ایمیل', description: 'تایید کد OTP', canonicalPath: '/verify-email', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
+      { id: 'seo-auth-arch', routeKey: 'auth-architecture', path: '/auth-architecture', category: 'non_index', noindex: true, title: 'معماری احراز هویت', description: 'فلوچارت امنیتی', canonicalPath: '/auth-architecture', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
+      { id: 'seo-dashboard', routeKey: 'dashboard', path: '/dashboard', category: 'non_index', noindex: true, title: 'داشبورد کاربری', description: 'پنل کاربر', canonicalPath: '/dashboard', changefreq: 'never', priority: '0.1', lastmod: todayIso },
+      { id: 'seo-kyc', routeKey: 'kyc', path: '/kyc', category: 'non_index', noindex: true, title: 'احراز هویت KYC', description: 'ارسال مدارک', canonicalPath: '/kyc', changefreq: 'never', priority: '0.1', lastmod: todayIso },
+      { id: 'seo-admin', routeKey: 'admin', path: '/admin', category: 'non_index', noindex: true, title: 'پنل مدیریت', description: 'کنسول مدیریت', canonicalPath: '/admin', changefreq: 'never', priority: '0.0', lastmod: todayIso },
+      { id: 'seo-admin-login', routeKey: 'cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', path: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', category: 'non_index', noindex: true, title: 'درگاه ورود مدیران', description: 'ورود مدیریت', canonicalPath: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', changefreq: 'never', priority: '0.0', lastmod: todayIso }
+    ]
+  };
+
+  app.get('/sitemap.xml', (req, res) => {
+    const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
+    const indexable = serverSeoState.pages.filter((p) => {
+      if (p.noindex) return false;
+      if (p.category === 'blog' && p.blogStatus && p.blogStatus !== 'published') return false;
+      return true;
+    });
+
+    const urlEntries = indexable.map((entry) => {
+      const loc = `${base}${entry.canonicalPath === '/' ? '/' : entry.canonicalPath}`;
+      const imgUrl = entry.ogImage
+        ? (entry.ogImage.startsWith('http') ? entry.ogImage : `${base}${entry.ogImage}`)
+        : '';
+      const imgXml = imgUrl
+        ? `\n    <image:image>\n      <image:loc>${escapeXml(imgUrl)}</image:loc>\n      <image:title>${escapeXml(entry.ogImageAlt || entry.title)}</image:title>\n    </image:image>`
+        : '';
+
+      return `  <url>
+    <loc>${escapeXml(loc)}</loc>
+    <lastmod>${escapeXml(entry.lastmod || todayIso)}</lastmod>
+    <changefreq>${escapeXml(entry.changefreq || 'weekly')}</changefreq>
+    <priority>${escapeXml(entry.priority || '0.7')}</priority>${imgXml}
+  </url>`;
+    });
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+${urlEntries.join('\n')}
+</urlset>`;
+
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    return res.send(xml);
+  });
+
+  app.get('/robots.txt', (req, res) => {
+    const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
+    const { robots, pages } = serverSeoState;
+    const lines: string[] = [
+      '# TGEX Dynamic Robots & Crawling Policy',
+      `User-agent: ${(robots.userAgent || '*').replace(/[\r\n]+/g, ' ').trim()}`,
+      robots.allowAllPublic ? 'Allow: /' : 'Disallow: /'
+    ];
+
+    if (robots.crawlDelay && robots.crawlDelay > 0) {
+      lines.push(`Crawl-delay: ${Math.min(60, Math.max(1, Math.floor(robots.crawlDelay)))}`);
+    }
+
+    lines.push('Disallow: /api/');
+
+    const noindexPaths = Array.from(new Set(pages.filter((p) => p.noindex).map((p) => p.path)));
+    noindexPaths.forEach((p) => {
+      lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`);
+    });
+
+    if (robots.customRules && robots.customRules.trim()) {
+      lines.push('');
+      lines.push('# Custom Directives');
+      robots.customRules
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0 && !line.includes('\0'))
+        .forEach((line) => lines.push(line));
+    }
+
+    if (robots.includeSitemap) {
+      lines.push('');
+      lines.push(`Sitemap: ${base}/sitemap.xml`);
+    }
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    return res.send(lines.join('\n'));
+  });
+
+  app.get('/api/seo/public', (req, res) => {
+    res.json({
+      success: true,
+      siteName: serverSeoState.siteName,
+      baseUrl: serverSeoState.baseUrl,
+      updatedAt: serverSeoState.updatedAt,
+      totalRoutes: serverSeoState.pages.length,
+      indexedCount: serverSeoState.pages.filter((p) => !p.noindex).length,
+      nonIndexedCount: serverSeoState.pages.filter((p) => p.noindex).length,
+      robots: serverSeoState.robots
+    });
+  });
+
+  app.post('/api/seo/config', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const verified = verifyAdminToken(token);
+    if (!verified) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+
+    const body = req.body || {};
+    const incomingPages = Array.isArray(body.pages) ? body.pages.slice(0, 500) : null;
+    if (!incomingPages) {
+      return res.status(400).json({ success: false, message: 'لیست صفحات سئو نامعتبر است.' });
+    }
+
+    const allowedCategories = new Set(['public', 'blog', 'non_index']);
+    const allowedFreq = new Set(['always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never']);
+
+    const sanitizedPages: ServerSeoEntry[] = incomingPages
+      .filter((item: any) => item && typeof item.id === 'string' && typeof item.path === 'string')
+      .map((item: any) => ({
+        id: String(item.id).slice(0, 100),
+        routeKey: String(item.routeKey || item.path).slice(0, 140),
+        path: sanitizePath(item.path),
+        category: allowedCategories.has(item.category) ? item.category : 'public',
+        noindex: Boolean(item.noindex),
+        title: String(item.title || '').replace(/[\r\n\0]/g, ' ').slice(0, 160),
+        description: String(item.description || '').replace(/[\r\n\0]/g, ' ').slice(0, 320),
+        keywords: String(item.keywords || '').replace(/[\r\n\0]/g, ' ').slice(0, 400),
+        ogImage: sanitizeAssetOrHttpUrl(item.ogImage, '/og-tgex-cover.jpg'),
+        ogImageAlt: String(item.ogImageAlt || '').replace(/[\r\n\0]/g, ' ').slice(0, 160),
+        canonicalPath: sanitizePath(item.canonicalPath || item.path),
+        changefreq: allowedFreq.has(item.changefreq) ? item.changefreq : 'weekly',
+        priority: /^(0\.\d|1\.0)$/.test(String(item.priority || '')) ? String(item.priority) : '0.7',
+        lastmod: /^\d{4}-\d{2}-\d{2}$/.test(String(item.lastmod || '')) ? String(item.lastmod) : todayIso,
+        blogStatus: typeof item.blogStatus === 'string' ? item.blogStatus.slice(0, 30) : undefined
+      }));
+
+    const incomingRobots = body.robots || {};
+    serverSeoState = {
+      siteName: typeof body.siteName === 'string' && body.siteName.trim() ? body.siteName.trim().slice(0, 120) : serverSeoState.siteName,
+      baseUrl: sanitizeAssetOrHttpUrl(body.baseUrl, serverSeoState.baseUrl) || serverSeoState.baseUrl,
+      updatedAt: new Date().toISOString(),
+      robots: {
+        userAgent: String(incomingRobots.userAgent || '*').replace(/[\r\n\0]/g, '').slice(0, 60) || '*',
+        allowAllPublic: typeof incomingRobots.allowAllPublic === 'boolean' ? incomingRobots.allowAllPublic : true,
+        crawlDelay: Math.min(60, Math.max(0, Number(incomingRobots.crawlDelay) || 0)),
+        customRules: String(incomingRobots.customRules || '').slice(0, 2000),
+        includeSitemap: typeof incomingRobots.includeSitemap === 'boolean' ? incomingRobots.includeSitemap : true
+      },
+      pages: sanitizedPages
+    };
+
+    return res.json({
+      success: true,
+      updatedAt: serverSeoState.updatedAt,
+      indexedCount: serverSeoState.pages.filter((p) => !p.noindex).length,
+      nonIndexedCount: serverSeoState.pages.filter((p) => p.noindex).length
+    });
+  });
+
+  app.post('/api/seo/upload-image', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const verified = verifyAdminToken(token);
+    if (!verified) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+
+    const { dataUrl, filename } = req.body || {};
+    if (typeof dataUrl !== 'string') {
+      return res.status(400).json({ success: false, message: 'داده تصویر معتبر نیست.' });
+    }
+
+    const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+    if (!match) {
+      return res.status(400).json({ success: false, message: 'فرمت تصویر مجاز نیست. فقط PNG، JPG، WEBP یا GIF پشتیبانی می‌شود.' });
+    }
+
+    const declaredSubtype = match[1].toLowerCase();
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length === 0 || buffer.length > 4 * 1024 * 1024) {
+      return res.status(400).json({ success: false, message: 'حجم تصویر باید کمتر از ۴ مگابایت باشد.' });
+    }
+
+    // Verify image magic bytes to enforce real image content
+    const isPng = buffer.length >= 8 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+    const isJpg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    const isGif = buffer.length >= 6 && buffer.subarray(0, 4).toString('ascii') === 'GIF8';
+    const isWebp = buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+
+    let ext = '';
+    if (isPng && declaredSubtype === 'png') ext = 'png';
+    else if (isJpg && (declaredSubtype === 'jpeg' || declaredSubtype === 'jpg')) ext = 'jpg';
+    else if (isWebp && declaredSubtype === 'webp') ext = 'webp';
+    else if (isGif && declaredSubtype === 'gif') ext = 'gif';
+    else {
+      return res.status(400).json({ success: false, message: 'امضای فایل تصویر با فرمت انتخاب‌شده مطابقت ندارد.' });
+    }
+
+    const safeBase = typeof filename === 'string'
+      ? filename.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40) || 'seo-cover'
+      : 'seo-cover';
+    const finalName = `${safeBase}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    const targetPath = path.join(uploadsSeoDir, finalName);
+
+    fs.writeFileSync(targetPath, buffer);
+    return res.json({
+      success: true,
+      url: `/uploads/seo/${finalName}`,
+      sizeBytes: buffer.length
+    });
+  });
+
+  app.get('/api/devops/status', (req, res) => {
+    const deployDir = path.join(process.cwd(), 'deploy');
+    const hasApacheConf = fs.existsSync(path.join(deployDir, 'apache-passenger.conf'));
+    const hasHtaccess = fs.existsSync(path.join(deployDir, '.htaccess'));
+    const hasPassengerJson = fs.existsSync(path.join(deployDir, 'Passengerfile.json'));
+    const distServerBuilt = fs.existsSync(path.join(process.cwd(), 'dist', 'server.cjs'));
+    const mem = process.memoryUsage();
+
+    return res.json({
+      success: true,
+      environment: process.env.NODE_ENV || 'development',
+      nodeVersion: process.version,
+      uptimeSeconds: Math.floor(process.uptime()),
+      memoryRssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
+      memoryHeapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
+      compressionEnabled: true,
+      etagEnabled: true,
+      trustProxy: true,
+      passengerTarget: 'dist/server.cjs',
+      passengerAppEnv: process.env.PASSENGER_APP_ENV || process.env.NODE_ENV || 'development',
+      listenerTarget: String(PORT),
+      distServerBuilt,
+      apacheIntegration: {
+        apachePassengerConf: hasApacheConf,
+        htaccess: hasHtaccess,
+        passengerfileJson: hasPassengerJson,
+        http2Ready: true,
+        immutableAssetsCache: '1 year (max-age=31536000, immutable)'
+      },
+      seoMetrics: {
+        totalRoutes: serverSeoState.pages.length,
+        indexedRoutes: serverSeoState.pages.filter((p) => !p.noindex).length,
+        nonIndexedRoutes: serverSeoState.pages.filter((p) => p.noindex).length,
+        blogRoutes: serverSeoState.pages.filter((p) => p.category === 'blog').length,
+        lastSeoSyncAt: serverSeoState.updatedAt
+      }
+    });
+  });
+
+  // ==========================================
+  // PER-USER AD CREATOR BOARD STORAGE ROUTES
+  // ==========================================
+  const uploadsAdBoardsDir = path.resolve(process.cwd(), 'uploads', 'ad-boards');
+  fs.mkdirSync(uploadsAdBoardsDir, { recursive: true });
+
+  const resolveAdBoardFilePath = (rawBoardId: string): { safeId: string; filePath: string } | null => {
+    const trimmed = String(rawBoardId || '').trim();
+    if (!trimmed) return null;
+    const safeId = trimmed.replace(/[^a-zA-Z0-9._@-]/g, '_').slice(0, 100);
+    if (!safeId || safeId === '.' || safeId === '..' || /^_+$/.test(safeId)) {
+      return null;
+    }
+    const resolved = path.resolve(uploadsAdBoardsDir, `${safeId}.json`);
+    if (!resolved.startsWith(uploadsAdBoardsDir + path.sep)) {
+      return null;
+    }
+    return { safeId, filePath: resolved };
+  };
+
+  app.get('/api/ad-boards/:boardId', (req, res) => {
+    try {
+      const target = resolveAdBoardFilePath(req.params.boardId);
+      if (!target) {
+        return res.status(400).json({ success: false, message: 'شناسه بورد نامعتبر است.', board: null });
+      }
+      if (!fs.existsSync(target.filePath)) {
+        return res.status(404).json({ success: false, message: 'بورد مورد نظر یافت نشد.', board: null });
+      }
+      const raw = fs.readFileSync(target.filePath, 'utf-8');
+      const board = JSON.parse(raw);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({ success: true, board });
+    } catch (error: any) {
+      console.error('Get AdBoard error:', error);
+      return res.status(500).json({ success: false, message: 'خطا در بازیابی بورد تبلیغاتی.', board: null });
+    }
+  });
+
+  app.post('/api/ad-boards/:boardId', (req, res) => {
+    try {
+      const target = resolveAdBoardFilePath(req.params.boardId);
+      if (!target) {
+        return res.status(400).json({ success: false, message: 'شناسه بورد نامعتبر است.' });
+      }
+      const { texts, images, title, canvasImage, updatedAt } = req.body || {};
+      const boardData = {
+        ownerId: target.safeId,
+        title: typeof title === 'string' ? title.slice(0, 300) : '',
+        texts: Array.isArray(texts) ? texts.slice(0, 100) : [],
+        images: Array.isArray(images) ? images.slice(0, 100) : [],
+        canvasImage: typeof canvasImage === 'string' && (canvasImage === '' || canvasImage.startsWith('data:image/')) ? canvasImage : '',
+        updatedAt: typeof updatedAt === 'string' ? updatedAt : new Date().toISOString()
+      };
+      fs.writeFileSync(target.filePath, JSON.stringify(boardData, null, 2), 'utf-8');
+      return res.json({ success: true, board: boardData });
+    } catch (error: any) {
+      console.error('Save AdBoard error:', error);
+      return res.status(500).json({ success: false, message: 'خطا در ذخیره‌سازی بورد تبلیغاتی.' });
+    }
+  });
+
+  // ==========================================
+  // REAL BLOG VIEWS & LIKES PERSISTENCE ROUTES
+  // ==========================================
+  const blogEngagementFile = path.resolve(uploadsDirFallback(), 'blog-engagement.json');
+
+  function uploadsDirFallback() {
+    const dir = path.resolve(process.cwd(), 'uploads');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+
+  interface BlogEngagementRecord {
+    viewedVisitors: string[];
+    likedVisitors: string[];
+  }
+
+  const MAX_BLOG_SLUG_LEN = 140;
+  const MAX_VISITOR_ID_LEN = 80;
+  const MAX_STORED_VISITORS_PER_POST = 50000;
+
+  const isValidBlogSlug = (raw: unknown): raw is string => {
+    if (typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > MAX_BLOG_SLUG_LEN) return false;
+    if (trimmed === '__proto__' || trimmed === 'constructor' || trimmed === 'prototype') return false;
+    return /^[a-zA-Z0-9\u0600-\u06FF_-]+$/.test(trimmed);
+  };
+
+  const sanitizeVisitorId = (raw: unknown): string | null => {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    if (trimmed.length < 6 || trimmed.length > MAX_VISITOR_ID_LEN) return null;
+    if (!/^[a-zA-Z0-9_-]+$/.test(trimmed)) return null;
+    return trimmed;
+  };
+
+  const readBlogEngagementStore = (): Record<string, BlogEngagementRecord> => {
+    const store: Record<string, BlogEngagementRecord> = Object.create(null);
+    try {
+      if (!fs.existsSync(blogEngagementFile)) {
+        return store;
+      }
+      const raw = fs.readFileSync(blogEngagementFile, 'utf-8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const key of Object.keys(parsed)) {
+          if (!isValidBlogSlug(key)) continue;
+          const entry = parsed[key];
+          if (!entry || typeof entry !== 'object') continue;
+          const rawViewed: string[] = Array.isArray(entry.viewedVisitors)
+            ? entry.viewedVisitors
+                .map((v: unknown) => sanitizeVisitorId(v))
+                .filter((v: string | null): v is string => v !== null)
+            : [];
+          const rawLiked: string[] = Array.isArray(entry.likedVisitors)
+            ? entry.likedVisitors
+                .map((v: unknown) => sanitizeVisitorId(v))
+                .filter((v: string | null): v is string => v !== null)
+            : [];
+          const viewed: string[] = Array.from(new Set(rawViewed)).slice(-MAX_STORED_VISITORS_PER_POST);
+          const liked: string[] = Array.from(new Set(rawLiked)).slice(-MAX_STORED_VISITORS_PER_POST);
+          store[key] = { viewedVisitors: viewed, likedVisitors: liked };
+        }
+      }
+    } catch (err) {
+      console.error('Failed to read blog engagement store:', err);
+    }
+    return store;
+  };
+
+  const writeBlogEngagementStore = (store: Record<string, BlogEngagementRecord>) => {
+    const plain: Record<string, BlogEngagementRecord> = {};
+    for (const key of Object.keys(store)) {
+      if (!isValidBlogSlug(key)) continue;
+      plain[key] = store[key];
+    }
+    fs.writeFileSync(blogEngagementFile, JSON.stringify(plain, null, 2), 'utf-8');
+  };
+
+  app.get('/api/blog/engagement', (req, res) => {
+    const visitorId = sanitizeVisitorId(req.query.visitorId);
+    const store = readBlogEngagementStore();
+    const stats: Record<string, { viewsCount: number; likesCount: number; likedByMe: boolean }> = {};
+    for (const slug of Object.keys(store)) {
+      const rec = store[slug];
+      stats[slug] = {
+        viewsCount: rec.viewedVisitors.length,
+        likesCount: rec.likedVisitors.length,
+        likedByMe: visitorId ? rec.likedVisitors.includes(visitorId) : false
+      };
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, stats });
+  });
+
+  app.post('/api/blog/posts/:slug/view', (req, res) => {
+    const rawSlug = decodeURIComponent(String(req.params.slug || '')).trim();
+    if (!isValidBlogSlug(rawSlug)) {
+      return res.status(400).json({ success: false, message: 'شناسه مقاله نامعتبر است.' });
+    }
+    const visitorId = sanitizeVisitorId(req.body?.visitorId);
+    if (!visitorId) {
+      return res.status(400).json({ success: false, message: 'شناسه بازدیدکننده نامعتبر است.' });
+    }
+
+    const store = readBlogEngagementStore();
+    const current = store[rawSlug] || { viewedVisitors: [], likedVisitors: [] };
+    let newlyRecorded = false;
+    if (!current.viewedVisitors.includes(visitorId)) {
+      current.viewedVisitors.push(visitorId);
+      if (current.viewedVisitors.length > MAX_STORED_VISITORS_PER_POST) {
+        current.viewedVisitors = current.viewedVisitors.slice(-MAX_STORED_VISITORS_PER_POST);
+      }
+      store[rawSlug] = current;
+      writeBlogEngagementStore(store);
+      newlyRecorded = true;
+    } else if (!store[rawSlug]) {
+      store[rawSlug] = current;
+      writeBlogEngagementStore(store);
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      slug: rawSlug,
+      viewsCount: current.viewedVisitors.length,
+      likesCount: current.likedVisitors.length,
+      likedByMe: current.likedVisitors.includes(visitorId),
+      newlyRecorded
+    });
+  });
+
+  app.post('/api/blog/posts/:slug/like', (req, res) => {
+    const rawSlug = decodeURIComponent(String(req.params.slug || '')).trim();
+    if (!isValidBlogSlug(rawSlug)) {
+      return res.status(400).json({ success: false, message: 'شناسه مقاله نامعتبر است.' });
+    }
+    const visitorId = sanitizeVisitorId(req.body?.visitorId);
+    if (!visitorId) {
+      return res.status(400).json({ success: false, message: 'شناسه بازدیدکننده نامعتبر است.' });
+    }
+
+    const store = readBlogEngagementStore();
+    const current = store[rawSlug] || { viewedVisitors: [], likedVisitors: [] };
+    const existingIndex = current.likedVisitors.indexOf(visitorId);
+    let likedByMe = false;
+
+    if (existingIndex >= 0) {
+      current.likedVisitors.splice(existingIndex, 1);
+      likedByMe = false;
+    } else {
+      current.likedVisitors.push(visitorId);
+      if (current.likedVisitors.length > MAX_STORED_VISITORS_PER_POST) {
+        current.likedVisitors = current.likedVisitors.slice(-MAX_STORED_VISITORS_PER_POST);
+      }
+      likedByMe = true;
+    }
+
+    store[rawSlug] = current;
+    writeBlogEngagementStore(store);
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      success: true,
+      slug: rawSlug,
+      viewsCount: current.viewedVisitors.length,
+      likesCount: current.likedVisitors.length,
+      likedByMe
     });
   });
 
@@ -348,18 +1209,29 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    // Serve static files in production
+    // Serve hashed static assets with long-lived immutable cache
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use('/assets', express.static(path.join(distPath, 'assets'), {
+      maxAge: '1y',
+      immutable: true,
+      index: false
+    }));
+    app.use(express.static(distPath, {
+      maxAge: '1h',
+      index: false
+    }));
     
-    // SPA Fallback
+    // SPA Fallback with no-cache on index.html
     app.get('*', (req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`DIJEX Admin Server running on http://localhost:${PORT}`);
+  // Do NOT pass a hostname here: under Apache + Phusion Passenger, PORT is often a
+  // Unix socket path rather than an IP port, and forcing '0.0.0.0' would break it.
+  app.listen(PORT as any, () => {
+    console.log(`TGEX server listening on ${String(PORT)} (local / Apache + Phusion Passenger)`);
   });
 }
 

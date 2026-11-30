@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan for integrating the live Callex Exchange user summary API across backend proxy routes, Signup/Login email-matched balance sync, 20-level commission calculations, User & Admin dashboards, and a cleanly separable Test/Dev mode toggle on Sign Up.",
+  "updatedAt":  "2026-11-24T08:44:32.883182079Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

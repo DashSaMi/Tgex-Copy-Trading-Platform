@@ -8,7 +8,9 @@ import {
   AdminTab
 } from '../../types';
 import { adminService } from '../../services/adminService';
-import { databaseService } from '../../services/db/databaseService';
+import { databaseService, formatReferralCode } from '../../services/db/databaseService';
+import { callexService } from '../../services/callexService';
+import { adminAuthService } from '../../services/adminAuthService';
 import { 
   Users, 
   Search, 
@@ -71,15 +73,21 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterRank, setFilterRank] = useState<string>('all');
   const [filterLevel, setFilterLevel] = useState<string>('all');
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const USERS_PER_PAGE = 10;
 
   // Modals state
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editFormData, setEditFormData] = useState<Partial<AdminUserItem>>({});
   const [isSuspendModalOpen, setIsSuspendModalOpen] = useState(false);
   const [suspendReason, setSuspendReason] = useState('');
+  const [deleteTargetUser, setDeleteTargetUser] = useState<AdminUserItem | null>(null);
+  const [isDeletingUser, setIsDeletingUser] = useState(false);
   
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isBatchSyncing, setIsBatchSyncing] = useState(false);
+  const [syncingUserId, setSyncingUserId] = useState<string | null>(null);
 
   useEffect(() => {
     loadUsers();
@@ -108,7 +116,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
       setUsers(list);
       if (selectedUser) {
         const refreshed = list.find(u => u.id === selectedUser.id);
-        if (refreshed) setSelectedUser(refreshed);
+        setSelectedUser(refreshed || null);
       }
     } catch (e) {
       console.error('Failed to load users', e);
@@ -201,6 +209,17 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     return matchesSearch && matchesKyc && matchesStatus && matchesRank && matchesLevel;
   });
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterKyc, filterStatus, filterRank, filterLevel]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const startIndex = (safeCurrentPage - 1) * USERS_PER_PAGE;
+  const paginatedUsers = filteredUsers.slice(startIndex, startIndex + USERS_PER_PAGE);
+  const displayStart = filteredUsers.length === 0 ? 0 : startIndex + 1;
+  const displayEnd = Math.min(startIndex + USERS_PER_PAGE, filteredUsers.length);
+
   // Admin Actions Handlers
   const handleOpenEdit = (user: AdminUserItem) => {
     if (!adminService.hasPermission(currentAdminRole, 'canEditProfiles')) {
@@ -281,30 +300,108 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     }
   };
 
-  const handleDeleteUser = async (user: AdminUserItem) => {
-    if (!adminService.hasPermission(currentAdminRole, 'canSuspendUsers')) {
+  const handleDeleteUser = (user: AdminUserItem) => {
+    const canDelete =
+      adminService.hasPermission(currentAdminRole, 'canSuspendUsers') ||
+      adminService.hasPermission(currentAdminRole, 'canManageUsers') ||
+      adminAuthService.hasDeletePermission();
+    if (!canDelete) {
       showToast('خطای دسترسی: مجوز حذف حساب کاربری را ندارید.');
       return;
     }
-    if (window.confirm(`آیا از حذف کامل حساب کاربری «${user.fullName}» اطمینان دارید؟ این عملیات غیرقابل بازگشت است.`)) {
-      const deleted = databaseService.deleteUser(user.id);
-      if (deleted) {
-        showToast(`حساب کاربری ${user.fullName} با موفقیت حذف شد.`);
-        setSelectedUser(null);
-        loadUsers();
+    setDeleteTargetUser(user);
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteTargetUser || isDeletingUser) return;
+    setIsDeletingUser(true);
+    try {
+      const targetId = deleteTargetUser.id;
+      const targetName = deleteTargetUser.fullName;
+      const res = await adminService.deleteUser(targetId, currentAdminEmail, currentAdminRole);
+      if (res.success) {
+        setUsers(prev => prev.filter(u => u.id !== targetId));
+        if (selectedUser?.id === targetId) {
+          setSelectedUser(null);
+        }
+        setDeleteTargetUser(null);
+        showToast(`حساب کاربری ${targetName} با موفقیت حذف شد.`);
+        await loadUsers();
       } else {
         showToast('خطا در حذف کاربر از پایگاه داده.');
       }
+    } finally {
+      setIsDeletingUser(false);
+    }
+  };
+
+  const handleBatchCallexSync = async () => {
+    const adminToken = adminAuthService.getSession()?.token || '';
+    const liveEmails = users.filter(u => u.accountMode !== 'test' && u.email).map(u => u.email);
+    if (liveEmails.length === 0) {
+      showToast('هیچ کاربر لایو (Live) برای همگام‌سازی یافت نشد.');
+      return;
+    }
+    setIsBatchSyncing(true);
+    try {
+      const res = await callexService.syncUsersBatch(liveEmails, adminToken);
+      if (res.success && Array.isArray(res.results)) {
+        const applied = databaseService.applyBatchCallexSummaries(res.results);
+        await loadUsers();
+        showToast(`همگام‌سازی کلیکس انجام شد: ${applied} کاربر به‌روزرسانی گردید.`);
+      } else {
+        showToast(res.message || 'خطا در همگام‌سازی دسته‌ای با کلیکس');
+      }
+    } catch {
+      showToast('خطا در ارتباط با سرویس کلیکس');
+    } finally {
+      setIsBatchSyncing(false);
+    }
+  };
+
+  const handleSingleCallexSync = async (u: AdminUserItem) => {
+    if (u.accountMode === 'test') {
+      showToast(`کاربر ${u.fullName} در حالت تست (Test Mode) است و از کلیکس همگام نمی‌شود.`);
+      return;
+    }
+    setSyncingUserId(u.id);
+    try {
+      const res = await callexService.fetchUserSummary(u.email);
+      if (res.success && res.data) {
+        databaseService.applyCallexSummary(u.email, {
+          total_deposits: res.data.total_deposits,
+          total_copytrade_profit: res.data.total_copytrade_profit,
+          total_balance: res.data.total_balance,
+          registered: res.registered,
+          syncedAt: res.syncedAt
+        });
+        await loadUsers();
+        showToast(
+          res.registered
+            ? `موجودی کلیکس ${u.fullName} به‌روزرسانی شد: $${res.data.total_balance.toFixed(2)}`
+            : `ایمیل ${u.email} در کلیکس ثبت نشده است ($0.00)`
+        );
+      } else {
+        showToast(res.message || 'خطا در دریافت اطلاعات از کلیکس');
+      }
+    } catch {
+      showToast('خطا در ارتباط با سرور کلیکس');
+    } finally {
+      setSyncingUserId(null);
     }
   };
 
   const exportCSV = () => {
-    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Level', 'KYC Status', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
+    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Account Mode', 'Callex Deposits', 'Copy-Trade Profit', 'Callex Balance', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Level', 'KYC Status', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
     const rows = filteredUsers.map(u => [
       u.id,
       `"${u.fullName}"`,
       u.username,
       u.email,
+      u.accountMode || 'live',
+      u.callexDepositsUsdt ?? 0,
+      u.callexCopyProfitUsdt ?? 0,
+      u.callexTotalBalanceUsdt ?? 0,
       u.phone,
       u.registrationDate,
       `"${u.sponsorName}"`,
@@ -354,7 +451,15 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={handleBatchCallexSync}
+            disabled={isBatchSyncing}
+            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/20 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${isBatchSyncing ? 'animate-spin' : ''}`} />
+            <span>{isBatchSyncing ? 'در حال همگام‌سازی کلیکس...' : 'همگام‌سازی همه از کلیکس'}</span>
+          </button>
           <button
             onClick={loadUsers}
             className="p-2.5 rounded-xl bg-slate-900 border border-white/10 text-slate-300 hover:text-white hover:border-white/20 transition flex items-center gap-2 text-xs"
@@ -445,8 +550,10 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
         </div>
 
         <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-white/5">
-          <span>نمایش {filteredUsers.length} از مجموع {users.length} کاربر ثبت‌شده در پایگاه داده</span>
-          {(searchQuery || filterKyc !== 'all' || filterStatus !== 'all' || filterRank !== 'all') && (
+          <span>
+            نمایش {displayStart} تا {displayEnd} از {filteredUsers.length} کاربر فیلترشده (کل پایگاه داده: {users.length})
+          </span>
+          {(searchQuery || filterKyc !== 'all' || filterStatus !== 'all' || filterRank !== 'all' || filterLevel !== 'all') && (
             <button
               onClick={() => {
                 setSearchQuery('');
@@ -477,9 +584,9 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                 <th className="py-3.5 px-4">رتبه سازمانی</th>
                 <th className="py-3.5 px-4">سطح</th>
                 <th className="py-3.5 px-4">احراز هویت (KYC)</th>
-                <th className="py-3.5 px-4">وضعیت حساب</th>
-                <th className="py-3.5 px-4">حجم شبکه</th>
-                <th className="py-3.5 px-4">سود تولیدی</th>
+                <th className="py-3.5 px-4">حالت / وضعیت</th>
+                <th className="py-3.5 px-4">موجودی کلیکس (Balance)</th>
+                <th className="py-3.5 px-4">سود کپی‌ترید / شبکه</th>
                 <th className="py-3.5 px-4">مجموع درآمد</th>
                 <th className="py-3.5 px-4 text-center">عملیات</th>
               </tr>
@@ -492,7 +599,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((u) => {
+                paginatedUsers.map((u) => {
                   const isSelected = selectedUser?.id === u.id;
                   return (
                     <tr 
@@ -540,25 +647,48 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                         </span>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          u.accountStatus === 'active'
-                            ? 'bg-emerald-500/10 text-emerald-400'
-                            : 'bg-rose-500/10 text-rose-400'
-                        }`}>
-                          {u.accountStatus === 'active' ? 'فعال' : 'تعلیق شده'}
-                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                            u.accountStatus === 'active'
+                              ? 'bg-emerald-500/10 text-emerald-400'
+                              : 'bg-rose-500/10 text-rose-400'
+                          }`}>
+                            {u.accountStatus === 'active' ? 'فعال' : 'تعلیق شده'}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                            u.accountMode === 'test'
+                              ? 'bg-amber-500/15 text-amber-300'
+                              : 'bg-cyan-500/15 text-cyan-300'
+                          }`}>
+                            {u.accountMode === 'test' ? 'TEST' : 'LIVE'}
+                          </span>
+                        </div>
                       </td>
-                      <td className="py-3.5 px-4 font-mono font-bold text-purple-300 whitespace-nowrap">
-                        {u.networkSize} کاربر
+                      <td className="py-3.5 px-4 font-mono font-bold text-cyan-300 whitespace-nowrap" dir="ltr">
+                        <div>${(u.callexTotalBalanceUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div className="text-[10px] text-slate-400 font-normal">
+                          Dep: ${(u.callexDepositsUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono text-emerald-400 whitespace-nowrap" dir="ltr">
-                        ${u.generatedProfitUsdt.toLocaleString()}
+                        <div>+${(u.callexCopyProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div className="text-[10px] text-slate-400 font-normal">Net: ${u.generatedProfitUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                       </td>
                       <td className="py-3.5 px-4 font-mono font-black text-white whitespace-nowrap" dir="ltr">
-                        ${u.totalEarningsUsdt.toLocaleString()}
+                        ${u.totalEarningsUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap text-center">
                         <div className="flex items-center justify-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                          {u.accountMode !== 'test' && (
+                            <button
+                              onClick={() => handleSingleCallexSync(u)}
+                              disabled={syncingUserId === u.id}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600 text-cyan-300 hover:text-white transition disabled:opacity-50"
+                              title="همگام‌سازی موجودی کلیکس"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${syncingUserId === u.id ? 'animate-spin' : ''}`} />
+                            </button>
+                          )}
                           <button
                             onClick={() => setSelectedUser(u)}
                             className="p-1.5 rounded-lg bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white transition"
@@ -597,8 +727,12 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                             </button>
                           )}
                           <button
-                            onClick={() => handleDeleteUser(u)}
-                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-700 text-slate-300 hover:text-white transition"
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteUser(u);
+                            }}
+                            className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-700 text-slate-300 hover:text-white transition cursor-pointer"
                             title="حذف کامل کاربر"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -612,6 +746,60 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
             </tbody>
           </table>
         </div>
+
+        {filteredUsers.length > USERS_PER_PAGE && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-white/10 bg-slate-950/60 text-xs text-slate-400">
+            <span>
+              صفحه <span className="font-mono font-bold text-white">{safeCurrentPage}</span> از{' '}
+              <span className="font-mono font-bold text-white">{totalPages}</span> ({displayStart} تا {displayEnd} از {filteredUsers.length} کاربر)
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safeCurrentPage <= 1}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 flex items-center gap-1 transition"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>قبلی</span>
+              </button>
+              {Array.from({ length: totalPages }, (_, idx) => idx + 1)
+                .filter((p) => p === 1 || p === totalPages || Math.abs(p - safeCurrentPage) <= 1)
+                .reduce<(number | 'ellipsis')[]>((acc, p, idx, arr) => {
+                  if (idx > 0 && p - arr[idx - 1] > 1) acc.push('ellipsis');
+                  acc.push(p);
+                  return acc;
+                }, [])
+                .map((item, idx) =>
+                  item === 'ellipsis' ? (
+                    <span key={`ellipsis-${idx}`} className="px-1.5 text-slate-500 font-mono">...</span>
+                  ) : (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setCurrentPage(item)}
+                      className={`w-7 h-7 rounded-lg font-mono text-[11px] font-bold transition ${
+                        safeCurrentPage === item
+                          ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                          : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  )
+                )}
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safeCurrentPage >= totalPages}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 flex items-center gap-1 transition"
+              >
+                <span>بعدی</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 3. USER DETAILS DEEP INSPECTION PANEL (/admin/users/[id]) */}
@@ -672,8 +860,9 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                 </button>
               )}
               <button
+                type="button"
                 onClick={() => handleDeleteUser(selectedUser)}
-                className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold transition flex items-center gap-1.5 animate-pulse"
+                className="px-3.5 py-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-xs font-bold transition flex items-center gap-1.5 animate-pulse cursor-pointer"
                 title="حذف کامل حساب کاربری"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -760,13 +949,27 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                   <div className="text-xs font-mono text-purple-300">کل ساختار: {selectedUser.networkSize} کاربر</div>
                 </div>
 
-                {/* Card 3: Generated Profit */}
+                {/* Card 3: Callex Balance & Copy-Trade Profit */}
                 <div className="p-4 rounded-2xl bg-slate-950/80 border border-white/5 space-y-2">
-                  <div className="text-slate-400 text-xs">سود ناخالص تولید شده:</div>
-                  <div className="font-mono font-black text-emerald-400 text-lg" dir="ltr">
-                    ${selectedUser.generatedProfitUsdt.toLocaleString()} USDT
+                  <div className="flex items-center justify-between text-slate-400 text-xs">
+                    <span>موجودی کلیکس ({selectedUser.accountMode === 'test' ? 'TEST' : 'LIVE'}):</span>
+                    {selectedUser.accountMode !== 'test' && (
+                      <button
+                        onClick={() => handleSingleCallexSync(selectedUser)}
+                        disabled={syncingUserId === selectedUser.id}
+                        className="text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                        title="همگام‌سازی فوری"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${syncingUserId === selectedUser.id ? 'animate-spin' : ''}`} />
+                      </button>
+                    )}
                   </div>
-                  <div className="text-[11px] text-slate-400">حجم معاملات زیرمجموعه</div>
+                  <div className="font-mono font-black text-cyan-300 text-lg" dir="ltr">
+                    ${(selectedUser.callexTotalBalanceUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT
+                  </div>
+                  <div className="text-[11px] text-slate-400 font-mono" dir="ltr">
+                    Dep: ${(selectedUser.callexDepositsUsdt ?? 0).toFixed(2)} · CopyProfit: +${(selectedUser.callexCopyProfitUsdt ?? 0).toFixed(2)}
+                  </div>
                 </div>
 
                 {/* Card 4: Total Commission */}
@@ -785,11 +988,11 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                 <div className="space-y-1">
                   <div className="text-slate-400 font-bold">حامی و معرف مستقیم (Sponsor / Referrer):</div>
                   <div className="text-white font-mono text-sm">{selectedUser.sponsorName} ({selectedUser.sponsorId})</div>
-                  <p className="text-[11px] text-slate-500">ثبت‌نام شده با کد و لینک اختصاصی معرف در سیستم یکپارچه هیبرید.</p>
+                  <p className="text-[11px] text-slate-500">ثبت‌نام شده با کد معرف اختصاصی در سیستم یکپارچه هیبرید.</p>
                 </div>
                 <div className="space-y-1 sm:text-left">
                   <div className="text-slate-400 font-bold">کد دعوت کاربر:</div>
-                  <div className="text-emerald-400 font-mono text-sm font-bold">{selectedUser.referralCode || selectedUser.id}</div>
+                  <div className="text-emerald-400 font-mono text-sm font-bold">{formatReferralCode(selectedUser.referralCode || selectedUser.id)}</div>
                 </div>
               </div>
             </div>
@@ -851,8 +1054,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
           {activeUserDetailTab === 'network' && (() => {
             const uplineChain = databaseService.getUplineChain(selectedUser.id);
             const directDownlines = databaseService.getDirectReferralsDetailed(selectedUser.id);
-            const refCode = selectedUser.referralCode || selectedUser.id.replace('DX-', '').replace('usr_', '');
-            const inviteUrl = `https://tgex.io/auth/signup?ref=${refCode}`;
+            const refCode = formatReferralCode(selectedUser.referralCode || selectedUser.id);
 
             return (
               <div className="space-y-6">
@@ -869,23 +1071,20 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                   
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     
-                    {/* Card 1: Referral Code & Link */}
+                    {/* Card 1: Referral Code */}
                     <div className="p-4 rounded-xl bg-slate-900/60 border border-white/5 space-y-2">
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-emerald-400">کد و لینک دعوت کاربر:</span>
+                        <span className="font-bold text-emerald-400">کد معرف کاربر:</span>
                         <button
-                          onClick={() => handleCopyCode(refCode, inviteUrl)}
+                          onClick={() => handleCopyCode(refCode)}
                           className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 text-[10px] font-bold flex items-center gap-1 transition"
                         >
                           {copiedCode === refCode ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                          <span>کپی لینک</span>
+                          <span>کپی کد</span>
                         </button>
                       </div>
                       <div className="font-mono text-sm font-bold text-white bg-slate-950 px-2.5 py-1 rounded border border-emerald-500/20 inline-block">
                         {refCode}
-                      </div>
-                      <div className="text-[11px] text-slate-400 truncate font-mono select-all">
-                        {inviteUrl}
                       </div>
                     </div>
 
@@ -1299,6 +1498,61 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                 className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/20"
               >
                 تایید تعلیق حساب
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DELETE USER CONFIRMATION MODAL */}
+      {deleteTargetUser && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-slate-900 border border-rose-500/30 rounded-3xl p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-200">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div className="flex items-center gap-2.5 text-rose-400">
+                <Trash2 className="w-5 h-5" />
+                <h3 className="text-base font-bold text-white">حذف کامل حساب کاربری</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isDeletingUser && setDeleteTargetUser(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs text-slate-300 leading-relaxed">
+              <p>
+                آیا از حذف کامل حساب کاربری <strong className="text-white">{deleteTargetUser.fullName}</strong> اطمینان دارید؟
+              </p>
+              <div className="p-3 rounded-xl bg-slate-950 border border-white/10 font-mono text-[11px] text-slate-400 space-y-1">
+                <div>شناسه: <span className="text-blue-400">{deleteTargetUser.id}</span></div>
+                <div>ایمیل: <span className="text-slate-200">{deleteTargetUser.email}</span></div>
+              </div>
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-[11px] flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0" />
+                <span>این عملیات غیرقابل بازگشت است و زیرمجموعه‌های مستقیم به حامی بالادست متصل می‌شوند.</span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-white/10">
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={() => setDeleteTargetUser(null)}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold disabled:opacity-50"
+              >
+                انصراف
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingUser}
+                onClick={handleConfirmDeleteUser}
+                className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shadow-lg shadow-rose-600/20 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{isDeletingUser ? 'در حال حذف...' : 'تایید و حذف کاربر'}</span>
               </button>
             </div>
           </div>

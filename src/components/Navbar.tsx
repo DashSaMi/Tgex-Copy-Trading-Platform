@@ -124,11 +124,11 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   return (
     <>
-      {/* Fixed Header */}
-      <header className={`fixed top-0 left-0 right-0 z-[100] transition-all duration-300 ${
+      {/* Sticky on Mobile, Fixed on Desktop Header */}
+      <header className={`sticky md:fixed top-0 left-0 right-0 z-[100] transition-all duration-300 ${
         isScrolled 
           ? 'bg-[#05070A]/95 backdrop-blur-xl border-b border-white/15 shadow-2xl shadow-black/60 py-0' 
-          : 'bg-[#05070A]/90 backdrop-blur-md border-b border-white/10 py-0.5'
+          : 'bg-[#05070A]/90 backdrop-blur-md border-b border-white/10 py-0 md:py-0.5'
       }`}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-18 flex items-center justify-between">
           
@@ -616,8 +616,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         document.body
       )}
 
-      {/* Spacer for fixed header */}
-      <div className="h-18" />
+      {/* Spacer for fixed header on desktop/tablet */}
+      <div className="hidden md:block h-18" />
     </>
   );
 };

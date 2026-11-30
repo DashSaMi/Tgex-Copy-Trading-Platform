@@ -1,0 +1,63 @@
+# ==============================================================================
+# TGEX Apache + Phusion Passenger .htaccess (cPanel / Shared / Managed Apache)
+# ==============================================================================
+
+Options -Indexes +FollowSymLinks
+
+# Phusion Passenger Node.js Directives
+PassengerEnabled On
+PassengerAppType node
+PassengerStartupFile dist/server.cjs
+PassengerAppEnv production
+
+# PassengerNodejs MUST point to the Node binary created by cPanel's
+# "Setup Node.js App" tool (Virtualenv). Uncomment and set YOUR real path,
+# e.g. PassengerNodejs /home/CPANEL_USER/nodevenv/APP_DIR/20/bin/node
+# PassengerNodejs /home/CPANEL_USER/nodevenv/APP_DIR/20/bin/node
+
+# If the application root differs from public_html (DocumentRoot), uncomment:
+# PassengerAppRoot /home/CPANEL_USER/APP_DIR
+# PassengerBaseURI /
+
+# Force HTTPS when behind SSL termination
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTPS} !=on
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
+
+# Gzip Compression
+<IfModule mod_deflate.c>
+    AddOutputFilterByType DEFLATE text/html text/plain text/css text/xml application/xml application/json application/javascript application/x-javascript image/svg+xml
+</IfModule>
+
+# Browser Caching & Expires
+<IfModule mod_expires.c>
+    ExpiresActive On
+    ExpiresByType text/css "access plus 1 year"
+    ExpiresByType application/javascript "access plus 1 year"
+    ExpiresByType image/jpeg "access plus 1 year"
+    ExpiresByType image/png "access plus 1 year"
+    ExpiresByType image/webp "access plus 1 year"
+    ExpiresByType image/svg+xml "access plus 1 year"
+    ExpiresByType font/woff2 "access plus 1 year"
+    ExpiresByType application/xml "access plus 5 minutes"
+    ExpiresByType text/plain "access plus 5 minutes"
+    ExpiresByType text/html "access plus 0 seconds"
+</IfModule>
+
+# Server / Technology Signature Headers
+# These make scanners such as Wappalyzer detect the hosting stack.
+# "Header set" replaces any existing header with the same name (no duplicates).
+<IfModule mod_headers.c>
+    Header set Server "Apache"
+    Header set X-Powered-By "Phusion Passenger"
+</IfModule>
+
+# Security Headers
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "SAMEORIGIN"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+</IfModule>

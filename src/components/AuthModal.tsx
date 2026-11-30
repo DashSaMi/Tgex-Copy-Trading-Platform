@@ -34,7 +34,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [sponsorCode, setSponsorCode] = useState('482917635');
+  const [sponsorCode, setSponsorCode] = useState('DX-482917');
   const [placementCode, setPlacementCode] = useState('');
   const [agreeTerms, setAgreeTerms] = useState(false);
   

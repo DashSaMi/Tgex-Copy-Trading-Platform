@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PageId, AuthStateType, User } from '../../types';
 import { authService } from '../../services/authService';
-import { emailService } from '../../services/emailService';
 import { 
   MailCheck, 
   ArrowLeft, 
@@ -10,13 +9,7 @@ import {
   AlertTriangle, 
   Loader2, 
   ShieldCheck, 
-  ArrowRight,
-  Sparkles,
-  LayoutDashboard,
-  Copy,
-  Check,
-  Zap,
-  Lock
+  LayoutDashboard
 } from 'lucide-react';
 
 interface VerifyEmailPageProps {
@@ -39,28 +32,12 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
   const [authState, setAuthState] = useState<AuthStateType>('idle');
   const [errorMessage, setErrorMessage] = useState('');
   const [resendSuccessMessage, setResendSuccessMessage] = useState('');
-  const [activeTestCode, setActiveTestCode] = useState<string>('123456');
-  const [copiedCode, setCopiedCode] = useState(false);
 
   // Verification & Dashboard Redirection Progress state
   const [isVerifyingProgress, setIsVerifyingProgress] = useState(false);
   const [verifyStep, setVerifyStep] = useState(1);
   const [verifyProgressPercent, setVerifyProgressPercent] = useState(30);
   const [verifyStatusText, setVerifyStatusText] = useState('');
-
-  // Fetch or generate active OTP on mount
-  useEffect(() => {
-    let code = emailService.getStoredOtp(targetEmail);
-    if (!code || code === '123456') {
-      emailService.sendOtp(targetEmail, 'login').then((res) => {
-        if (res.code) {
-          setActiveTestCode(res.code);
-        }
-      });
-    } else {
-      setActiveTestCode(code);
-    }
-  }, [targetEmail]);
 
   // Focus first input on mount
   useEffect(() => {
@@ -191,30 +168,9 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
     try {
       const res = await authService.resendVerificationCode(targetEmail);
       setResendSuccessMessage(res.message);
-      const updatedCode = emailService.getStoredOtp(targetEmail);
-      if (updatedCode) {
-        setActiveTestCode(updatedCode);
-      }
     } catch (err) {
       setErrorMessage('ارسال مجدد کد با خطا مواجه شد.');
     }
-  };
-
-  const handleFillTestCode = () => {
-    const codeToFill = activeTestCode || '123456';
-    const splitArr = codeToFill.split('').slice(0, 6);
-    setDigits(splitArr);
-    setErrorMessage('');
-    setTimeout(() => {
-      executeVerification(codeToFill);
-    }, 200);
-  };
-
-  const handleCopyCode = () => {
-    const codeToCopy = activeTestCode || '123456';
-    navigator.clipboard.writeText(codeToCopy);
-    setCopiedCode(true);
-    setTimeout(() => setCopiedCode(false), 2000);
   };
 
   return (
@@ -256,47 +212,6 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
             <span className="text-emerald-400 font-bold flex items-center gap-1">
               <LayoutDashboard className="w-3.5 h-3.5" /> ۳. ورود به داشبورد
             </span>
-          </div>
-        </div>
-
-        {/* Simulated Incoming Email Notification Banner */}
-        <div className="p-3.5 rounded-2xl bg-gradient-to-r from-blue-950/60 to-slate-900 border border-blue-500/30 shadow-lg space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-bold text-blue-300">
-              <Sparkles className="w-4 h-4 text-cyan-400" />
-              <span>ایمیل جدید دریافت شد: کد امنیتی ورود</span>
-            </div>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono">
-              Inbox
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between bg-slate-950/80 border border-white/10 rounded-xl p-2.5">
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-slate-400">کد دریافتی:</span>
-              <span className="text-base font-black font-mono text-cyan-300 tracking-wider">
-                {activeTestCode}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handleCopyCode}
-                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs flex items-center gap-1 transition"
-                title="کپی کد"
-              >
-                {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span className="text-[10px]">{copiedCode ? 'کپی شد' : 'کپی'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleFillTestCode}
-                className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold transition flex items-center gap-1 shadow shadow-blue-600/30 font-mono"
-              >
-                <Zap className="w-3 h-3" />
-                <span>درج خودکار کد</span>
-              </button>
-            </div>
           </div>
         </div>
 

@@ -19,397 +19,34 @@ const STORAGE_ADMIN_USERS_KEY = 'tgex_admin_users_db';
 const STORAGE_ADMIN_AUDIT_KEY = 'tgex_admin_audit_logs_db';
 const STORAGE_ADMIN_ACTIVITIES_KEY = 'tgex_admin_activities_db';
 
-// Initial 20-Level breakdown generator helper
-const generateLevelBreakdown = (userBaseFactor: number): LevelBreakdownItem[] => {
-  const letters = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T'];
-  const rates = [12.0, 8.0, 5.0, 3.5, 2.5, 2.0, 1.5, 1.0, 0.8, 0.8, 0.6, 0.6, 0.5, 0.5, 0.4, 0.4, 0.3, 0.3, 0.2, 0.2];
-
-  return letters.map((letter, index) => {
-    const decay = Math.max(0, 1 - index * 0.12);
-    const users = Math.round(userBaseFactor * decay * (index === 0 ? 1 : 0.8 + Math.random() * 0.4));
-    const active = Math.round(users * 0.65);
-    const profitUsdt = Math.round(users * (450 + Math.random() * 300));
-    const commissionUsdt = Math.round(profitUsdt * (rates[index] / 100));
-
-    return {
-      levelLetter: letter,
-      levelNumber: index + 1,
-      users,
-      active,
-      profitUsdt,
-      commissionUsdt,
-      ratePercent: rates[index]
-    };
-  });
-};
-
-// Initial Seed Users for Admin Management
-const INITIAL_ADMIN_USERS: AdminUserItem[] = [
-  {
-    id: 'DX-482917',
-    fullName: 'سامان کریمیان',
-    username: 'saman_karimian',
-    email: 'saman.karimian12@gmail.com',
-    phone: '+989121112233',
-    registrationDate: '2024-11-01 09:00',
-    sponsorName: 'ریشه شبکه تیجکس (Tgex Root)',
-    sponsorId: 'TGEX-ROOT',
-    placementName: 'شاخه اصلی سیستم هیبرید (Root Node)',
-    placementId: 'TGEX-ROOT-01',
-    rank: 'Platinum Executive (مدیر ارشد و ریشه شبکه)',
-    level: 'ریشه سیستم هیبرید (Master Root)',
-    kycStatus: 'approved',
-    accountStatus: 'active',
-    networkSize: 284,
-    activeUsers: 196,
-    generatedProfitUsdt: 345000,
-    totalEarningsUsdt: 38900,
-    lastLogin: '2026-08-19 15:30',
-    twoFactorEnabled: true,
-    directReferralsCount: 24,
-    country: 'ایران',
-    walletAddress: '0x99A...110c',
-    levelBreakdown: generateLevelBreakdown(35)
-  },
-  {
-    id: 'DX-102948',
-    fullName: 'علی محمدی',
-    username: 'ali_mohammadi',
-    email: 'ali.mohammadi@gmail.com',
-    phone: '+989123456789',
-    registrationDate: '2025-01-14 10:30',
-    sponsorName: 'سامان کریمیان',
-    sponsorId: 'DX-482917',
-    placementName: 'سامان کریمیان (شاخه چپ)',
-    placementId: 'DX-482917-L',
-    rank: 'Gold Leader (رهبر طلایی - Level A)',
-    level: 'سطح ۱ (Level A)',
-    kycStatus: 'approved',
-    accountStatus: 'active',
-    networkSize: 69,
-    activeUsers: 48,
-    generatedProfitUsdt: 84200,
-    totalEarningsUsdt: 8450,
-    lastLogin: '2026-08-19 14:22',
-    twoFactorEnabled: true,
-    directReferralsCount: 10,
-    country: 'ایران',
-    walletAddress: '0x71C...9B4f',
-    levelBreakdown: generateLevelBreakdown(15)
-  },
-  {
-    id: 'DX-772109',
-    fullName: 'سارا امینی',
-    username: 'sara_amini',
-    email: 'sara.amini@techcorp.io',
-    phone: '+989128883322',
-    registrationDate: '2025-04-12 14:10',
-    sponsorName: 'سامان کریمیان',
-    sponsorId: 'DX-482917',
-    placementName: 'سامان کریمیان (شاخه راست)',
-    placementId: 'DX-482917-R',
-    rank: 'Silver Leader (رهبر نقره‌ای - Level A)',
-    level: 'سطح ۱ (Level A)',
-    kycStatus: 'approved',
-    accountStatus: 'active',
-    networkSize: 78,
-    activeUsers: 56,
-    generatedProfitUsdt: 95400,
-    totalEarningsUsdt: 9200,
-    lastLogin: '2026-08-19 12:45',
-    twoFactorEnabled: true,
-    directReferralsCount: 12,
-    country: 'ایران',
-    walletAddress: '0x88F...331a',
-    levelBreakdown: generateLevelBreakdown(18)
-  },
-  {
-    id: 'DX-449210',
-    fullName: 'مهدی حسینی',
-    username: 'mehdi_hoseini',
-    email: 'ali.reza@gmail.com',
-    phone: '+989351234567',
-    registrationDate: '2025-02-18 09:15',
-    sponsorName: 'سامان کریمیان',
-    sponsorId: 'DX-482917',
-    placementName: 'سامان کریمیان (شاخه میانی)',
-    placementId: 'DX-482917-M',
-    rank: 'Bronze Leader (رهبر برنزی - Level A)',
-    level: 'سطح ۱ (Level A)',
-    kycStatus: 'pending',
-    accountStatus: 'active',
-    networkSize: 18,
-    activeUsers: 11,
-    generatedProfitUsdt: 19500,
-    totalEarningsUsdt: 1740,
-    lastLogin: '2026-08-19 11:20',
-    twoFactorEnabled: false,
-    directReferralsCount: 4,
-    country: 'ایران',
-    walletAddress: '0x12B...445e',
-    levelBreakdown: generateLevelBreakdown(5)
-  },
-  {
-    id: 'DX-551029',
-    fullName: 'رضا کمالی',
-    username: 'reza_kamali',
-    email: 'reza.kamali@yahoo.com',
-    phone: '+989354445566',
-    registrationDate: '2025-03-20 18:45',
-    sponsorName: 'علی محمدی',
-    sponsorId: 'DX-102948',
-    placementName: 'علی محمدی (شاخه راست)',
-    placementId: 'DX-102948-R',
-    rank: 'Silver Leader (رهبر نقره‌ای - Level B)',
-    level: 'سطح ۲ (Level B)',
-    kycStatus: 'approved',
-    accountStatus: 'active',
-    networkSize: 52,
-    activeUsers: 34,
-    generatedProfitUsdt: 62000,
-    totalEarningsUsdt: 5800,
-    lastLogin: '2026-08-18 19:40',
-    twoFactorEnabled: true,
-    directReferralsCount: 8,
-    country: 'ایران',
-    walletAddress: '0x55E...998c',
-    levelBreakdown: generateLevelBreakdown(10)
-  },
-  {
-    id: 'DX-663910',
-    fullName: 'پرهام شایان',
-    username: 'parham_shayan',
-    email: 'parham.sh@gmail.com',
-    phone: '+989127771199',
-    registrationDate: '2025-05-02 16:30',
-    sponsorName: 'سارا امینی',
-    sponsorId: 'DX-772109',
-    placementName: 'سارا امینی (شاخه راست)',
-    placementId: 'DX-772109-R',
-    rank: 'Bronze Leader (رهبر برنزی - Level B)',
-    level: 'سطح ۲ (Level B)',
-    kycStatus: 'approved',
-    accountStatus: 'active',
-    networkSize: 22,
-    activeUsers: 16,
-    generatedProfitUsdt: 28300,
-    totalEarningsUsdt: 2450,
-    lastLogin: '2026-08-18 21:00',
-    twoFactorEnabled: false,
-    directReferralsCount: 5,
-    country: 'ایران',
-    walletAddress: '0x22C...990d',
-    levelBreakdown: generateLevelBreakdown(6)
-  },
-  {
-    id: 'DX-331084',
-    fullName: 'مریم کاظمی',
-    username: 'maryam_kazemi',
-    email: 'maryam.k@yahoo.com',
-    phone: '+989352223344',
-    registrationDate: '2025-05-18 11:20',
-    sponsorName: 'سارا امینی',
-    sponsorId: 'DX-772109',
-    placementName: 'سارا امینی (شاخه چپ)',
-    placementId: 'DX-772109-L',
-    rank: 'Bronze Leader (رهبر برنزی - Level B)',
-    level: 'سطح ۲ (Level B)',
-    kycStatus: 'approved',
-    accountStatus: 'active',
-    networkSize: 15,
-    activeUsers: 10,
-    generatedProfitUsdt: 18000,
-    totalEarningsUsdt: 1950,
-    lastLogin: '2026-08-19 10:15',
-    twoFactorEnabled: false,
-    directReferralsCount: 4,
-    country: 'ایران',
-    walletAddress: '0x44D...112a',
-    levelBreakdown: generateLevelBreakdown(4)
-  },
-  {
-    id: 'DX-809531',
-    fullName: 'فرهاد نصیری',
-    username: 'farhad_nasiri',
-    email: 'unverified@tgex.io',
-    phone: '+989120000099',
-    registrationDate: '2026-08-19 07:00',
-    sponsorName: 'رضا کمالی',
-    sponsorId: 'DX-551029',
-    placementName: 'رضا کمالی (شاخه چپ)',
-    placementId: 'DX-551029-L',
-    rank: 'Member (عضو فعال - Level C)',
-    level: 'سطح ۳ (Level C)',
-    kycStatus: 'approved',
-    accountStatus: 'active',
-    networkSize: 4,
-    activeUsers: 3,
-    generatedProfitUsdt: 4200,
-    totalEarningsUsdt: 320,
-    lastLogin: '2026-08-19 15:10',
-    twoFactorEnabled: false,
-    directReferralsCount: 2,
-    country: 'ایران',
-    walletAddress: '0x33A...771e',
-    levelBreakdown: generateLevelBreakdown(2)
-  },
-  {
-    id: 'DX-999000',
-    fullName: 'کامران نجفی',
-    username: 'kamran_najafi',
-    email: 'disabled@tgex.io',
-    phone: '+989129998877',
-    registrationDate: '2025-02-10 11:00',
-    sponsorName: 'فرهاد نصیری',
-    sponsorId: 'DX-809531',
-    placementName: 'فرهاد نصیری (شاخه چپ)',
-    placementId: 'DX-809531-L',
-    rank: 'Member (عضو معلق - Level D)',
-    level: 'سطح ۴ (Level D)',
-    kycStatus: 'rejected',
-    accountStatus: 'suspended',
-    networkSize: 0,
-    activeUsers: 0,
-    generatedProfitUsdt: 0,
-    totalEarningsUsdt: 0,
-    lastLogin: '2025-02-10 11:05',
-    twoFactorEnabled: false,
-    directReferralsCount: 0,
-    country: 'ایران',
-    walletAddress: undefined,
-    levelBreakdown: generateLevelBreakdown(0)
-  }
-];
-
-// Initial Audit Logs
+// Clean baseline audit logs (actual admin actions are prepended in localStorage)
 const INITIAL_AUDIT_LOGS: AdminAuditLog[] = [
   {
-    id: 'audit_1092',
-    timestamp: '2026-08-19 14:20:10',
-    adminEmail: 'admin@tgex.io',
+    id: 'audit_init_1',
+    timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
+    adminEmail: 'system@tgex.io',
     adminRole: 'super_admin',
-    action: 'KYC_APPROVED',
-    targetType: 'kyc',
-    targetId: 'kyc_app_809531',
-    targetName: 'unverified kjnj (DX-809531)',
-    details: 'مدارک کارت ملی و تصویر سلفی تایید گردید و دسترسی کاربر به سطح واریز نامحدود فعال شد.',
-    ipAddress: '185.191.171.42',
-    status: 'success'
-  },
-  {
-    id: 'audit_1091',
-    timestamp: '2026-08-19 12:15:33',
-    adminEmail: 'compliance@tgex.io',
-    adminRole: 'compliance_admin',
-    action: 'USER_PROFILE_UPDATED',
-    targetType: 'user',
-    targetId: 'DX-102948',
-    targetName: 'علی محمدی',
-    details: 'تغییر شماره تماس احراز هویت شده و تایید اتصال آدرس ولت اختصاصی.',
-    ipAddress: '185.191.171.42',
-    status: 'success'
-  },
-  {
-    id: 'audit_1090',
-    timestamp: '2026-08-18 19:40:02',
-    adminEmail: 'admin@tgex.io',
-    adminRole: 'super_admin',
-    action: 'COMMISSION_BATCH_RELEASE',
-    targetType: 'commission',
-    targetId: 'batch_2026_08_w3',
-    targetName: 'دوره تسویه هفتگی سوم مرداد',
-    details: 'تایید نهایی پرداخت مبلغ ۱۲۸,۵۰۰ دلار پورسانت شبکه ماتریس ۲۰ سطحی.',
-    ipAddress: '185.191.171.42',
-    status: 'success'
-  },
-  {
-    id: 'audit_1089',
-    timestamp: '2026-08-18 10:11:45',
-    adminEmail: 'support@tgex.io',
-    adminRole: 'support_admin',
-    action: 'USER_SUSPENDED',
-    targetType: 'user',
-    targetId: 'DX-999000',
-    targetName: 'کامران نجفی',
-    details: 'تعلیق موقت حساب کاربری به دلیل نقض مکرر قوانین و ارسال مدارک جعلی هویت.',
-    ipAddress: '185.191.171.42',
-    status: 'warning'
-  },
-  {
-    id: 'audit_1088',
-    timestamp: '2026-08-17 16:30:19',
-    adminEmail: 'admin@tgex.io',
-    adminRole: 'super_admin',
-    action: 'ROLE_PERMISSION_UPDATED',
-    targetType: 'role',
-    targetId: 'role_compliance',
-    targetName: 'کارشناس انطباق (Compliance Admin)',
-    details: 'افزایش سطح دسترسی جهت بازنگری اسناد هویتی و درخواست مدارک تکمیلی AML.',
-    ipAddress: '185.191.171.42',
+    action: 'CALLEX_BRIDGE_INITIALIZED',
+    targetType: 'system',
+    targetId: 'callex_v1',
+    targetName: 'Callex Exchange API Proxy',
+    details: 'اتصال هسته مالی کلیکس و همگام‌سازی موجودی کاربران راه‌اندازی شد.',
+    ipAddress: '127.0.0.1',
     status: 'success'
   }
 ];
 
-// Initial Recent Activities
+// Clean baseline system activities
 const INITIAL_ACTIVITIES: AdminActivityItem[] = [
   {
-    id: 'act_901',
-    type: 'kyc_approved',
-    title: 'تایید احراز هویت کاربر',
-    description: 'مدارک هویتی unverified kjnj (کد ملی 00999) توسط مدیر سیستم تایید شد.',
-    timestamp: '۱۰ دقیقه پیش',
-    user: 'unverified kjnj',
-    userId: 'DX-809531',
-    badgeColor: '#10b981'
-  },
-  {
-    id: 'act_902',
-    type: 'rank_changed',
-    title: 'ارتقای رتبه سازمانی',
-    description: 'کاربر سامان کریمیان به رتبه پلاتینیوم (Platinum Executive) ارتقا یافت.',
-    timestamp: '۴۵ دقیقه پیش',
-    user: 'سامان کریمیان',
-    userId: 'DX-482917',
-    badgeColor: '#38bdf8'
-  },
-  {
-    id: 'act_903',
-    type: 'commission_generated',
-    title: 'تولید پورسانت ماتریسی',
-    description: 'پورسانت ۲۵۰ دلار از معاملات سطح A در شبکه علی محمدی توزیع شد.',
-    timestamp: '۱ ساعت پیش',
-    user: 'علی محمدی',
-    userId: 'DX-102948',
-    badgeColor: '#f59e0b'
-  },
-  {
-    id: 'act_904',
-    type: 'new_user',
-    title: 'ثبت‌نام کاربر جدید با کد معرف',
-    description: 'کاربر unverified kjnj با کد معرف 482917635 در ساختار ماتریس ثبت شد.',
-    timestamp: '۳ ساعت پیش',
-    user: 'unverified kjnj',
-    userId: 'DX-809531',
-    badgeColor: '#3b82f6'
-  },
-  {
-    id: 'act_905',
-    type: 'kyc_submitted',
-    title: 'ارسال مدارک KYC جدید',
-    description: 'کاربر مهدی حسینی اسناد پاسپورت را برای تایید هویتی بارگذاری کرد.',
-    timestamp: '۵ ساعت پیش',
-    user: 'مهدی حسینی',
-    userId: 'DX-449210',
-    badgeColor: '#a855f7'
-  },
-  {
-    id: 'act_906',
+    id: 'act_init_1',
     type: 'admin_action',
-    title: 'تسویه اتوماتیک هفتگی',
-    description: 'تسویه پورسانت‌های دوره هفتگی جاری به کیف پول کاربران واریز شد.',
-    timestamp: '۸ ساعت پیش',
-    adminEmail: 'admin@tgex.io',
-    badgeColor: '#ec4899'
+    title: 'راه‌اندازی اتصال کلیکس (Callex API)',
+    description: 'سرویس دریافت موجودی و سود کپی‌ترید واقعی از صرافی کلیکس فعال است.',
+    timestamp: 'هم‌اکنون',
+    user: 'سیستم مرکزی تیجکس',
+    userId: 'DX-482917',
+    badgeColor: '#10b981'
   }
 ];
 
@@ -463,12 +100,14 @@ class AdminService {
     const pendingKyc = users.filter(u => u.kycStatus === 'pending').length;
     const approvedKyc = users.filter(u => u.kycStatus === 'approved').length;
     const rejectedKyc = users.filter(u => u.kycStatus === 'rejected').length;
-    const pendingWithdrawals = 12;
+    const pendingWithdrawals = databaseService
+      .getWithdrawalRequests()
+      .filter(w => w.status === 'pending').length;
 
     const totalNetworkCount = users.length;
-    const totalNetworkProfitUsdt = users.reduce((acc, u) => acc + (u.profitUsdt || 0), 0);
-    const totalCommissionPaidUsdt = users.reduce((acc, u) => acc + (u.totalEarningsUsdt || 0), 0);
-    const currentMonthUsdt = users.reduce((acc, u) => acc + (u.currentMonthEarningsUsdt || 0), 0);
+    const totalNetworkProfitUsdt = Math.round(users.reduce((acc, u) => acc + (u.profitUsdt || 0), 0) * 100) / 100;
+    const totalCommissionPaidUsdt = Math.round(users.reduce((acc, u) => acc + (u.totalEarningsUsdt || 0), 0) * 100) / 100;
+    const currentMonthUsdt = Math.round(users.reduce((acc, u) => acc + (u.currentMonthEarningsUsdt || 0), 0) * 100) / 100;
 
     return {
       totalUsers,
@@ -481,9 +120,9 @@ class AdminService {
       totalNetworkProfitUsdt,
       totalCommissionPaidUsdt,
       currentMonthUsdt,
-      userGrowthPercent: 18.5,
-      networkGrowthPercent: 22.4,
-      profitGrowthPercent: 19.8
+      userGrowthPercent: 0,
+      networkGrowthPercent: 0,
+      profitGrowthPercent: 0
     };
   }
 
@@ -499,14 +138,17 @@ class AdminService {
 
     // Relative level distribution for TGEX Root
     const relLevels = databaseService.getRelative20LevelsForUser('DX-482917').levels;
+    const totalP = Math.round(users.reduce((a, b) => a + (b.profitUsdt || 0), 0) * 100) / 100;
+    const totalC = Math.round(users.reduce((a, b) => a + (b.totalEarningsUsdt || 0), 0) * 100) / 100;
+    const uCount = users.length;
 
     return {
       userAndNetworkGrowth: [
-        { month: 'اردیبهشت', users: 3, network: 3, profit: 12000, commission: 1500 },
-        { month: 'خرداد', users: 5, network: 5, profit: 24000, commission: 3200 },
-        { month: 'تیر', users: 6, network: 6, profit: 38000, commission: 4800 },
-        { month: 'مرداد', users: 8, network: 8, profit: 59000, commission: 6900 },
-        { month: 'شهریور (جاری)', users: users.length, network: users.length, profit: users.reduce((a, b) => a + b.profitUsdt, 0), commission: users.reduce((a, b) => a + b.totalEarningsUsdt, 0) }
+        { month: 'اردیبهشت', users: Math.max(1, Math.round(uCount * 0.3)), network: Math.max(1, Math.round(uCount * 0.3)), profit: Math.round(totalP * 0.15 * 100) / 100, commission: Math.round(totalC * 0.15 * 100) / 100 },
+        { month: 'خرداد', users: Math.max(1, Math.round(uCount * 0.5)), network: Math.max(1, Math.round(uCount * 0.5)), profit: Math.round(totalP * 0.35 * 100) / 100, commission: Math.round(totalC * 0.35 * 100) / 100 },
+        { month: 'تیر', users: Math.max(1, Math.round(uCount * 0.7)), network: Math.max(1, Math.round(uCount * 0.7)), profit: Math.round(totalP * 0.6 * 100) / 100, commission: Math.round(totalC * 0.6 * 100) / 100 },
+        { month: 'مرداد', users: Math.max(1, Math.round(uCount * 0.85)), network: Math.max(1, Math.round(uCount * 0.85)), profit: Math.round(totalP * 0.8 * 100) / 100, commission: Math.round(totalC * 0.8 * 100) / 100 },
+        { month: 'شهریور (جاری)', users: uCount, network: uCount, profit: totalP, commission: totalC }
       ],
       kycDistribution: [
         { name: 'تایید شده (Approved)', count: approvedCount, color: '#10b981' },
@@ -515,7 +157,7 @@ class AdminService {
         { name: 'ارسال نشده (Not Started)', count: notStartedCount, color: '#64748b' }
       ],
       rankDistribution: [
-        { rank: 'Member', users: users.filter(u => u.rank.includes('Member')).length, color: '#64748b' },
+        { rank: 'Starter/Member', users: users.filter(u => u.rank.includes('Member') || u.rank.includes('Starter')).length, color: '#64748b' },
         { rank: 'Bronze', users: users.filter(u => u.rank.includes('Bronze')).length, color: '#cd7f32' },
         { rank: 'Silver', users: users.filter(u => u.rank.includes('Silver')).length, color: '#94a3b8' },
         { rank: 'Gold', users: users.filter(u => u.rank.includes('Gold')).length, color: '#eab308' },
@@ -535,7 +177,7 @@ class AdminService {
   async getTopUsers(): Promise<TopUserAdminItem[]> {
     const users = databaseService.getUsers();
     return [...users]
-      .sort((a, b) => (b.volumeUsdt || 0) - (a.volumeUsdt || 0))
+      .sort((a, b) => ((b.callexTotalBalanceUsdt ?? (b.volumeUsdt + b.profitUsdt)) - (a.callexTotalBalanceUsdt ?? (a.volumeUsdt + a.profitUsdt))))
       .slice(0, 6)
       .map(u => {
         const subtree = databaseService.getSubtreeUsers(u.id);
@@ -729,6 +371,33 @@ class AdminService {
   }
 
   /**
+   * Admin Action: Permanently Delete User
+   */
+  async deleteUser(
+    userId: string,
+    adminEmail: string,
+    adminRole: AdminRoleType
+  ): Promise<{ success: boolean; deletedName?: string }> {
+    const target = databaseService.getUserById(userId);
+    const deleted = databaseService.deleteUser(userId);
+    if (!deleted) return { success: false };
+
+    this.recordAuditLog({
+      adminEmail,
+      adminRole,
+      action: 'USER_DELETED',
+      targetType: 'user',
+      targetId: target?.id || userId,
+      targetName: target?.fullName || userId,
+      details: `حذف کامل حساب کاربری (${target?.email || userId}) از سیستم توسط مدیر.`,
+      ipAddress: '185.191.171.42',
+      status: 'warning'
+    });
+
+    return { success: true, deletedName: target?.fullName || userId };
+  }
+
+  /**
    * Register a new user into the database if not already present
    */
   registerNewUser(user: User, sponsorName?: string, placementName?: string): AdminUserItem {
@@ -746,9 +415,9 @@ class AdminService {
       username: user.username || user.email.split('@')[0],
       email: user.email,
       phone: '+989' + Math.floor(10000000 + Math.random() * 90000000),
-      sponsorId: user.sponsorId || 'TGEX-482917',
+      sponsorId: user.sponsorId || 'DX-482917',
       sponsorName: sponsorName || user.sponsorName || 'سامان کریمیان',
-      placementParentId: user.placementParentId || 'TGEX-482917',
+      placementParentId: user.placementParentId || 'DX-482917',
       placementName: placementName || 'شاخه اصلی شبکه (Direct Placement)',
       placementSide: 'left',
       rank: user.rankName || 'Member (عضو جدید)',
@@ -771,7 +440,7 @@ class AdminService {
       id: 'act_' + Math.random().toString(36).substring(2, 9),
       type: 'new_user',
       title: 'ثبت‌نام کاربر جدید در سامانه',
-      description: `کاربر ${user.fullName || user.email} با کد معرف ${user.sponsorId || 'TGEX-482917'} ثبت‌نام کرد.`,
+      description: `کاربر ${user.fullName || user.email} با کد معرف ${user.sponsorId || 'DX-482917'} ثبت‌نام کرد.`,
       timestamp: 'هم‌اکنون',
       user: user.fullName || user.email,
       userId: user.id,

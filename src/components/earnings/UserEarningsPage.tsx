@@ -432,128 +432,130 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
           <span>{t('dash.earnings.sources_title')}</span>
         </h2>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          
-          {/* Direct Referrals Card */}
-          <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-blue-400" />
-                <h3 className="font-bold text-white text-sm">{t('dash.earnings.direct_referrals_title')}</h3>
+        {(() => {
+          const getSourceAmount = (srcType: EarningsSourceType) =>
+            sources.find((s) => s.source === srcType)?.amountUsdt ?? 0;
+
+          const directAmount = getSourceAmount('direct_referral');
+          const matrixAmount = getSourceAmount('network');
+          const copyTradingAmount = getSourceAmount('copy_trading_performance');
+          const leadershipAmount = getSourceAmount('leadership_pool');
+          const formatUsdt = (val: number) =>
+            `$${val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT`;
+
+          return (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              
+              {/* Direct Referrals Card */}
+              <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-4 h-4 text-blue-400" />
+                    <h3 className="font-bold text-white text-sm">{t('dash.earnings.direct_referrals_title')}</h3>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-bold">
+                    {t('dash.earnings.direct_referrals_rate')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {t('dash.earnings.direct_referrals_desc')}
+                </p>
+                <div className="flex justify-between items-end pt-2 border-t border-white/5">
+                  <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
+                  <span className="font-mono text-base font-bold text-white" dir="ltr">
+                    {formatUsdt(directAmount)}
+                  </span>
+                </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-blue-500/20 text-blue-400 text-[10px] font-bold">
-                {t('dash.earnings.direct_referrals_rate')}
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              {t('dash.earnings.direct_referrals_desc')}
-            </p>
-            <div className="flex justify-between items-end pt-2 border-t border-white/5">
-              <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
-              <span className="font-mono text-base font-bold text-white" dir="ltr">$2,950 USDT</span>
-            </div>
-          </div>
 
-          {/* Network Structure Card */}
-          <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Layers className="w-4 h-4 text-cyan-400" />
-                <h3 className="font-bold text-white text-sm">{t('dash.earnings.matrix_20_title')}</h3>
+              {/* Network Structure Card */}
+              <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-cyan-400" />
+                    <h3 className="font-bold text-white text-sm">{t('dash.earnings.matrix_20_title')}</h3>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 text-[10px] font-bold">
+                    {t('dash.earnings.levels_range')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {t('dash.earnings.matrix_20_desc')}
+                </p>
+                <div className="flex justify-between items-end pt-2 border-t border-white/5">
+                  <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
+                  <span className="font-mono text-base font-bold text-cyan-400" dir="ltr">
+                    {formatUsdt(matrixAmount)}
+                  </span>
+                </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 text-[10px] font-bold">
-                {t('dash.earnings.levels_range')}
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              {t('dash.earnings.matrix_20_desc')}
-            </p>
-            <div className="flex justify-between items-end pt-2 border-t border-white/5">
-              <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
-              <span className="font-mono text-base font-bold text-cyan-400" dir="ltr">$3,480 USDT</span>
-            </div>
-          </div>
 
-          {/* Copy-Trading Performance Fee Card */}
-          <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Zap className="w-4 h-4 text-emerald-400" />
-                <h3 className="font-bold text-white text-sm">{t('dash.earnings.copy_trading_title')}</h3>
+              {/* Copy-Trading Performance Fee Card */}
+              <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Zap className="w-4 h-4 text-emerald-400" />
+                    <h3 className="font-bold text-white text-sm">{t('dash.earnings.copy_trading_title')}</h3>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">
+                    {isRtl ? 'سود کلیکس' : 'Callex Live'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {t('dash.earnings.copy_trading_desc')}
+                </p>
+                <div className="flex justify-between items-end pt-2 border-t border-white/5">
+                  <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
+                  <span className="font-mono text-base font-bold text-emerald-400" dir="ltr">
+                    {formatUsdt(copyTradingAmount)}
+                  </span>
+                </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">
-                Performance Fee
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              {t('dash.earnings.copy_trading_desc')}
-            </p>
-            <div className="flex justify-between items-end pt-2 border-t border-white/5">
-              <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
-              <span className="font-mono text-base font-bold text-emerald-400" dir="ltr">$1,240 USDT</span>
-            </div>
-          </div>
 
-          {/* Leadership Rank Pool Card */}
-          <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Award className="w-4 h-4 text-amber-400" />
-                <h3 className="font-bold text-white text-sm">{t('dash.earnings.rank_pool_title')}</h3>
+              {/* Leadership Rank Pool Card */}
+              <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Award className="w-4 h-4 text-amber-400" />
+                    <h3 className="font-bold text-white text-sm">{t('dash.earnings.rank_pool_title')}</h3>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 text-[10px] font-bold">
+                    {user.rankName || (isRtl ? 'استارتر' : 'Starter')}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {t('dash.earnings.rank_pool_desc')}
+                </p>
+                <div className="flex justify-between items-end pt-2 border-t border-white/5">
+                  <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
+                  <span className="font-mono text-base font-bold text-amber-400" dir="ltr">
+                    {formatUsdt(leadershipAmount)}
+                  </span>
+                </div>
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-400 text-[10px] font-bold">
-                Gold Leader Share
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              {t('dash.earnings.rank_pool_desc')}
-            </p>
-            <div className="flex justify-between items-end pt-2 border-t border-white/5">
-              <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
-              <span className="font-mono text-base font-bold text-amber-400" dir="ltr">$580 USDT</span>
-            </div>
-          </div>
 
-          {/* Fast Start Bonus Card */}
-          <div className="p-5 rounded-2xl bg-slate-900/60 border border-white/10 space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-purple-400" />
-                <h3 className="font-bold text-white text-sm">{t('dash.earnings.fast_start_title')}</h3>
+              {/* 20 Levels Quick Access */}
+              <div className="p-5 rounded-2xl bg-slate-900/40 border border-dashed border-white/20 flex flex-col justify-between space-y-3">
+                <div>
+                  <h3 className="font-bold text-white text-sm">{t('dash.earnings.view_matrix_btn')}</h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    {t('dash.lock.levels_desc')}
+                  </p>
+                </div>
+                {onNavigate && (
+                  <button
+                    onClick={() => onNavigate('levels')}
+                    className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-400 text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <span>{t('dash.earnings.view_matrix_btn')}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
-              <span className="px-2.5 py-0.5 rounded-full bg-purple-500/20 text-purple-400 text-[10px] font-bold">
-                Challenge
-              </span>
-            </div>
-            <p className="text-xs text-slate-400">
-              {t('dash.earnings.fast_start_desc')}
-            </p>
-            <div className="flex justify-between items-end pt-2 border-t border-white/5">
-              <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>
-              <span className="font-mono text-base font-bold text-purple-400" dir="ltr">$200 USDT</span>
-            </div>
-          </div>
 
-          {/* 20 Levels Quick Access */}
-          <div className="p-5 rounded-2xl bg-slate-900/40 border border-dashed border-white/20 flex flex-col justify-between space-y-3">
-            <div>
-              <h3 className="font-bold text-white text-sm">{t('dash.earnings.view_matrix_btn')}</h3>
-              <p className="text-xs text-slate-400 mt-1">
-                {t('dash.lock.levels_desc')}
-              </p>
             </div>
-            {onNavigate && (
-              <button
-                onClick={() => onNavigate('dashboard-levels')}
-                className="w-full py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-400 text-xs font-bold transition flex items-center justify-center gap-1.5"
-              >
-                <span>{t('dash.earnings.view_matrix_btn')}</span>
-                <ArrowUpRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-        </div>
+          );
+        })()}
       </div>
 
       {/* 4. TRANSACTION TABLE */}

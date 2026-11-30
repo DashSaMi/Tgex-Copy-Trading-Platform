@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { PageId, User, DashboardTab } from './types';
 import { authService } from './services/authService';
 import { motion, AnimatePresence } from 'motion/react';
@@ -35,20 +35,26 @@ import { UserEarningsPage } from './components/earnings/UserEarningsPage';
 import { UserRankPage } from './components/rank/UserRankPage';
 import { KycAdminPanel } from './components/kyc/KycAdminPanel';
 import { AdCanvasPage } from './components/dashboard/AdCanvasPage';
-import { AdminLayout } from './components/admin/AdminLayout';
-import { AdminLoginPage } from './components/admin/AdminLoginPage';
 import { adminAuthService } from './services/adminAuthService';
 import { useCmsContent } from './services/cmsService';
+import { seoService } from './services/seoService';
 import { Megaphone, ArrowLeft, ArrowRight } from 'lucide-react';
 import { MOCK_USER_AUTHENTICATED } from './services/authService';
 
+const AdminLayout = lazy(() => import('./components/admin/AdminLayout').then((m) => ({ default: m.AdminLayout })));
+const AdminLoginPage = lazy(() => import('./components/admin/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })));
+
 const SECRET_ADMIN_LOGIN_PATH = 'cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login';
 
-const resolveRouteFromPathname = (pathname: string): { page: PageId; shouldReplaceHome?: boolean } => {
+const resolveRouteFromPathname = (pathname: string): { page: PageId; blogSlug?: string; shouldReplaceHome?: boolean } => {
   const cleanPath = pathname.replace(/^\/+|\/+$/g, '');
   if (!cleanPath) return { page: 'home' };
   if (cleanPath === SECRET_ADMIN_LOGIN_PATH) {
     return { page: SECRET_ADMIN_LOGIN_PATH };
+  }
+  if (cleanPath.startsWith('blog/')) {
+    const slug = cleanPath.slice('blog/'.length).trim();
+    if (slug) return { page: 'blog-detail', blogSlug: slug };
   }
   if (cleanPath === 'admin-login' || ((cleanPath === 'admin' || cleanPath.startsWith('admin-')) && !adminAuthService.isAuthenticated())) {
     return { page: 'home', shouldReplaceHome: true };
@@ -62,7 +68,7 @@ function AppContent() {
   const [currentPage, setCurrentPage] = useState<PageId>('home');
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [pendingEmail, setPendingEmail] = useState<string>('');
-  const [referralCode, setReferralCode] = useState<string>('482917635');
+  const [referralCode, setReferralCode] = useState<string>('DX-482917');
   const [selectedBlogSlug, setSelectedBlogSlug] = useState<string>('complete-guide-to-20-level-matrix-rewards');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [sharedAdUserId, setSharedAdUserId] = useState<string | null>(null);
@@ -80,6 +86,9 @@ function AppContent() {
     // Set initial page from path
     const initialRoute = resolveRouteFromPathname(window.location.pathname);
     setCurrentPage(initialRoute.page);
+    if (initialRoute.blogSlug) {
+      setSelectedBlogSlug(initialRoute.blogSlug);
+    }
     if (initialRoute.shouldReplaceHome) {
       window.history.replaceState(null, '', '/');
     }
@@ -103,8 +112,17 @@ function AppContent() {
     const handlePopState = () => {
       const route = resolveRouteFromPathname(window.location.pathname);
       setCurrentPage(route.page);
+      if (route.blogSlug) {
+        setSelectedBlogSlug(route.blogSlug);
+      }
       if (route.shouldReplaceHome) {
         window.history.replaceState(null, '', '/');
+      }
+      try {
+        const params = new URLSearchParams(window.location.search);
+        setSharedAdUserId(params.get('shareAds'));
+      } catch {
+        // ignore
       }
     };
     window.addEventListener('popstate', handlePopState);
@@ -133,6 +151,16 @@ function AppContent() {
     };
   }, []);
 
+  // Dynamically apply per-route SEO meta tags, OpenGraph, Twitter Cards & Schema.org JSON-LD
+  useEffect(() => {
+    seoService.applyPageSeoToDocument(currentPage, selectedBlogSlug, language);
+    const onSeoUpdated = () => {
+      seoService.applyPageSeoToDocument(currentPage, selectedBlogSlug, language);
+    };
+    window.addEventListener('tgex_seo_updated', onSeoUpdated);
+    return () => window.removeEventListener('tgex_seo_updated', onSeoUpdated);
+  }, [currentPage, selectedBlogSlug, language]);
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
@@ -140,7 +168,7 @@ function AppContent() {
     }, 4000);
   };
 
-  const handleNavigate = (page: PageId, userOverride?: User | null) => {
+  const handleNavigate = (page: PageId, userOverride?: User | null, blogSlugOverride?: string) => {
     let targetPage = page;
     if (targetPage === 'register') {
       targetPage = 'signup';
@@ -189,6 +217,9 @@ function AppContent() {
     setCurrentPage(targetPage);
     if (targetPage === 'home') {
       window.history.pushState(null, '', '/');
+    } else if (targetPage === 'blog-detail') {
+      const slugToUse = blogSlugOverride || selectedBlogSlug;
+      window.history.pushState(null, '', `/blog/${slugToUse}`);
     } else {
       window.history.pushState(null, '', `/${targetPage}`);
     }
@@ -255,19 +286,20 @@ function AppContent() {
   // Dedicated Secret Admin Login Route (only accessible via exact secret path)
   if (currentPage === SECRET_ADMIN_LOGIN_PATH) {
     return (
-      <AdminLoginPage
-        onNavigate={handleNavigate}
-        onAdminLoginSuccess={() => {
-          showToast(t('admin.login.success_msg'));
-          handleNavigate('admin');
-        }}
-      />
+      <Suspense fallback={<div className="min-h-screen bg-[#05070A] flex items-center justify-center text-xs text-slate-400">در حال بارگذاری...</div>}>
+        <AdminLoginPage
+          onNavigate={handleNavigate}
+          onAdminLoginSuccess={() => {
+            showToast(t('admin.login.success_msg'));
+            handleNavigate('admin');
+          }}
+        />
+      </Suspense>
     );
   }
 
   // If navigating in protected Admin workspace, render full-screen Admin Layout only when authenticated
   if (isAdminRoute && adminAuthService.isAuthenticated()) {
-
     return (
       <div className="min-h-screen overflow-x-hidden bg-[#05070A] text-slate-100 selection:bg-blue-600/30 selection:text-blue-300 antialiased" dir={dir}>
         {toastMessage && (
@@ -282,21 +314,23 @@ function AppContent() {
             </button>
           </div>
         )}
-        <AdminLayout
-          currentUser={currentUser}
-          onNavigatePage={handleNavigate}
-          onLogout={() => {
-            adminAuthService.logout();
-            showToast(t('admin.logout.success_msg'));
-            handleNavigate('home');
-          }}
-        />
+        <Suspense fallback={<div className="min-h-screen bg-[#05070A] flex items-center justify-center text-xs text-slate-400">در حال بارگذاری پنل مدیریت...</div>}>
+          <AdminLayout
+            currentUser={currentUser}
+            onNavigatePage={handleNavigate}
+            onLogout={() => {
+              adminAuthService.logout();
+              showToast(t('admin.logout.success_msg'));
+              handleNavigate('home');
+            }}
+          />
+        </Suspense>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#05070A] text-slate-100 flex flex-col selection:bg-blue-600/30 selection:text-blue-300 antialiased" dir={dir}>
+    <div className="min-h-screen overflow-x-clip bg-[#05070A] text-slate-100 flex flex-col selection:bg-blue-600/30 selection:text-blue-300 antialiased" dir={dir}>
       
       {/* Toast Notification */}
       {toastMessage && (
@@ -346,7 +380,7 @@ function AppContent() {
       />
 
       {/* Main Page Content Body */}
-      <main className="flex-1 overflow-x-hidden">
+      <main className="flex-1 overflow-x-clip">
         <AnimatePresence
           mode="wait"
           custom={{ authDir: authTransitionDir, isRtl: dir === 'rtl' }}
@@ -413,7 +447,7 @@ function AppContent() {
                 onNavigate={handleNavigate}
                 onSelectPost={(slug) => {
                   setSelectedBlogSlug(slug);
-                  handleNavigate('blog-detail');
+                  handleNavigate('blog-detail', undefined, slug);
                 }}
               />
             )}
@@ -423,7 +457,7 @@ function AppContent() {
                 onNavigate={handleNavigate}
                 onSelectPost={(slug) => {
                   setSelectedBlogSlug(slug);
-                  handleNavigate('blog-detail');
+                  handleNavigate('blog-detail', undefined, slug);
                 }}
               />
             )}

@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { BlogPost, BlogSeo, BlogAuthor } from '../../types';
 import { blogService } from '../../services/blogService';
 import blogCoverMatrix from '../../assets/images/blog_cover_matrix.jpg';
@@ -52,6 +52,15 @@ import {
 export const AdminBlogPage: React.FC = () => {
   const [posts, setPosts] = useState<BlogPost[]>(blogService.getAllPosts());
   const [viewMode, setViewMode] = useState<'list' | 'editor' | 'preview'>('list');
+
+  useEffect(() => {
+    const refresh = () => setPosts(blogService.getAllPosts());
+    const unsubscribe = blogService.subscribe(refresh);
+    void blogService.syncEngagementFromServer(true);
+    return () => {
+      unsubscribe();
+    };
+  }, []);
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('همه');
   const [toastMsg, setToastMsg] = useState<string | null>(null);

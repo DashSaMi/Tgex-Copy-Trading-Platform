@@ -9,8 +9,10 @@ import {
   AuthResult 
 } from '../types';
 import { adminService } from './adminService';
-import { databaseService, DbUserEntity, getLayerFromSponsor } from './db/databaseService';
+import { databaseService, DbUserEntity, getLayerFromSponsor, formatReferralCode } from './db/databaseService';
 import { emailService } from './emailService';
+import { callexService } from './callexService';
+import { PLATFORM_MODE_CONFIG } from '../config/platformMode';
 
 /**
  * Interface representing the TGEX Authentication Provider Contract.
@@ -29,6 +31,7 @@ export interface IAuthService {
   logout(): Promise<void>;
   validateReferralCode(code: string): Promise<{ valid: boolean; sponsorName?: string }>;
   validateUserCredentials(email: string, password: string): { valid: boolean; user?: User; error?: string; status?: 'not_found' | 'invalid_password' | 'suspended' | 'ok' };
+  isEmailRegistered(email: string): boolean;
   saveRegisteredCredentials(email: string, password: string): void;
   syncUserKycStatus(userId: string, email: string, status: any, rejectionReason?: string): User | null;
 }
@@ -66,18 +69,24 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
       role: 'leader',
       isVerified: true,
       kycStatus: 'approved',
+      referralCode: 'DX-892174',
       sponsorId: 'ROOT_SAMAN',
       placementParentId: 'NODE_ALPHA',
-      networkLevel: 'سطح ۸ (Level H)',
-      rankName: 'رتبه طلایی (Gold)',
-      directReferralsCount: 14,
-      activeNetworkCount: 112,
-      totalNetworkCount: 184,
-      networkVolumeUsdt: 125000,
-      totalEarningsUsdt: 8450,
-      currentMonthEarningsUsdt: 1820,
-      networkProfitUsdt: 34200,
-      tokenBalance: 4850,
+      networkLevel: 'سطح ۱ (Level A)',
+      rankName: 'استارتر (Starter)',
+      directReferralsCount: 0,
+      activeNetworkCount: 0,
+      totalNetworkCount: 0,
+      networkVolumeUsdt: 0,
+      totalEarningsUsdt: 0,
+      currentMonthEarningsUsdt: 0,
+      networkProfitUsdt: 0,
+      tokenBalance: 0,
+      accountMode: 'live',
+      callexDepositsUsdt: 0,
+      callexCopyProfitUsdt: 0,
+      callexTotalBalanceUsdt: 0,
+      callexRegistered: false,
       twoFactorEnabled: true,
       createdAt: '2025-01-15T10:00:00Z',
       lastLoginAt: new Date().toISOString()
@@ -88,23 +97,29 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
     user: {
       id: 'usr_809531',
       email: 'unverified@tgex.io',
-      fullName: 'کاربر تایید نشده تستی',
-      username: 'test_trader',
+      fullName: 'فرهاد نصیری',
+      username: 'farhad_nasiri',
       role: 'user',
       isVerified: false,
       kycStatus: 'not_submitted',
-      sponsorId: '482917635',
-      placementParentId: 'NODE_ALPHA',
-      networkLevel: 'سطح ۲ (Level B)',
-      rankName: 'عضو جدید (New Member)',
-      directReferralsCount: 2,
-      activeNetworkCount: 5,
-      totalNetworkCount: 8,
-      networkVolumeUsdt: 4500,
-      totalEarningsUsdt: 320,
-      currentMonthEarningsUsdt: 95,
-      networkProfitUsdt: 1200,
-      tokenBalance: 250,
+      referralCode: 'DX-809531',
+      sponsorId: 'DX-551029',
+      placementParentId: 'DX-551029',
+      networkLevel: 'سطح ۳ (Level C)',
+      rankName: 'استارتر (Starter)',
+      directReferralsCount: 0,
+      activeNetworkCount: 0,
+      totalNetworkCount: 0,
+      networkVolumeUsdt: 0,
+      totalEarningsUsdt: 0,
+      currentMonthEarningsUsdt: 0,
+      networkProfitUsdt: 0,
+      tokenBalance: 0,
+      accountMode: 'live',
+      callexDepositsUsdt: 0,
+      callexCopyProfitUsdt: 0,
+      callexTotalBalanceUsdt: 0,
+      callexRegistered: false,
       twoFactorEnabled: false,
       createdAt: '2026-08-19T00:00:00Z'
     }
@@ -119,6 +134,7 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
       role: 'user',
       isVerified: true,
       kycStatus: 'rejected',
+      referralCode: 'DX-999000',
       kycRejectionReason: 'تصویر مدارک تار بوده و با مشخصات ثبت شده همخوانی ندارد.',
       sponsorId: 'ROOT',
       placementParentId: 'NODE_GAMMA',
@@ -132,11 +148,59 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
       currentMonthEarningsUsdt: 0,
       networkProfitUsdt: 0,
       tokenBalance: 0,
+      accountMode: 'live',
+      callexDepositsUsdt: 0,
+      callexCopyProfitUsdt: 0,
+      callexTotalBalanceUsdt: 0,
+      callexRegistered: false,
       twoFactorEnabled: false,
       createdAt: '2024-11-01T08:00:00Z'
     }
   }
 };
+
+function buildUserFromDbEntity(dbUser: DbUserEntity, overrides?: Partial<User>): User {
+  const subtree = databaseService.getSubtreeUsers(dbUser.id);
+  const activeCount = subtree.filter(u => u.accountStatus === 'active').length;
+  const directsCount = databaseService.getDirectReferrals(dbUser.id).length;
+  const deposits = dbUser.callexDepositsUsdt ?? dbUser.volumeUsdt ?? 0;
+  const copyProfit = dbUser.callexCopyProfitUsdt ?? dbUser.profitUsdt ?? 0;
+  const totalBal = dbUser.callexTotalBalanceUsdt ?? Math.round((deposits + copyProfit) * 100) / 100;
+
+  return {
+    id: dbUser.id.startsWith('DX-') ? `usr_${dbUser.id.replace('DX-', '')}` : dbUser.id,
+    email: dbUser.email,
+    fullName: dbUser.fullName,
+    username: dbUser.username,
+    role: dbUser.id === 'DX-482917' ? 'leader' : 'user',
+    isVerified: dbUser.accountStatus === 'active',
+    kycStatus: dbUser.kycStatus,
+    referralCode: formatReferralCode(dbUser.id),
+    sponsorId: dbUser.sponsorId,
+    sponsorName: dbUser.sponsorName,
+    placementParentId: dbUser.placementParentId,
+    networkLevel: dbUser.level,
+    rankName: dbUser.rank,
+    directReferralsCount: directsCount,
+    activeNetworkCount: activeCount,
+    totalNetworkCount: subtree.length,
+    totalEarningsUsdt: dbUser.totalEarningsUsdt || 0,
+    currentMonthEarningsUsdt: dbUser.currentMonthEarningsUsdt || 0,
+    networkProfitUsdt: copyProfit,
+    networkVolumeUsdt: deposits,
+    tokenBalance: 0,
+    accountMode: dbUser.accountMode || 'live',
+    callexDepositsUsdt: deposits,
+    callexCopyProfitUsdt: copyProfit,
+    callexTotalBalanceUsdt: totalBal,
+    callexSyncedAt: dbUser.callexSyncedAt,
+    callexRegistered: dbUser.callexRegistered,
+    twoFactorEnabled: dbUser.twoFactorEnabled || false,
+    createdAt: dbUser.registrationDate,
+    lastLoginAt: new Date().toISOString(),
+    ...overrides
+  };
+}
 
 const STORAGE_SESSION_KEY = 'tgex_auth_session';
 const STORAGE_PENDING_REG_KEY = 'tgex_pending_verifications';
@@ -220,6 +284,14 @@ export class MockAuthService implements IAuthService {
     };
   }
 
+  isEmailRegistered(email: string): boolean {
+    const targetEmail = email.trim().toLowerCase();
+    if (!targetEmail || !targetEmail.includes('@')) return false;
+    if (databaseService.getUserByEmail(targetEmail)) return true;
+    if (databaseService.isUserDeleted(targetEmail)) return false;
+    return Boolean(MOCK_USERS[targetEmail]);
+  }
+
   validateUserCredentials(email: string, password: string): { 
     valid: boolean; 
     user?: User; 
@@ -237,16 +309,16 @@ export class MockAuthService implements IAuthService {
     }
 
     const dbUser = databaseService.getUserByEmail(targetEmail);
-    const mockAccount = MOCK_USERS[targetEmail];
+    const mockAccount = databaseService.isUserDeleted(targetEmail) && !dbUser ? undefined : MOCK_USERS[targetEmail];
     const storedCreds = getStoredCredentials();
     const storedPass = storedCreds[targetEmail] || mockAccount?.passwordHash || (dbUser ? 'Pass1234!' : null);
 
-    // If user does not exist in any store
-    if (!dbUser && !mockAccount && !storedCreds[targetEmail]) {
+    // Check database / registered accounts first (email is primary key)
+    if (!dbUser && !mockAccount) {
       return {
         valid: false,
         status: 'not_found',
-        error: 'حساب کاربری با این آدرس ایمیل در سیستم ثبت نشده است. لطفاً ابتدا از تب «ثبت‌نام جدید» اقدام به ایجاد حساب فرمایید.'
+        error: 'این ایمیل در وب‌سایت ثبت‌نام نشده است. لطفاً ابتدا با این ایمیل ثبت‌نام کنید.'
       };
     }
 
@@ -270,35 +342,10 @@ export class MockAuthService implements IAuthService {
 
     // Reconstitute user object
     let resolvedUser: User;
-    if (mockAccount) {
+    if (dbUser) {
+      resolvedUser = buildUserFromDbEntity(dbUser);
+    } else if (mockAccount) {
       resolvedUser = mockAccount.user;
-    } else if (dbUser) {
-      resolvedUser = {
-        id: dbUser.id.startsWith('DX-') ? `usr_${dbUser.id.replace('DX-', '')}` : dbUser.id,
-        email: dbUser.email,
-        fullName: dbUser.fullName,
-        username: dbUser.username,
-        role: dbUser.id === 'DX-482917' ? 'leader' : 'user',
-        isVerified: dbUser.accountStatus === 'active',
-        kycStatus: dbUser.kycStatus,
-        referralCode: dbUser.id.replace('DX-', '').replace('usr_', ''),
-        sponsorId: dbUser.sponsorId,
-        sponsorName: dbUser.sponsorName,
-        placementParentId: dbUser.placementParentId,
-        networkLevel: dbUser.level,
-        rankName: dbUser.rank,
-        directReferralsCount: databaseService.getDirectReferrals(dbUser.id).length,
-        activeNetworkCount: 0,
-        totalNetworkCount: databaseService.getSubtreeUsers(dbUser.id).length,
-        totalEarningsUsdt: dbUser.totalEarningsUsdt || 0,
-        currentMonthEarningsUsdt: dbUser.currentMonthEarningsUsdt || 0,
-        networkProfitUsdt: dbUser.profitUsdt || 0,
-        networkVolumeUsdt: dbUser.volumeUsdt || 0,
-        tokenBalance: 50,
-        twoFactorEnabled: dbUser.twoFactorEnabled || false,
-        createdAt: dbUser.registrationDate,
-        lastLoginAt: new Date().toISOString()
-      };
     } else {
       return {
         valid: false,
@@ -315,7 +362,7 @@ export class MockAuthService implements IAuthService {
   }
 
   async login(payload: LoginPayload): Promise<AuthResult> {
-    await this.simulateDelay(600);
+    await this.simulateDelay(400);
 
     const email = payload.email.trim().toLowerCase();
     const password = payload.password;
@@ -330,10 +377,45 @@ export class MockAuthService implements IAuthService {
       };
     }
 
-    const updatedUser: User = {
+    let dbUser = databaseService.getUserByEmail(email);
+    let updatedUser: User = {
       ...credCheck.user,
       lastLoginAt: new Date().toISOString()
     };
+
+    if (dbUser) {
+      dbUser.lastLogin = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      databaseService.upsertUser(dbUser);
+    }
+
+    // Sync real Callex balance & copytrade profit for live accounts
+    if ((dbUser?.accountMode || updatedUser.accountMode || 'live') !== 'test') {
+      const callexRes = await callexService.fetchUserSummary(email);
+      if (callexRes.success && callexRes.data) {
+        if (dbUser) {
+          dbUser = databaseService.applyCallexSummary(email, {
+            total_deposits: callexRes.data.total_deposits,
+            total_copytrade_profit: callexRes.data.total_copytrade_profit,
+            total_balance: callexRes.data.total_balance,
+            registered: callexRes.registered,
+            syncedAt: callexRes.syncedAt
+          }) || dbUser;
+          updatedUser = buildUserFromDbEntity(dbUser, { lastLoginAt: new Date().toISOString() });
+        } else {
+          updatedUser = {
+            ...updatedUser,
+            accountMode: 'live',
+            networkVolumeUsdt: callexRes.data.total_deposits,
+            networkProfitUsdt: callexRes.data.total_copytrade_profit,
+            callexDepositsUsdt: callexRes.data.total_deposits,
+            callexCopyProfitUsdt: callexRes.data.total_copytrade_profit,
+            callexTotalBalanceUsdt: callexRes.data.total_balance,
+            callexSyncedAt: callexRes.syncedAt,
+            callexRegistered: callexRes.registered
+          };
+        }
+      }
+    }
 
     if (MOCK_USERS[email]) {
       MOCK_USERS[email].user = updatedUser;
@@ -341,8 +423,8 @@ export class MockAuthService implements IAuthService {
 
     const session: AuthSession = {
       user: updatedUser,
-      token: 'mock_jwt_token_' + Math.random().toString(36).substring(2),
-      refreshToken: 'mock_refresh_' + Math.random().toString(36).substring(2),
+      token: 'tgex_session_' + Math.random().toString(36).substring(2),
+      refreshToken: 'tgex_refresh_' + Math.random().toString(36).substring(2),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
     };
 
@@ -377,6 +459,15 @@ export class MockAuthService implements IAuthService {
       };
     }
 
+    // Prevent duplicate registration if email already exists in database (primary key)
+    if (this.isEmailRegistered(email)) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'این ایمیل قبلاً در وب‌سایت ثبت شده است. لطفاً وارد حساب کاربری خود شوید.'
+      };
+    }
+
     if (!payload.password || payload.password.length < 8) {
       return {
         success: false,
@@ -403,13 +494,14 @@ export class MockAuthService implements IAuthService {
     const randomNum = Math.floor(100000 + Math.random() * 900000);
     const userId = 'usr_' + randomNum;
     const dbUserId = 'DX-' + randomNum;
-    const userReferralCode = String(randomNum);
+    const userReferralCode = dbUserId;
 
     // Generate unique username using email prefix (name) and password
     const namePrefix = email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
     const passHash = Math.abs(payload.password.split('').reduce((a, b) => { a = ((a << 5) - a) + b.charCodeAt(0); return a & a; }, 0)).toString(36);
     const generatedUsername = `${namePrefix}_${passHash}_${Math.floor(100 + Math.random() * 900)}`;
 
+    const isTestMode = PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE && payload.accountMode === 'test';
     const pendingUser: User = {
       id: userId,
       email,
@@ -431,12 +523,17 @@ export class MockAuthService implements IAuthService {
       currentMonthEarningsUsdt: 0,
       networkProfitUsdt: 0,
       networkVolumeUsdt: 0,
-      tokenBalance: 50,
+      tokenBalance: 0,
+      accountMode: isTestMode ? 'test' : 'live',
+      callexDepositsUsdt: 0,
+      callexCopyProfitUsdt: 0,
+      callexTotalBalanceUsdt: 0,
+      callexRegistered: false,
       twoFactorEnabled: false,
       createdAt: new Date().toISOString()
     };
 
-    const dbUser: DbUserEntity = {
+    let dbUser: DbUserEntity = {
       id: dbUserId,
       fullName: pendingUser.fullName,
       username: pendingUser.username,
@@ -447,7 +544,7 @@ export class MockAuthService implements IAuthService {
       placementParentId: resolvedSp.placementParentId,
       placementName: resolvedSp.placementName,
       placementSide: resolvedSp.placementSide,
-      rank: layerInfo.rankName,
+      rank: 'استارتر (Starter)',
       level: layerInfo.networkLevel,
       kycStatus: 'approved',
       accountStatus: 'active',
@@ -455,6 +552,11 @@ export class MockAuthService implements IAuthService {
       profitUsdt: 0,
       totalEarningsUsdt: 0,
       currentMonthEarningsUsdt: 0,
+      accountMode: isTestMode ? 'test' : 'live',
+      callexDepositsUsdt: 0,
+      callexCopyProfitUsdt: 0,
+      callexTotalBalanceUsdt: 0,
+      callexRegistered: false,
       twoFactorEnabled: false,
       country: 'ایران',
       registrationDate: new Date().toISOString().replace('T', ' ').slice(0, 19),
@@ -464,21 +566,39 @@ export class MockAuthService implements IAuthService {
     databaseService.upsertUser(dbUser);
     adminService.registerNewUser(pendingUser, resolvedSp.sponsorName, resolvedSp.placementName);
 
+    if (isTestMode) {
+      dbUser = databaseService.seedTestAccountBalance(email, payload.testBalanceUsdt ?? 0, 0) || dbUser;
+    } else {
+      const callexRes = await callexService.fetchUserSummary(email);
+      if (callexRes.success && callexRes.data) {
+        dbUser = databaseService.applyCallexSummary(email, {
+          total_deposits: callexRes.data.total_deposits,
+          total_copytrade_profit: callexRes.data.total_copytrade_profit,
+          total_balance: callexRes.data.total_balance,
+          registered: callexRes.registered,
+          syncedAt: callexRes.syncedAt
+        }) || dbUser;
+      }
+    }
+
+    const hydratedUser = buildUserFromDbEntity(dbUser);
+
     // Save into MOCK_USERS dictionary
     MOCK_USERS[email] = {
       passwordHash: payload.password,
-      user: pendingUser
+      user: hydratedUser
     };
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('tgex_database_updated'));
       window.dispatchEvent(new Event('tgex_db_updated'));
+      window.dispatchEvent(new CustomEvent('tgex_user_updated', { detail: hydratedUser }));
     }
 
     const session: AuthSession = {
-      user: pendingUser,
-      token: 'mock_jwt_token_' + Math.random().toString(36).substring(2),
-      refreshToken: 'mock_refresh_' + Math.random().toString(36).substring(2),
+      user: hydratedUser,
+      token: 'tgex_session_' + Math.random().toString(36).substring(2),
+      refreshToken: 'tgex_refresh_' + Math.random().toString(36).substring(2),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
     };
 
@@ -499,7 +619,7 @@ export class MockAuthService implements IAuthService {
   }
 
   async verifyEmail(payload: VerifyEmailPayload): Promise<AuthResult> {
-    await this.simulateDelay(500);
+    await this.simulateDelay(400);
     const email = payload.email.trim().toLowerCase();
     const code = payload.code.trim();
 
@@ -521,140 +641,161 @@ export class MockAuthService implements IAuthService {
       };
     }
 
-    let account = MOCK_USERS[email];
-    if (!account) {
-      // Reconstruct or create user if logging in from clean email
-      const dbUser = databaseService.getUserByEmail(email);
-      if (dbUser) {
-        const reconstitutedUser: User = {
-          id: dbUser.id.startsWith('DX-') ? `usr_${dbUser.id.replace('DX-', '')}` : dbUser.id,
-          email: dbUser.email,
-          fullName: dbUser.fullName,
-          username: dbUser.username,
-          role: dbUser.id === 'DX-482917' ? 'leader' : 'user',
-          isVerified: true,
-          kycStatus: 'approved',
-          referralCode: dbUser.id.replace('DX-', '').replace('usr_', ''),
-          sponsorId: dbUser.sponsorId,
-          sponsorName: dbUser.sponsorName,
-          placementParentId: dbUser.placementParentId,
-          networkLevel: dbUser.level,
-          rankName: dbUser.rank,
-          directReferralsCount: databaseService.getDirectReferrals(dbUser.id).length,
-          activeNetworkCount: 0,
-          totalNetworkCount: databaseService.getSubtreeUsers(dbUser.id).length,
-          totalEarningsUsdt: dbUser.totalEarningsUsdt || 0,
-          currentMonthEarningsUsdt: dbUser.currentMonthEarningsUsdt || 0,
-          networkProfitUsdt: dbUser.profitUsdt || 0,
-          networkVolumeUsdt: dbUser.volumeUsdt || 0,
-          tokenBalance: 50,
-          twoFactorEnabled: dbUser.twoFactorEnabled || false,
-          createdAt: dbUser.registrationDate,
-          lastLoginAt: new Date().toISOString()
-        };
-        MOCK_USERS[email] = {
-          passwordHash: 'Pass1234!',
-          user: reconstitutedUser
-        };
-        account = MOCK_USERS[email];
-      } else {
-        // Auto-provision user on verified email
-        const randomNum = Math.floor(100000 + Math.random() * 900000);
-        const userId = 'usr_' + randomNum;
-        const dbUserId = 'DX-' + randomNum;
-        const userReferralCode = String(randomNum);
-        const namePrefix = email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
-
-        const pendingSponsor = localStorage.getItem('tgex_pending_reg_sponsor_' + email) || '482917';
-        const resolvedSp = databaseService.resolveSponsorAndPlacement(pendingSponsor);
-        const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
-
-        const newUser: User = {
-          id: userId,
-          email,
-          fullName: email.split('@')[0],
-          username: `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`,
-          role: 'user',
-          isVerified: true,
-          kycStatus: 'approved',
-          referralCode: userReferralCode,
-          sponsorId: resolvedSp.sponsorId,
-          sponsorName: resolvedSp.sponsorName,
-          placementParentId: resolvedSp.placementParentId,
-          networkLevel: layerInfo.networkLevel,
-          rankName: layerInfo.rankName,
-          directReferralsCount: 0,
-          activeNetworkCount: 0,
-          totalNetworkCount: 0,
-          totalEarningsUsdt: 0,
-          currentMonthEarningsUsdt: 0,
-          networkProfitUsdt: 0,
-          networkVolumeUsdt: 0,
-          tokenBalance: 50,
-          twoFactorEnabled: false,
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString()
-        };
-
-        const newDbUser: DbUserEntity = {
-          id: dbUserId,
-          fullName: newUser.fullName,
-          username: newUser.username,
-          email: newUser.email,
-          phone: '+989' + Math.floor(100000000 + Math.random() * 900000000),
-          sponsorId: resolvedSp.sponsorId,
-          sponsorName: resolvedSp.sponsorName,
-          placementParentId: resolvedSp.placementParentId,
-          placementName: resolvedSp.placementName,
-          placementSide: resolvedSp.placementSide,
-          rank: layerInfo.rankName,
-          level: layerInfo.networkLevel,
-          kycStatus: 'approved',
-          accountStatus: 'active',
-          volumeUsdt: 0,
-          profitUsdt: 0,
-          totalEarningsUsdt: 0,
-          currentMonthEarningsUsdt: 0,
-          twoFactorEnabled: false,
-          country: 'ایران',
-          registrationDate: new Date().toISOString().replace('T', ' ').slice(0, 19),
-          lastLogin: new Date().toISOString().replace('T', ' ').slice(0, 19)
-        };
-
-        databaseService.upsertUser(newDbUser);
-        adminService.registerNewUser(newUser, resolvedSp.sponsorName, resolvedSp.placementName);
-
-        MOCK_USERS[email] = {
-          passwordHash: 'Pass1234!',
-          user: newUser
-        };
-        account = MOCK_USERS[email];
+    // Check optional Sign-Up Test/Dev Mode flags written by RegisterPage
+    let pendingMode: 'live' | 'test' | null = null;
+    let pendingTestDeposit = 0;
+    let pendingTestProfit = 0;
+    if (PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE && typeof window !== 'undefined') {
+      const modeVal = localStorage.getItem('tgex_pending_reg_mode_' + email);
+      if (modeVal === 'test') {
+        pendingMode = 'test';
+        try {
+          const rawBal = localStorage.getItem('tgex_pending_reg_testbal_' + email);
+          if (rawBal) {
+            const parsed = JSON.parse(rawBal);
+            pendingTestDeposit = Number(parsed?.deposits) || 0;
+            pendingTestProfit = Number(parsed?.profit) || 0;
+          }
+        } catch {
+          // ignore malformed storage
+        }
+      } else if (modeVal === 'live') {
+        pendingMode = 'live';
       }
     }
 
-    if (account) {
-      account.user.isVerified = true;
-      account.user.kycStatus = 'approved';
-      account.user.lastLoginAt = new Date().toISOString();
-      
-      const dbUser = databaseService.getUserByEmail(email);
-      if (dbUser) {
-        dbUser.accountStatus = 'active';
-        dbUser.kycStatus = 'approved';
-        dbUser.lastLogin = new Date().toISOString().replace('T', ' ').slice(0, 19);
-        databaseService.upsertUser(dbUser);
+    let dbUser = databaseService.getUserByEmail(email);
+
+    if (!dbUser) {
+      // Auto-provision user on verified email
+      const randomNum = Math.floor(100000 + Math.random() * 900000);
+      const userId = 'usr_' + randomNum;
+      const dbUserId = 'DX-' + randomNum;
+      const userReferralCode = dbUserId;
+      const namePrefix = email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
+
+      const pendingSponsor = localStorage.getItem('tgex_pending_reg_sponsor_' + email) || 'DX-482917';
+      const resolvedSp = databaseService.resolveSponsorAndPlacement(pendingSponsor);
+      const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
+
+      const newUser: User = {
+        id: userId,
+        email,
+        fullName: email.split('@')[0],
+        username: `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`,
+        role: 'user',
+        isVerified: true,
+        kycStatus: 'approved',
+        referralCode: userReferralCode,
+        sponsorId: resolvedSp.sponsorId,
+        sponsorName: resolvedSp.sponsorName,
+        placementParentId: resolvedSp.placementParentId,
+        networkLevel: layerInfo.networkLevel,
+        rankName: 'استارتر (Starter)',
+        directReferralsCount: 0,
+        activeNetworkCount: 0,
+        totalNetworkCount: 0,
+        totalEarningsUsdt: 0,
+        currentMonthEarningsUsdt: 0,
+        networkProfitUsdt: 0,
+        networkVolumeUsdt: 0,
+        tokenBalance: 0,
+        accountMode: pendingMode || 'live',
+        callexDepositsUsdt: 0,
+        callexCopyProfitUsdt: 0,
+        callexTotalBalanceUsdt: 0,
+        callexRegistered: false,
+        twoFactorEnabled: false,
+        createdAt: new Date().toISOString(),
+        lastLoginAt: new Date().toISOString()
+      };
+
+      const newDbUser: DbUserEntity = {
+        id: dbUserId,
+        fullName: newUser.fullName,
+        username: newUser.username,
+        email: newUser.email,
+        phone: '+989' + Math.floor(100000000 + Math.random() * 900000000),
+        sponsorId: resolvedSp.sponsorId,
+        sponsorName: resolvedSp.sponsorName,
+        placementParentId: resolvedSp.placementParentId,
+        placementName: resolvedSp.placementName,
+        placementSide: resolvedSp.placementSide,
+        rank: 'استارتر (Starter)',
+        level: layerInfo.networkLevel,
+        kycStatus: 'approved',
+        accountStatus: 'active',
+        volumeUsdt: 0,
+        profitUsdt: 0,
+        totalEarningsUsdt: 0,
+        currentMonthEarningsUsdt: 0,
+        accountMode: pendingMode || 'live',
+        callexDepositsUsdt: 0,
+        callexCopyProfitUsdt: 0,
+        callexTotalBalanceUsdt: 0,
+        callexRegistered: false,
+        twoFactorEnabled: false,
+        country: 'ایران',
+        registrationDate: new Date().toISOString().replace('T', ' ').slice(0, 19),
+        lastLogin: new Date().toISOString().replace('T', ' ').slice(0, 19)
+      };
+
+      databaseService.upsertUser(newDbUser);
+      adminService.registerNewUser(newUser, resolvedSp.sponsorName, resolvedSp.placementName);
+      dbUser = databaseService.getUserByEmail(email) || newDbUser;
+    }
+
+    if (dbUser) {
+      dbUser.accountStatus = 'active';
+      dbUser.kycStatus = 'approved';
+      dbUser.lastLogin = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      if (pendingMode) {
+        dbUser.accountMode = pendingMode;
       }
+      databaseService.upsertUser(dbUser);
+
+      if (dbUser.accountMode === 'test' && pendingMode === 'test') {
+        dbUser = databaseService.seedTestAccountBalance(email, pendingTestDeposit, pendingTestProfit) || dbUser;
+      } else if (dbUser.accountMode !== 'test') {
+        const callexRes = await callexService.fetchUserSummary(email);
+        if (callexRes.success && callexRes.data) {
+          dbUser = databaseService.applyCallexSummary(email, {
+            total_deposits: callexRes.data.total_deposits,
+            total_copytrade_profit: callexRes.data.total_copytrade_profit,
+            total_balance: callexRes.data.total_balance,
+            registered: callexRes.registered,
+            syncedAt: callexRes.syncedAt
+          }) || dbUser;
+        }
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('tgex_pending_reg_mode_' + email);
+      localStorage.removeItem('tgex_pending_reg_testbal_' + email);
+      localStorage.removeItem('tgex_pending_reg_sponsor_' + email);
+    }
+
+    const finalUser = dbUser
+      ? buildUserFromDbEntity(dbUser, { isVerified: true, kycStatus: 'approved', lastLoginAt: new Date().toISOString() })
+      : MOCK_USERS[email]?.user;
+
+    if (finalUser) {
+      MOCK_USERS[email] = {
+        passwordHash: getStoredCredentials()[email] || MOCK_USERS[email]?.passwordHash || 'Pass1234!',
+        user: finalUser
+      };
 
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('tgex_database_updated'));
         window.dispatchEvent(new Event('tgex_db_updated'));
-        window.dispatchEvent(new CustomEvent('tgex_user_updated', { detail: account.user }));
+        window.dispatchEvent(new CustomEvent('tgex_user_updated', { detail: finalUser }));
       }
 
       const session: AuthSession = {
-        user: account.user,
-        token: 'mock_jwt_token_' + Math.random().toString(36).substring(2),
-        refreshToken: 'mock_refresh_' + Math.random().toString(36).substring(2),
+        user: finalUser,
+        token: 'tgex_session_' + Math.random().toString(36).substring(2),
+        refreshToken: 'tgex_refresh_' + Math.random().toString(36).substring(2),
         expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
       };
 
@@ -664,7 +805,7 @@ export class MockAuthService implements IAuthService {
         success: true,
         state: 'success',
         message: 'ایمیل شما با موفقیت تأیید شد و با موفقیت وارد حساب خود شدید.',
-        user: account.user,
+        user: finalUser,
         session
       };
     }
@@ -723,29 +864,41 @@ export class MockAuthService implements IAuthService {
   }
 
   async googleAuth(): Promise<AuthResult> {
-    await this.simulateDelay(850);
+    await this.simulateDelay(650);
     const googleEmail = 'google.trader@tgex.io';
+    const callexRes = await callexService.fetchUserSummary(googleEmail);
+    const deposits = callexRes.data?.total_deposits ?? 0;
+    const copyProfit = callexRes.data?.total_copytrade_profit ?? 0;
+    const totalBal = callexRes.data?.total_balance ?? 0;
+
     const googleUser: User = {
       id: 'usr_892174',
       email: googleEmail,
-      fullName: 'کاربر گوگل تیجکس (شما)',
-      username: 'saman_trader',
-      role: 'leader',
+      fullName: 'کاربر گوگل تیجکس',
+      username: 'google_trader',
+      role: 'user',
       isVerified: true,
       kycStatus: 'approved',
-      sponsorId: 'usr_sp_101',
-      sponsorName: 'مهندس کامران رستمی',
-      placementParentId: 'AUTO_PLACE',
-      networkLevel: 'سطح ۸ (Level H)',
-      rankName: 'طلایی (Gold)',
-      directReferralsCount: 14,
-      activeNetworkCount: 112,
-      totalNetworkCount: 184,
-      networkVolumeUsdt: 125000,
-      totalEarningsUsdt: 8450,
-      currentMonthEarningsUsdt: 1820,
-      networkProfitUsdt: 34200,
-      tokenBalance: 4850,
+      referralCode: 'DX-892174',
+      sponsorId: 'DX-482917',
+      sponsorName: 'سامان کریمیان',
+      placementParentId: 'DX-482917',
+      networkLevel: 'سطح ۱ (Level A)',
+      rankName: 'استارتر (Starter)',
+      directReferralsCount: 0,
+      activeNetworkCount: 0,
+      totalNetworkCount: 0,
+      networkVolumeUsdt: deposits,
+      totalEarningsUsdt: 0,
+      currentMonthEarningsUsdt: 0,
+      networkProfitUsdt: copyProfit,
+      tokenBalance: 0,
+      accountMode: 'live',
+      callexDepositsUsdt: deposits,
+      callexCopyProfitUsdt: copyProfit,
+      callexTotalBalanceUsdt: totalBal,
+      callexSyncedAt: callexRes.syncedAt,
+      callexRegistered: callexRes.registered,
       twoFactorEnabled: false,
       createdAt: new Date().toISOString(),
       lastLoginAt: new Date().toISOString()
@@ -753,8 +906,8 @@ export class MockAuthService implements IAuthService {
 
     const session: AuthSession = {
       user: googleUser,
-      token: 'mock_google_jwt_' + Math.random().toString(36).substring(2),
-      refreshToken: 'mock_google_refresh_' + Math.random().toString(36).substring(2),
+      token: 'tgex_google_session_' + Math.random().toString(36).substring(2),
+      refreshToken: 'tgex_google_refresh_' + Math.random().toString(36).substring(2),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
     };
 
@@ -959,6 +1112,11 @@ export class ExchangeAuthService implements IAuthService {
   validateUserCredentials(email: string, password: string): { valid: boolean; user?: User; error?: string; status?: 'not_found' | 'invalid_password' | 'suspended' | 'ok' } {
     const mock = new MockAuthService();
     return mock.validateUserCredentials(email, password);
+  }
+
+  isEmailRegistered(email: string): boolean {
+    const mock = new MockAuthService();
+    return mock.isEmailRegistered(email);
   }
 
   saveRegisteredCredentials(email: string, password: string): void {

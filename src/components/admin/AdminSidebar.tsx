@@ -150,8 +150,10 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   };
 
   return (
-    <aside className={`w-72 bg-slate-950 border-l border-white/10 flex flex-col justify-between shrink-0 h-full overflow-y-auto ${
-      isOpenMobile ? `fixed inset-y-0 right-0 z-50 shadow-2xl block` : 'hidden lg:flex'
+    <aside className={`w-72 bg-slate-950 border-l border-white/10 flex flex-col justify-between shrink-0 overflow-y-auto ${
+      isOpenMobile
+        ? 'fixed inset-y-0 right-0 z-50 h-full shadow-2xl flex'
+        : 'hidden lg:flex lg:fixed lg:top-16 lg:right-0 lg:bottom-0 lg:h-[calc(100vh-4rem)] lg:z-30'
     }`}>
       
       {/* Sidebar Header */}

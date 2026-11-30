@@ -5,6 +5,7 @@ import { authService } from '../../services/authService';
 import { emailService } from '../../services/emailService';
 import { databaseService, getLayerFromSponsor } from '../../services/db/databaseService';
 import { useLanguage } from '../../context/LanguageContext';
+import { PLATFORM_MODE_CONFIG } from '../../config/platformMode';
 import authVaultImg from '../../assets/images/auth_vault_visual_1795337868267.jpg';
 import {
   Lock,
@@ -19,11 +20,11 @@ import {
   Loader2,
   UserPlus,
   Sparkles,
-  HelpCircle,
   LifeBuoy,
   Network,
   Layers,
-  X
+  X,
+  FlaskConical
 } from 'lucide-react';
 
 interface RegisterPageProps {
@@ -39,12 +40,17 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const isFa = language === 'fa';
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [sponsorCode, setSponsorCode] = useState('482917');
+  const [sponsorCode, setSponsorCode] = useState('DX-482917');
   const [showPassword, setShowPassword] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState('');
+  const [isExistingEmailError, setIsExistingEmailError] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
-  const [showSponsorTooltip, setShowSponsorTooltip] = useState(false);
+
+  // Dev/Test Mode starter balance state (only active when PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE is true)
+  const [isTestMode, setIsTestMode] = useState(false);
+  const [testDepositUsdt, setTestDepositUsdt] = useState('500');
+  const [testProfitUsdt, setTestProfitUsdt] = useState('50');
 
   // Live password validation states
   const [isPasswordFocused, setIsPasswordFocused] = useState(false);
@@ -86,16 +92,6 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     return res;
   }, [sponsorCode]);
 
-  const activeGuides = useMemo(() => {
-    return databaseService.getRealActiveReferralGuides();
-  }, []);
-
-  const handleApplyCodes = (refCode: string) => {
-    setSponsorCode(refCode);
-    setShowSponsorTooltip(false);
-    setErrorMessage('');
-  };
-
   const handleOpenTicketModal = () => {
     setTicketEmail(email.trim() || 'user@example.com');
     setTicketName(email.split('@')[0] || (isFa ? 'کاربر جدید' : 'New User'));
@@ -123,11 +119,23 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
+    setIsExistingEmailError(false);
     setSuccessMessage('');
 
     const targetEmail = email.trim().toLowerCase();
     if (!targetEmail || !targetEmail.includes('@')) {
       setErrorMessage(isFa ? 'لطفاً یک آدرس ایمیل معتبر وارد نمایید.' : 'Please enter a valid email address.');
+      return;
+    }
+
+    // Check database first: email is primary key — block duplicate signup
+    if (authService.isEmailRegistered(targetEmail)) {
+      setIsExistingEmailError(true);
+      setErrorMessage(
+        isFa
+          ? 'این ایمیل قبلاً در وب‌سایت ثبت شده است. لطفاً وارد حساب کاربری خود شوید.'
+          : 'This email is already in use on this website. Please log in instead.'
+      );
       return;
     }
 
@@ -168,6 +176,19 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     try {
       authService.saveRegisteredCredentials(targetEmail, password);
       localStorage.setItem('tgex_pending_reg_sponsor_' + targetEmail, sponsorCode.trim());
+      if (PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE && isTestMode) {
+        localStorage.setItem('tgex_pending_reg_mode_' + targetEmail, 'test');
+        localStorage.setItem(
+          'tgex_pending_reg_testbal_' + targetEmail,
+          JSON.stringify({
+            deposits: Math.max(0, Number(testDepositUsdt) || 0),
+            profit: Math.max(0, Number(testProfitUsdt) || 0)
+          })
+        );
+      } else {
+        localStorage.setItem('tgex_pending_reg_mode_' + targetEmail, 'live');
+        localStorage.removeItem('tgex_pending_reg_testbal_' + targetEmail);
+      }
 
       await new Promise((r) => setTimeout(r, 600));
       setSendingStatusText(isFa ? 'در حال صدور کد تأیید ایمیل (OTP)...' : 'Generating secure email verification OTP...');
@@ -322,16 +343,34 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                   </div>
                   <div className="pt-2 border-t border-rose-500/20 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] text-rose-300">
-                      {isFa ? 'کد معتبر ندارید یا مشکلی پیش آمده؟' : 'Need an active sponsor code or support?'}
+                      {isExistingEmailError
+                        ? isFa
+                          ? 'قبلاً با این ایمیل حساب ساخته‌اید؟'
+                          : 'Already registered with this email?'
+                        : isFa
+                          ? 'کد معتبر ندارید یا مشکلی پیش آمده؟'
+                          : 'Need an active sponsor code or support?'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={handleOpenTicketModal}
-                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
-                    >
-                      <LifeBuoy className="w-3.5 h-3.5" />
-                      <span>{isFa ? 'ثبت تیکت پشتیبانی' : 'Support Ticket'}</span>
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {isExistingEmailError && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('login')}
+                          className="px-2.5 py-1 rounded-lg bg-blue-600/30 hover:bg-blue-600/45 text-blue-100 text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                        >
+                          <Lock className="w-3.5 h-3.5" />
+                          <span>{isFa ? 'ورود به حساب' : 'Log In'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleOpenTicketModal}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 text-[11px] font-bold transition flex items-center gap-1 cursor-pointer"
+                      >
+                        <LifeBuoy className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'ثبت تیکت پشتیبانی' : 'Support Ticket'}</span>
+                      </button>
+                    </div>
                   </div>
                 </motion.div>
               )}
@@ -481,14 +520,6 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     <UserPlus className="w-3.5 h-3.5 text-blue-400" />
                     <span>{isFa ? 'کد معرف (Sponsor Code):' : 'Sponsor Referral Code:'}</span>
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => setShowSponsorTooltip(!showSponsorTooltip)}
-                    className="text-[11px] text-blue-400 hover:text-blue-300 hover:underline flex items-center gap-1 cursor-pointer font-medium"
-                  >
-                    <HelpCircle className="w-3.5 h-3.5" />
-                    <span>{isFa ? 'معرف‌های فعال' : 'Active Sponsors'}</span>
-                  </button>
                 </div>
 
                 <div className="relative">
@@ -496,7 +527,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     type="text"
                     value={sponsorCode}
                     onChange={(e) => setSponsorCode(e.target.value)}
-                    placeholder={isFa ? 'مثال: 482917' : 'e.g. 482917'}
+                    placeholder={isFa ? 'مثال: DX-482917' : 'e.g. DX-482917'}
                     required
                     className={`w-full px-4 py-3 rounded-xl bg-slate-950 border text-white text-sm font-mono focus:outline-none transition ${
                       sponsorValidation?.valid
@@ -542,47 +573,67 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 )}
               </div>
 
-              <AnimatePresence>
-                {showSponsorTooltip && (
-                  <motion.div
-                    initial={{ opacity: 0, height: 0 }}
-                    animate={{ opacity: 1, height: 'auto' }}
-                    exit={{ opacity: 0, height: 0 }}
-                    className="overflow-hidden"
-                  >
-                    <div className="p-3.5 rounded-2xl bg-slate-950 border border-blue-500/30 text-xs space-y-2">
-                      <div className="flex items-center justify-between text-white font-bold">
-                        <span>{isFa ? 'لیست معرف‌های فعال:' : 'Active System Sponsors:'}</span>
-                        <button type="button" onClick={() => setShowSponsorTooltip(false)} className="text-slate-400 hover:text-white cursor-pointer">
-                          <X className="w-4 h-4" />
-                        </button>
+              {/* Isolated Test / Dev Mode Starter Balance Block */}
+              {PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE && (
+                <div className="p-3.5 rounded-2xl bg-slate-950/85 border border-amber-500/25 space-y-3">
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={isTestMode}
+                      onChange={(e) => setIsTestMode(e.target.checked)}
+                      className="mt-0.5 rounded bg-slate-900 border-amber-500/40 text-amber-500 focus:ring-0 cursor-pointer"
+                    />
+                    <div className="space-y-0.5 text-xs">
+                      <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                        <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isFa
+                            ? 'حالت تست / توسعه (Dev Mode با موجودی اولیه)'
+                            : 'Test / Dev Mode (Starter Balance)'}
+                        </span>
                       </div>
-                      <div className="space-y-1.5 max-h-44 overflow-y-auto">
-                        {activeGuides.map((guide) => (
-                          <div
-                            key={guide.id}
-                            onClick={() => handleApplyCodes(guide.referralCode)}
-                            className="p-2.5 rounded-xl bg-slate-900 hover:bg-blue-900/35 border border-white/10 flex items-center justify-between cursor-pointer transition text-[11px]"
-                          >
-                            <div>
-                              <div className="font-bold text-white flex items-center gap-2">
-                                <span>{guide.fullName}</span>
-                                <span className="text-[10px] text-blue-400 font-mono">({guide.level})</span>
-                              </div>
-                              <div className="text-[10px] text-slate-400 font-mono mt-0.5">
-                                {isFa ? 'کد معرف:' : 'Code:'} <strong className="text-emerald-400">{guide.referralCode}</strong>
-                              </div>
-                            </div>
-                            <span className="px-2.5 py-1 rounded-lg bg-blue-600/25 text-blue-300 font-bold text-[10px]">
-                              {isFa ? 'انتخاب' : 'Select'}
-                            </span>
-                          </div>
-                        ))}
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {isFa
+                          ? 'در صورت فعال‌سازی، حساب با موجودی تستی دلخواه ساخته می‌شود. در صورت عدم انتخاب، حساب به صورت واقعی به Callex متصل خواهد شد.'
+                          : 'When checked, create account with custom starter test balance. Leave unchecked for Live Callex balance.'}
+                      </p>
+                    </div>
+                  </label>
+
+                  {isTestMode && (
+                    <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-white/10">
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 block mb-1">
+                          {isFa ? 'واریز اولیه تست (USDT):' : 'Starter Deposit (USDT):'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={testDepositUsdt}
+                          onChange={(e) => setTestDepositUsdt(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-amber-500/30 text-white text-xs font-mono focus:outline-none focus:border-amber-400"
+                          dir="ltr"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-slate-400 block mb-1">
+                          {isFa ? 'سود کپی‌ترید تست (USDT):' : 'Starter Copy Profit (USDT):'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={testProfitUsdt}
+                          onChange={(e) => setTestProfitUsdt(e.target.value)}
+                          className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-amber-500/30 text-white text-xs font-mono focus:outline-none focus:border-amber-400"
+                          dir="ltr"
+                        />
                       </div>
                     </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                  )}
+                </div>
+              )}
 
               <button
                 type="submit"

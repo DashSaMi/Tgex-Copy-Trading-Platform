@@ -115,33 +115,42 @@ class EarningsService {
     }
 
     const directs = relData.directReferrals;
-    const level1Commission = relData.relative20Levels.levels[0]?.commissionEarnedUsdt || 0;
-    const otherLevelsCommission = relData.relative20Levels.levels.slice(1).reduce((acc, l) => acc + l.commissionEarnedUsdt, 0);
-    const copyTradingPerformance = Math.round(relData.networkProfitUsdt * 0.05 * 100) / 100;
-    const leadershipPool = relData.user.rank.includes('Leader') || relData.user.rank.includes('Executive') 
-      ? Math.round(relData.networkProfitUsdt * 0.02 * 100) / 100 
-      : 0;
+    const directReferralCommission = Math.round(
+      directs.reduce((acc, d) => acc + (d.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100), 0) * 100
+    ) / 100;
+    const matrixLevelsCommission = Math.round(relData.relative20Levels.totalCommissionUsdt * 100) / 100;
+    const copyTradingPerformance = Math.round(
+      (relData.user.callexCopyProfitUsdt ?? relData.user.profitUsdt ?? 0) * 100
+    ) / 100;
+    const leadershipPool =
+      relData.user.rank.includes('Manager') ||
+      relData.user.rank.includes('Leader') ||
+      relData.user.rank.includes('Executive') ||
+      relData.user.rank.includes('مدیر') ||
+      relData.user.rank.includes('راهبر')
+        ? Math.round(relData.networkProfitUsdt * (LEADERSHIP_POOL_BONUS_PERCENT / 100) * 100) / 100
+        : 0;
 
-    const totalCalculated = level1Commission + otherLevelsCommission + copyTradingPerformance + leadershipPool;
+    const totalCalculated = directReferralCommission + matrixLevelsCommission + leadershipPool;
     const calcPct = (val: number) => totalCalculated > 0 ? Math.round((val / totalCalculated) * 100) : 0;
 
     return [
       {
         id: 'src_direct',
         source: 'direct_referral',
-        label: 'معرفی مستقیم (Direct Referral)',
-        amountUsdt: level1Commission,
-        percentage: calcPct(level1Commission),
+        label: 'معرفی مستقیم (Direct Referral 3%)',
+        amountUsdt: directReferralCommission,
+        percentage: calcPct(directReferralCommission),
         count: directs.length,
         color: '#3b82f6'
       },
       {
         id: 'src_network',
         source: 'network',
-        label: 'پورسانت ساختار سیستم هیبرید (20-Level Network)',
-        amountUsdt: otherLevelsCommission,
-        percentage: calcPct(otherLevelsCommission),
-        count: relData.indirectReferralsCount,
+        label: 'پورسانت ساختار سیستم هیبرید (20-Level Matrix 14%)',
+        amountUsdt: matrixLevelsCommission,
+        percentage: calcPct(matrixLevelsCommission),
+        count: relData.totalNetworkCount,
         color: '#06b6d4'
       },
       {
@@ -262,7 +271,7 @@ class EarningsService {
     if (!user) return [];
     
     const relData = databaseService.getUserRelationalData(user.id || user.email);
-    if (!relData || relData.subtreeUsers.length === 0) {
+    if (!relData || (relData.directReferrals.length === 0 && relData.relative20Levels.totalDownlineCount === 0)) {
       return [];
     }
 

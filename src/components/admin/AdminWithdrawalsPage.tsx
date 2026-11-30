@@ -20,7 +20,11 @@ import {
   User,
   Hash,
   Send,
-  X
+  X,
+  Trash2,
+  ChevronRight,
+  ChevronLeft,
+  EyeOff
 } from 'lucide-react';
 
 interface AdminWithdrawalsPageProps {
@@ -41,6 +45,11 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
   const [approvingReq, setApprovingReq] = useState<WithdrawalRequest | null>(null);
   const [txHashInput, setTxHashInput] = useState('');
 
+  // Soft-hide confirmation & pagination (10 items per page)
+  const [confirmHideId, setConfirmHideId] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 10;
+
   // Toast feedback
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
@@ -56,6 +65,10 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     return () => window.removeEventListener('tgex_withdrawals_updated', handleUpdate);
   }, []);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, statusFilter]);
+
   const showToast = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToastMessage({ text, type });
     setTimeout(() => setToastMessage(null), 4000);
@@ -70,14 +83,12 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
 
   const handleApproveConfirm = () => {
     if (!approvingReq) return;
-    if (window.confirm(`آیا از تایید و پرداخت درخواست تسویه ولت به مبلغ ${approvingReq.amountUsdt.toLocaleString()} USDT برای کاربر «${approvingReq.userFullName}» اطمینان دارید؟`)) {
-      const success = databaseService.approveWithdrawalRequest(approvingReq.id, adminEmail, txHashInput.trim() || undefined);
-      if (success) {
-        showToast(`درخواست تسویه کاربر ${approvingReq.userFullName} با موفقیت تایید و ثبت شد.`, 'success');
-        setApprovingReq(null);
-        setTxHashInput('');
-        loadRequests();
-      }
+    const success = databaseService.approveWithdrawalRequest(approvingReq.id, adminEmail, txHashInput.trim() || undefined);
+    if (success) {
+      showToast(`درخواست تسویه کاربر ${approvingReq.userFullName} با موفقیت تایید و ثبت شد.`, 'success');
+      setApprovingReq(null);
+      setTxHashInput('');
+      loadRequests();
     }
   };
 
@@ -104,7 +115,35 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     }
   };
 
-  const filteredRequests = requests.filter(r => {
+  const handleHideRejectedRequest = (req: WithdrawalRequest) => {
+    if (req.status !== 'rejected') return;
+    if (confirmHideId !== req.id) {
+      setConfirmHideId(req.id);
+      setTimeout(() => {
+        setConfirmHideId((curr) => (curr === req.id ? null : curr));
+      }, 4000);
+      return;
+    }
+    const success = databaseService.hideWithdrawalRequest(req.id);
+    setConfirmHideId(null);
+    if (success) {
+      showToast(`درخواست رد شده ${req.userFullName} از جدول مخفی شد (رکورد در دیتابیس حفظ شده است).`, 'info');
+      loadRequests();
+    }
+  };
+
+  const handleRestoreHidden = () => {
+    const restored = databaseService.restoreHiddenWithdrawalRequests();
+    if (restored > 0) {
+      showToast(`${restored} درخواست مخفی‌شده مجدداً در لیست نمایش داده شد.`, 'info');
+      loadRequests();
+    }
+  };
+
+  const visibleRequests = requests.filter(r => !r.hiddenByAdmin);
+  const hiddenRequestsCount = requests.filter(r => r.hiddenByAdmin).length;
+
+  const filteredRequests = visibleRequests.filter(r => {
     const matchesFilter = statusFilter === 'all' || r.status === statusFilter;
     const q = searchQuery.toLowerCase().trim();
     const matchesSearch = !q || 
@@ -117,9 +156,13 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     return matchesFilter && matchesSearch;
   });
 
-  const pendingCount = requests.filter(r => r.status === 'pending').length;
-  const approvedCount = requests.filter(r => r.status === 'approved').length;
-  const rejectedCount = requests.filter(r => r.status === 'rejected').length;
+  const totalPages = Math.max(1, Math.ceil(filteredRequests.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedRequests = filteredRequests.slice((safeCurrentPage - 1) * PAGE_SIZE, safeCurrentPage * PAGE_SIZE);
+
+  const pendingCount = visibleRequests.filter(r => r.status === 'pending').length;
+  const approvedCount = visibleRequests.filter(r => r.status === 'approved').length;
+  const rejectedCount = visibleRequests.filter(r => r.status === 'rejected').length;
 
   return (
     <div className="space-y-6 pb-12 text-slate-200 text-right" dir="rtl">
@@ -149,13 +192,26 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
           </p>
         </div>
 
-        <button
-          onClick={loadRequests}
-          className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-300 hover:text-white text-xs font-bold flex items-center gap-2 transition"
-        >
-          <RefreshCw className="w-4 h-4" />
-          <span>به‌روزرسانی لیست</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap">
+          {hiddenRequestsCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRestoreHidden}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+              title="رکوردهای مخفی‌شده در دیتابیس حفظ شده‌اند"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span>بازیابی {hiddenRequestsCount} مورد مخفی‌شده</span>
+            </button>
+          )}
+          <button
+            onClick={loadRequests}
+            className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-300 hover:text-white text-xs font-bold flex items-center gap-2 transition cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>به‌روزرسانی لیست</span>
+          </button>
+        </div>
       </div>
 
       {/* Metric Cards */}
@@ -165,7 +221,7 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
             <span>کل درخواست‌های ثبت شده</span>
             <ArrowDownToLine className="w-4 h-4 text-blue-400" />
           </div>
-          <div className="text-2xl font-black text-white font-mono">{requests.length}</div>
+          <div className="text-2xl font-black text-white font-mono">{visibleRequests.length}</div>
           <div className="text-[10px] text-slate-500 font-mono">همه تراکنش‌های برداشت</div>
         </div>
 
@@ -217,7 +273,7 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
               statusFilter === 'all' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
             }`}
           >
-            همه ({requests.length})
+            همه ({visibleRequests.length})
           </button>
           <button
             onClick={() => setStatusFilter('pending')}
@@ -261,14 +317,14 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {filteredRequests.length === 0 ? (
+              {paginatedRequests.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-12 text-center text-slate-500">
                     هیچ درخواست برداشتی با مشخصات جستجو شده یافت نشد.
                   </td>
                 </tr>
               ) : (
-                filteredRequests.map((req) => {
+                paginatedRequests.map((req) => {
                   const isPending = req.status === 'pending';
                   const isApproved = req.status === 'approved';
                   const isRejected = req.status === 'rejected';
@@ -427,6 +483,23 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
                             <span>در انتظار</span>
                           </button>
 
+                          {/* Button 4 (Only for Rejected): Hide from table without deleting from DB */}
+                          {isRejected && (
+                            <button
+                              type="button"
+                              onClick={() => handleHideRejectedRequest(req)}
+                              className={`px-2.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition cursor-pointer ${
+                                confirmHideId === req.id
+                                  ? 'bg-rose-600 text-white border border-rose-400'
+                                  : 'bg-slate-800 hover:bg-rose-600/20 text-rose-300 border border-rose-500/30'
+                              }`}
+                              title="مخفی‌سازی از لیست (در دیتابیس SQL حفظ می‌شود)"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{confirmHideId === req.id ? 'تایید حذف از لیست؟' : 'حذف از لیست'}</span>
+                            </button>
+                          )}
+
                         </div>
                       </td>
 
@@ -437,6 +510,49 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Bar (10 items per page) */}
+        {filteredRequests.length > 0 && (
+          <div className="px-4 py-3 bg-slate-950/90 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+            <div>
+              نمایش {(safeCurrentPage - 1) * PAGE_SIZE + 1} تا {Math.min(safeCurrentPage * PAGE_SIZE, filteredRequests.length)} از {filteredRequests.length} درخواست
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safeCurrentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>قبلی</span>
+              </button>
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                <button
+                  key={pageNum}
+                  type="button"
+                  onClick={() => setCurrentPage(pageNum)}
+                  className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${
+                    pageNum === safeCurrentPage
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-900 border border-white/10 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {pageNum}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={safeCurrentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+              >
+                <span>بعدی</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* MODAL: Reject Request with Reason */}

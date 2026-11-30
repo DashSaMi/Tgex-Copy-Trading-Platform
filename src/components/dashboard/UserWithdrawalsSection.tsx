@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { User, WithdrawalRequest } from '../../types';
-import { databaseService } from '../../services/db/databaseService';
+import { databaseService, formatReferralCode } from '../../services/db/databaseService';
 import { useLanguage } from '../../context/LanguageContext';
 import { 
   Wallet, 
@@ -78,11 +78,34 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
       return;
     }
 
+    const parsedAmount = Math.round((parseFloat(amountInput) || 0) * 100) / 100;
+    const relData = databaseService.getUserRelationalData(user.id || user.email);
+    const totalCommission = relData?.totalEarningsUsdt ?? user.totalEarningsUsdt ?? 0;
+    const lockedWithdrawals = userRequests
+      .filter(r => r.status === 'pending' || r.status === 'approved')
+      .reduce((acc, r) => acc + (r.amountUsdt || 0), 0);
+    const availableUsdt = Math.max(0, Math.round((totalCommission - lockedWithdrawals) * 100) / 100);
+
+    if (parsedAmount <= 0) {
+      showNotification(isRtl ? 'لطفاً مبلغ معتبر بیشتر از صفر وارد نمایید.' : 'Please enter a valid withdrawal amount greater than zero.', 'error');
+      return;
+    }
+
+    if (parsedAmount > availableUsdt) {
+      showNotification(
+        isRtl
+          ? `مبلغ درخواستی ($${parsedAmount.toFixed(2)}) بیشتر از موجودی قابل برداشت ($${availableUsdt.toFixed(2)}) است.`
+          : `Requested amount ($${parsedAmount.toFixed(2)}) exceeds available commission balance ($${availableUsdt.toFixed(2)}).`,
+        'error'
+      );
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
       const created = databaseService.addWithdrawalRequest({
-        userId: user.id || 'DX-482917',
+        userId: formatReferralCode(user.id),
         userFullName: user.fullName || (isRtl ? 'کاربر گرامی' : 'Valued User'),
         username: user.username || user.email?.split('@')[0] || 'user',
         userEmail: user.email || 'user@tgex.io',
@@ -93,7 +116,7 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
           ? `https://etherscan.io/address/${cleanWallet}` 
           : `https://tronscan.org/#/address/${cleanWallet}`,
         networkType: networkType,
-        amountUsdt: parseFloat(amountInput) || 0
+        amountUsdt: parsedAmount
       });
 
       showNotification(isRtl ? 'درخواست تسویه با موفقیت ثبت شد و به پنل مدیریت ارسال گردید.' : 'Settlement request successfully submitted and sent to the management panel.', 'success');
@@ -140,13 +163,33 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
           </div>
 
           {/* Balance card */}
-          <div className="p-4 rounded-2xl bg-slate-950/80 border border-white/10 shrink-0 text-center min-w-[200px]">
-            <div className="text-[11px] text-slate-400">{t('dash.withdraw.balance_label')}</div>
-            <div className={`text-2xl font-black text-emerald-400 font-mono my-1 ${isRtl ? 'text-right' : 'text-left'}`} dir="ltr">0.00 USDT</div>
-            <div className="text-[9px] text-blue-400 font-mono bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">
-              {t('common.klix_sync')}
-            </div>
-          </div>
+          {(() => {
+            const relData = databaseService.getUserRelationalData(user.id || user.email);
+            const totalCommission = relData?.totalEarningsUsdt ?? user.totalEarningsUsdt ?? 0;
+            const lockedWithdrawals = userRequests
+              .filter(r => r.status === 'pending' || r.status === 'approved')
+              .reduce((acc, r) => acc + (r.amountUsdt || 0), 0);
+            const availableUsdt = Math.max(0, Math.round((totalCommission - lockedWithdrawals) * 100) / 100);
+            const callexBal =
+              relData?.user?.callexTotalBalanceUsdt ??
+              user.callexTotalBalanceUsdt ??
+              Math.round(((relData?.user?.volumeUsdt ?? user.networkVolumeUsdt ?? 0) + (relData?.user?.profitUsdt ?? 0)) * 100) / 100;
+
+            return (
+              <div className="p-4 rounded-2xl bg-slate-950/80 border border-white/10 shrink-0 text-center min-w-[220px] space-y-1.5">
+                <div className="text-[11px] text-slate-400">{t('dash.withdraw.balance_label')}</div>
+                <div className={`text-2xl font-black text-emerald-400 font-mono tabular-nums ${isRtl ? 'text-right' : 'text-left'}`} dir="ltr">
+                  {availableUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT
+                </div>
+                <div className="text-[10px] text-slate-400 font-mono flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                  <span>{isRtl ? 'موجودی کلیکس:' : 'Callex Bal:'}</span>
+                  <span className="text-cyan-300 font-bold" dir="ltr">
+                    ${callexBal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -171,7 +214,7 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
                 </div>
                 <div className="flex items-center justify-between text-slate-400">
                   <span>{t('dash.withdraw.user_identity')}</span>
-                  <span className="text-blue-400 font-mono">@{user.username || 'user'} ({user.id || 'DX-482917'})</span>
+                  <span className="text-blue-400 font-mono">@{user.username || 'user'} ({formatReferralCode(user.id)})</span>
                 </div>
               </div>
 

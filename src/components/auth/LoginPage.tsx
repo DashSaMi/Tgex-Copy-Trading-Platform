@@ -107,15 +107,35 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    // STRICT CHECK: Verify that the account exists and password is correct!
+    // STRICT CHECK: Verify that the account exists in DB and password is correct!
     const credCheck = authService.validateUserCredentials(targetEmail, password);
     if (!credCheck.valid) {
-      setErrorMessage(
-        credCheck.error ||
-          (isFa
-            ? 'اطلاعات ورود نادرست است. اگر هنوز حساب کاربری ایجاد نکرده‌اید، لطفاً از بخش «ثبت‌نام» اقدام نمایید.'
-            : 'Invalid login credentials. Please check your email and password or sign up.')
-      );
+      if (credCheck.status === 'not_found') {
+        setErrorMessage(
+          isFa
+            ? 'این ایمیل در وب‌سایت ثبت‌نام نشده است. لطفاً ابتدا با این ایمیل در وب‌سایت ثبت‌نام کنید.'
+            : 'This email is not registered on the website. Please sign up with this email first.'
+        );
+      } else if (credCheck.status === 'invalid_password') {
+        setErrorMessage(
+          isFa
+            ? 'کلمه عبور وارد شده نادرست است. لطفاً رمز عبور خود را مجدداً بررسی فرمایید.'
+            : 'Incorrect password for this account. Please double-check your password.'
+        );
+      } else if (credCheck.status === 'suspended') {
+        setErrorMessage(
+          isFa
+            ? 'این حساب کاربری مسدود شده است. لطفاً با پشتیبانی تماس بگیرید.'
+            : 'This account has been suspended. Please contact support.'
+        );
+      } else {
+        setErrorMessage(
+          credCheck.error ||
+            (isFa
+              ? 'اطلاعات ورود نادرست است. اگر هنوز حساب کاربری ایجاد نکرده‌اید، لطفاً از بخش «ثبت‌نام» اقدام نمایید.'
+              : 'Invalid login credentials. Please check your email and password or sign up.')
+        );
+      }
       return;
     }
 

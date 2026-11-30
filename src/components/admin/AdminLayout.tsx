@@ -136,8 +136,8 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
 
       </header>
 
-      {/* Main Workspace with Sidebar & Content */}
-      <div className="flex-1 flex overflow-hidden">
+      {/* Main Workspace with Fixed Right Sidebar & Content */}
+      <div className="flex-1 flex lg:pr-72">
         
         {/* Sidebar */}
         <AdminSidebar
@@ -156,7 +156,7 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
         />
 
         {/* Dynamic Admin Body Area */}
-        <main className="flex-1 overflow-y-auto min-h-screen p-4 sm:p-6 lg:p-8 bg-[#05070a] w-full">
+        <main className="flex-1 min-h-[calc(100vh-4rem)] p-4 sm:p-6 lg:p-8 bg-[#05070a] w-full min-w-0">
           <div className="max-w-7xl mx-auto w-full pb-16">
           
           {/* TAB 1: DASHBOARD */}

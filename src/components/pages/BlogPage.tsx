@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { PageId, BlogPost } from '../../types';
 import { blogService } from '../../services/blogService';
@@ -28,7 +28,25 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
   const isFa = language === 'fa';
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const posts = blogService.getPublishedPosts();
+  const [posts, setPosts] = useState<BlogPost[]>(() => blogService.getPublishedPosts());
+  const [, setSyncTick] = useState(0);
+
+  useEffect(() => {
+    const refresh = () => {
+      setPosts(blogService.getPublishedPosts());
+      setSyncTick((t) => t + 1);
+    };
+    const unsubscribe = blogService.subscribe(refresh);
+    blogService.syncEngagementFromServer(true);
+    return () => {
+      unsubscribe();
+    };
+  }, []);
+
+  const handleToggleLike = (e: React.MouseEvent, slug: string) => {
+    e.stopPropagation();
+    void blogService.toggleLike(slug);
+  };
 
   const categories = isFa
     ? [
@@ -192,6 +210,11 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                     <Clock className="w-3.5 h-3.5" />
                     <span>{featuredPost.readTimeMinutes} {isFa ? 'دقیقه مطالعه' : 'min read'}</span>
                   </span>
+                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>{featuredPost.viewsCount}</span>
+                  </span>
                 </div>
 
                 <h2 className="text-2xl sm:text-3xl font-black text-white group-hover:text-cyan-300 transition-colors leading-tight text-balance">
@@ -202,7 +225,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                   {getPostSummary(featuredPost)}
                 </p>
 
-                <div className="flex items-center justify-between pt-4 border-t border-white/10">
+                <div className="flex items-center justify-between pt-4 border-t border-white/10 gap-3">
                   <div className="flex items-center gap-3">
                     <img
                       src={featuredPost.author.avatar}
@@ -216,9 +239,29 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-400 group-hover:text-cyan-300 transition-colors">
-                    <span>{isFa ? 'مطالعه کامل مقاله' : 'Read Full Report'}</span>
-                    {dir === 'rtl' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={(e) => handleToggleLike(e, featuredPost.slug)}
+                      aria-label={isFa ? 'پسندیدن مقاله' : 'Like article'}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-bold transition cursor-pointer border ${
+                        blogService.isPostLiked(featuredPost.slug)
+                          ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                          : 'bg-slate-950/80 text-slate-300 hover:text-white border-white/10 hover:border-rose-500/40'
+                      }`}
+                    >
+                      <Heart
+                        className={`w-3.5 h-3.5 ${
+                          blogService.isPostLiked(featuredPost.slug) ? 'fill-rose-500 text-rose-500' : 'text-rose-400'
+                        }`}
+                      />
+                      <span className="tabular-nums">{featuredPost.likesCount}</span>
+                    </button>
+
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-400 group-hover:text-cyan-300 transition-colors">
+                      <span>{isFa ? 'مطالعه کامل مقاله' : 'Read Full Report'}</span>
+                      {dir === 'rtl' ? <ArrowLeft className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -309,13 +352,26 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
 
                     <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400 tabular-nums">
                       <span className="inline-flex items-center gap-1">
-                        <Eye className="w-3 h-3" />
+                        <Eye className="w-3.5 h-3.5" />
                         <span>{post.viewsCount}</span>
                       </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Heart className="w-3 h-3 text-rose-500" />
+                      <button
+                        type="button"
+                        onClick={(e) => handleToggleLike(e, post.slug)}
+                        aria-label={isFa ? 'پسندیدن مقاله' : 'Like article'}
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border transition cursor-pointer ${
+                          blogService.isPostLiked(post.slug)
+                            ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                            : 'bg-slate-950/70 text-slate-300 hover:text-white border-white/10 hover:border-rose-500/35'
+                        }`}
+                      >
+                        <Heart
+                          className={`w-3.5 h-3.5 ${
+                            blogService.isPostLiked(post.slug) ? 'fill-rose-500 text-rose-500' : 'text-rose-400'
+                          }`}
+                        />
                         <span>{post.likesCount}</span>
-                      </span>
+                      </button>
                     </div>
                   </div>
                 </motion.article>

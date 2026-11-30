@@ -15,6 +15,7 @@ import { PageId, BlogPost } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { blogService } from '../../services/blogService';
 import { useCmsContent } from '../../services/cmsService';
+import { databaseService } from '../../services/db/databaseService';
 import { HOW_IT_WORKS_STEPS } from '../../data/mockData';
 import ctaBgImg from '../../assets/images/cta_dark_fintech_bg_1795337865399.jpg';
 import { 
@@ -57,6 +58,7 @@ import {
   DollarSign,
   Percent,
   Eye,
+  Heart,
   MessageCircle,
   Zap as Lightning,
   Shield,
@@ -298,25 +300,30 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   };
 
   useEffect(() => {
-    const targets = { volume: 128, users: 47500, rewards: 3.2, uptime: 99.9 };
-    const duration = 2000;
-    const steps = 60;
-    const interval = duration / steps;
-    let currentStep = 0;
-
-    const timer = setInterval(() => {
-      currentStep++;
-      const progress = currentStep / steps;
+    const syncLiveStats = () => {
+      const liveUsers = databaseService.getUsers().filter(u => u.accountMode !== 'test');
+      const totalVolume = Math.round(
+        liveUsers.reduce((acc, u) => acc + (u.callexTotalBalanceUsdt ?? ((u.volumeUsdt || 0) + (u.profitUsdt || 0))), 0) * 100
+      ) / 100;
+      const activeCount = liveUsers.filter(u => u.accountStatus === 'active').length;
+      const totalRewards = Math.round(
+        liveUsers.reduce((acc, u) => acc + (u.totalEarningsUsdt || 0), 0) * 100
+      ) / 100;
       setAnimatedStats({
-        volume: +(targets.volume * progress).toFixed(1),
-        users: Math.floor(targets.users * progress),
-        rewards: +(targets.rewards * progress).toFixed(1),
-        uptime: +(targets.uptime * progress).toFixed(1)
+        volume: totalVolume,
+        users: activeCount,
+        rewards: totalRewards,
+        uptime: 99.9
       });
-      if (currentStep >= steps) clearInterval(timer);
-    }, interval);
+    };
 
-    return () => clearInterval(timer);
+    syncLiveStats();
+    window.addEventListener('tgex_db_updated', syncLiveStats);
+    window.addEventListener('tgex_database_updated', syncLiveStats);
+    return () => {
+      window.removeEventListener('tgex_db_updated', syncLiveStats);
+      window.removeEventListener('tgex_database_updated', syncLiveStats);
+    };
   }, []);
 
   const earningsDataSets = {
@@ -367,15 +374,25 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
 
   const [blogPosts, setBlogPosts] = useState<BlogPost[]>([]);
+  const [, setBlogSyncTick] = useState(0);
 
   useEffect(() => {
-    const allPublished = blogService.getPublishedPosts();
-    const mainPosts = allPublished.filter(p => p.showOnMain);
-    if (mainPosts.length > 0) {
-      setBlogPosts(mainPosts.slice(0, 3));
-    } else {
-      setBlogPosts(allPublished.slice(0, 3));
-    }
+    const loadMainPosts = () => {
+      const allPublished = blogService.getPublishedPosts();
+      const mainPosts = allPublished.filter(p => p.showOnMain);
+      if (mainPosts.length > 0) {
+        setBlogPosts(mainPosts.slice(0, 3));
+      } else {
+        setBlogPosts(allPublished.slice(0, 3));
+      }
+      setBlogSyncTick((t) => t + 1);
+    };
+    loadMainPosts();
+    const unsubscribe = blogService.subscribe(loadMainPosts);
+    void blogService.syncEngagementFromServer(true);
+    return () => {
+      unsubscribe();
+    };
   }, []);
 
   const faqs = (cms.home && cms.home.faqs && cms.home.faqs.length > 0 && language === 'fa')
@@ -598,26 +615,26 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-3 pt-6 mt-6 border-t border-white/10">
               {[
                 {
-                  label: language === 'fa' ? (cms?.home?.stat1Label || 'حجم ماهانه') : 'Monthly Volume',
-                  value: (cms?.home?.stat1Val && language === 'fa') ? cms.home.stat1Val : `$${animatedStats.volume}M`,
+                  label: language === 'fa' ? 'سرمایه کل همگام‌سازی‌شده' : 'Live Synced Capital',
+                  value: `$${animatedStats.volume.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
                   icon: BarChart3,
                   accent: 'from-blue-500 to-cyan-400'
                 },
                 {
-                  label: language === 'fa' ? (cms?.home?.stat2Label || 'کاربران فعال') : 'Active Users',
-                  value: (cms?.home?.stat2Val && language === 'fa') ? cms.home.stat2Val : `${(animatedStats.users / 1000).toFixed(1)}K+`,
+                  label: language === 'fa' ? 'اعضای فعال شبکه' : 'Active Network Members',
+                  value: animatedStats.users.toLocaleString(language === 'fa' ? 'fa-IR' : 'en-US'),
                   icon: Users,
                   accent: 'from-cyan-500 to-emerald-400'
                 },
                 {
-                  label: language === 'fa' ? (cms?.home?.stat3Label || 'پاداش‌ها') : 'Rewards Paid',
-                  value: (cms?.home?.stat3Val && language === 'fa') ? cms.home.stat3Val : `$${animatedStats.rewards}M`,
+                  label: language === 'fa' ? 'پورسانت‌های محاسبه‌شده' : 'Live Commissions',
+                  value: `$${animatedStats.rewards.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
                   icon: DollarSign,
                   accent: 'from-indigo-500 to-blue-400'
                 },
                 {
                   label: language === 'fa' ? (cms?.home?.stat4Label || 'آپ‌تایم') : 'Uptime',
-                  value: (cms?.home?.stat4Val && language === 'fa') ? cms.home.stat4Val : `${animatedStats.uptime}%`,
+                  value: `${animatedStats.uptime}%`,
                   icon: Activity,
                   accent: 'from-emerald-500 to-teal-400'
                 }
@@ -1993,67 +2010,104 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
           </h2>
         </motion.div>
 
-        <div className="grid md:grid-cols-3 gap-6">
-          {blogPosts.map((post, idx) => (
-            <motion.article
-              key={post.id || idx}
-              initial={{ opacity: 0, y: 30 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: idx * 0.1 }}
-              onClick={() => onNavigate('blog')}
-              className="group cursor-pointer"
-            >
-              <div className="relative rounded-3xl overflow-hidden bg-slate-900/60 border border-white/10 hover:border-pink-500/40 backdrop-blur-xl transition-all group-hover:-translate-y-2">
-                
-                {/* Featured image */}
-                <div className="relative h-48 overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900">
-                  <img src={post.coverImage} alt={post.title} className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90" />
-                  <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent"></div>
+        <div className="grid md:grid-cols-3 gap-6 items-stretch">
+          {blogPosts.map((post, idx) => {
+            const rawSummary = (post.summary || '').trim();
+            const limitedSummary = rawSummary.length > 130 ? `${rawSummary.slice(0, 127).trim()}...` : rawSummary;
 
-                  {/* Category badge */}
-                  <div className="absolute top-4 left-4 px-3 py-1 rounded-lg bg-slate-950/90 backdrop-blur-md border border-white/20">
-                    <span className="text-xs font-bold text-white">{post.category}</span>
-                  </div>
-
-                  {/* Read time */}
-                  <div className="absolute top-4 right-4 px-2.5 py-1 rounded-md bg-slate-950/90 backdrop-blur-md flex items-center gap-1.5">
-                    <Clock className="w-3 h-3 text-slate-400" />
-                    <span className="text-[10px] text-slate-400 font-mono">{post.readTimeMinutes} {language === 'fa' ? 'دقیقه' : 'min'}</span>
-                  </div>
-                </div>
-
-                {/* Content */}
-                <div className="p-6 space-y-4">
-                  <h3 className="text-lg font-black text-white leading-snug group-hover:text-pink-400 transition-colors line-clamp-2">
-                    {post.title}
-                  </h3>
+            return (
+              <motion.article
+                key={post.id || idx}
+                initial={{ opacity: 0, y: 30 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true }}
+                transition={{ delay: idx * 0.1 }}
+                onClick={() => onNavigate('blog')}
+                className="group cursor-pointer h-full flex"
+              >
+                <div className="relative w-full h-full flex flex-col rounded-3xl overflow-hidden bg-slate-900/60 border border-white/10 hover:border-pink-500/40 backdrop-blur-xl transition-all group-hover:-translate-y-2">
                   
-                  <p className="text-xs text-slate-400 leading-relaxed line-clamp-3">
-                    {post.summary}
-                  </p>
+                  {/* Featured image */}
+                  <div className="relative h-48 shrink-0 overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900">
+                    <img src={post.coverImage} alt={post.title} className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent"></div>
 
-                  {/* Author & Date */}
-                  <div className="flex items-center justify-between pt-4 border-t border-white/10">
-                    <div className="flex items-center gap-2">
-                      <img src={post.author?.avatar} alt={post.author?.name} className="w-6 h-6 rounded-full object-cover border border-white/20" />
-                      <span className="text-[10px] text-slate-300 font-medium">{post.author?.name}</span>
+                    {/* Category badge */}
+                    <div className="absolute top-4 left-4 px-3 py-1 rounded-lg bg-slate-950/90 backdrop-blur-md border border-white/20">
+                      <span className="text-xs font-bold text-white">{post.category}</span>
                     </div>
-                    <div className="flex items-center gap-1 text-[10px] text-slate-500 font-mono">
-                      <Calendar className="w-3 h-3" />
-                      <span>{post.publishedAt}</span>
+
+                    {/* Read time */}
+                    <div className="absolute top-4 right-4 px-2.5 py-1 rounded-md bg-slate-950/90 backdrop-blur-md flex items-center gap-1.5">
+                      <Clock className="w-3 h-3 text-slate-400" />
+                      <span className="text-[10px] text-slate-400 font-mono">{post.readTimeMinutes} {language === 'fa' ? 'دقیقه' : 'min'}</span>
                     </div>
                   </div>
 
-                  {/* Read more link */}
-                  <div className="flex items-center gap-1.5 text-xs text-pink-400 font-bold pt-2">
-                    <span>{language === 'fa' ? 'مطالعه بیشتر' : 'Read More'}</span>
-                    <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-1 transition-transform" />
+                  {/* Content */}
+                  <div className="p-6 flex-1 flex flex-col">
+                    <h3 className="text-lg font-black text-white leading-snug group-hover:text-pink-400 transition-colors line-clamp-2 min-h-[3.25rem] mb-3">
+                      {post.title}
+                    </h3>
+                    
+                    <p className="text-xs text-slate-400 leading-relaxed line-clamp-3 min-h-[3.6rem] mb-5">
+                      {limitedSummary}
+                    </p>
+
+                    {/* Footer pinned to bottom for uniform card alignment */}
+                    <div className="mt-auto pt-4 border-t border-white/10 space-y-3">
+                      {/* Author & Date */}
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <img src={post.author?.avatar} alt={post.author?.name} className="w-6 h-6 rounded-full object-cover border border-white/20 shrink-0" />
+                          <span className="text-[10px] text-slate-300 font-medium truncate">{post.author?.name}</span>
+                        </div>
+                        <div className="flex items-center gap-1 text-[10px] text-slate-500 font-mono shrink-0">
+                          <Calendar className="w-3 h-3" />
+                          <span>{post.publishedAt}</span>
+                        </div>
+                      </div>
+
+                      {/* Read more + Real Views/Likes */}
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs text-pink-400 font-bold">
+                          <span>{language === 'fa' ? 'مطالعه بیشتر' : 'Read More'}</span>
+                          <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-1 transition-transform" />
+                        </div>
+
+                        <div className="flex items-center gap-2.5 text-[11px] font-mono text-slate-400 tabular-nums">
+                          <span className="inline-flex items-center gap-1">
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>{post.viewsCount ?? 0}</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void blogService.toggleLike(post.slug);
+                            }}
+                            aria-label={language === 'fa' ? 'پسندیدن مقاله' : 'Like article'}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border transition cursor-pointer ${
+                              blogService.isPostLiked(post.slug)
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                : 'bg-slate-950/70 text-slate-300 hover:text-white border-white/10 hover:border-rose-500/35'
+                            }`}
+                          >
+                            <Heart
+                              className={`w-3 h-3 ${
+                                blogService.isPostLiked(post.slug) ? 'fill-rose-500 text-rose-500' : 'text-rose-400'
+                              }`}
+                            />
+                            <span>{post.likesCount ?? 0}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
-              </div>
-            </motion.article>
-          ))}
+              </motion.article>
+            );
+          })}
         </div>
 
         <div className="text-center mt-12">

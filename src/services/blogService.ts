@@ -8,6 +8,15 @@ import authorSara from '../assets/images/author_sara.jpg';
 import authorBehzad from '../assets/images/author_behzad.jpg';
 
 const BLOG_STORAGE_KEY = 'tgex_blog_posts_v1';
+const BLOG_VISITOR_KEY = 'tgex_blog_visitor_id_v1';
+const BLOG_LIKED_KEY = 'tgex_blog_liked_slugs_v1';
+const BLOG_VIEWED_KEY = 'tgex_blog_viewed_slugs_v1';
+
+const LEGACY_FAKE_COUNTS: Record<string, { views: number; likes: number }> = {
+  'post-1': { views: 3420, likes: 284 },
+  'post-2': { views: 2150, likes: 198 },
+  'post-3': { views: 1890, likes: 145 }
+};
 
 const REMOTE_TO_LOCAL_IMAGE_MAP: Array<[string, string]> = [
   ['photo-1642790106117-e829e14a795f', blogCoverMatrix],
@@ -62,8 +71,8 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     updatedAt: '2026-08-26',
     readTimeMinutes: 7,
     status: 'published',
-    viewsCount: 3420,
-    likesCount: 284,
+    viewsCount: 0,
+    likesCount: 0,
     isFeatured: true,
     showOnMain: true,
     seo: {
@@ -275,8 +284,8 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     publishedAt: '2026-08-22',
     readTimeMinutes: 5,
     status: 'published',
-    viewsCount: 2150,
-    likesCount: 198,
+    viewsCount: 0,
+    likesCount: 0,
     showOnMain: true,
     seo: {
       metaTitle: 'اصول مدیریت ریسک در کپی تریدینگ | آموزش تحلیل کارنامه تریدرها',
@@ -337,8 +346,8 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     publishedAt: '2026-08-18',
     readTimeMinutes: 4,
     status: 'published',
-    viewsCount: 1890,
-    likesCount: 145,
+    viewsCount: 0,
+    likesCount: 0,
     showOnMain: true,
     seo: {
       metaTitle: 'امنیت کپی تریدینگ تیجکس | رمزنگاری کلیدهای API و اتصال امن',
@@ -368,9 +377,83 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
 
 class BlogService {
   private posts: BlogPost[] = [];
+  private likedSlugs: Set<string> = new Set();
+  private viewedSlugs: Set<string> = new Set();
+  private inFlightViews: Set<string> = new Set();
+  private listeners: Set<() => void> = new Set();
+  private hasSyncedServer = false;
 
   constructor() {
+    this.loadEngagementSets();
     this.loadPosts();
+  }
+
+  private getOrCreateVisitorId(): string {
+    try {
+      const existing = localStorage.getItem(BLOG_VISITOR_KEY);
+      if (existing && /^[a-zA-Z0-9_-]{6,80}$/.test(existing)) {
+        return existing;
+      }
+      const generated =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `vis_${crypto.randomUUID().replace(/-/g, '')}`
+          : `vis_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      localStorage.setItem(BLOG_VISITOR_KEY, generated);
+      return generated;
+    } catch {
+      return `vis_${Date.now().toString(36)}`;
+    }
+  }
+
+  private loadEngagementSets() {
+    try {
+      const likedRaw = localStorage.getItem(BLOG_LIKED_KEY);
+      if (likedRaw) {
+        const parsed = JSON.parse(likedRaw);
+        if (Array.isArray(parsed)) {
+          this.likedSlugs = new Set(parsed.filter((s): s is string => typeof s === 'string'));
+        }
+      }
+      const viewedRaw = localStorage.getItem(BLOG_VIEWED_KEY);
+      if (viewedRaw) {
+        const parsed = JSON.parse(viewedRaw);
+        if (Array.isArray(parsed)) {
+          this.viewedSlugs = new Set(parsed.filter((s): s is string => typeof s === 'string'));
+        }
+      }
+    } catch {
+      this.likedSlugs = new Set();
+      this.viewedSlugs = new Set();
+    }
+  }
+
+  private saveEngagementSets() {
+    try {
+      localStorage.setItem(BLOG_LIKED_KEY, JSON.stringify(Array.from(this.likedSlugs)));
+      localStorage.setItem(BLOG_VIEWED_KEY, JSON.stringify(Array.from(this.viewedSlugs)));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  private notify() {
+    this.listeners.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // Ignore listener errors
+      }
+    });
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('tgex_blog_updated'));
+    }
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   private loadPosts() {
@@ -378,16 +461,32 @@ class BlogService {
       const stored = localStorage.getItem(BLOG_STORAGE_KEY);
       if (stored) {
         const parsed: BlogPost[] = JSON.parse(stored);
-        this.posts = parsed.map((p) => ({
-          ...p,
-          coverImage: localizeBlogUrl(p.coverImage, blogCoverMatrix),
-          contentHtml: localizeHtmlImages(p.contentHtml) || p.contentHtml,
-          contentHtmlEn: localizeHtmlImages(p.contentHtmlEn),
-          author: {
-            ...p.author,
-            avatar: localizeBlogUrl(p.author?.avatar, authorAria)
+        let needsSave = false;
+        this.posts = parsed.map((p) => {
+          const fake = LEGACY_FAKE_COUNTS[p.id];
+          let viewsCount = typeof p.viewsCount === 'number' && p.viewsCount >= 0 ? p.viewsCount : 0;
+          let likesCount = typeof p.likesCount === 'number' && p.likesCount >= 0 ? p.likesCount : 0;
+          if (fake && viewsCount === fake.views && likesCount === fake.likes) {
+            viewsCount = 0;
+            likesCount = 0;
+            needsSave = true;
           }
-        }));
+          return {
+            ...p,
+            viewsCount,
+            likesCount,
+            coverImage: localizeBlogUrl(p.coverImage, blogCoverMatrix),
+            contentHtml: localizeHtmlImages(p.contentHtml) || p.contentHtml,
+            contentHtmlEn: localizeHtmlImages(p.contentHtmlEn),
+            author: {
+              ...p.author,
+              avatar: localizeBlogUrl(p.author?.avatar, authorAria)
+            }
+          };
+        });
+        if (needsSave) {
+          this.savePosts();
+        }
       } else {
         this.posts = [...INITIAL_BLOG_POSTS];
         this.savePosts();
@@ -405,37 +504,88 @@ class BlogService {
     }
   }
 
+  public async syncEngagementFromServer(force = false): Promise<void> {
+    if (this.hasSyncedServer && !force) return;
+    const visitorId = this.getOrCreateVisitorId();
+    try {
+      const res = await fetch(`/api/blog/engagement?visitorId=${encodeURIComponent(visitorId)}`, {
+        cache: 'no-store'
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data?.success || !data?.stats || typeof data.stats !== 'object') return;
+
+      this.hasSyncedServer = true;
+      const serverStats = data.stats as Record<
+        string,
+        { viewsCount: number; likesCount: number; likedByMe: boolean }
+      >;
+
+      const nextLiked = new Set<string>();
+      this.posts = this.posts.map((post) => {
+        const stat = serverStats[post.slug];
+        if (stat) {
+          if (stat.likedByMe) nextLiked.add(post.slug);
+          return {
+            ...post,
+            viewsCount: Math.max(0, Number(stat.viewsCount) || 0),
+            likesCount: Math.max(0, Number(stat.likesCount) || 0)
+          };
+        }
+        return {
+          ...post,
+          viewsCount: 0,
+          likesCount: 0
+        };
+      });
+
+      this.likedSlugs = nextLiked;
+      this.saveEngagementSets();
+      this.savePosts();
+      this.notify();
+    } catch {
+      // Keep local state if network fails
+    }
+  }
+
   public getAllPosts(): BlogPost[] {
-    return [...this.posts];
+    return this.posts.map((p) => ({ ...p }));
   }
 
   public getPublishedPosts(): BlogPost[] {
-    return this.posts.filter(p => p.status === 'published');
+    return this.posts.filter((p) => p.status === 'published').map((p) => ({ ...p }));
   }
 
   public getPostBySlug(slug: string): BlogPost | undefined {
-    return this.posts.find(p => p.slug === slug);
+    const found = this.posts.find((p) => p.slug === slug);
+    return found ? { ...found } : undefined;
   }
 
   public getPostById(id: string): BlogPost | undefined {
-    return this.posts.find(p => p.id === id);
+    const found = this.posts.find((p) => p.id === id);
+    return found ? { ...found } : undefined;
+  }
+
+  public isPostLiked(slug: string): boolean {
+    return this.likedSlugs.has(slug);
   }
 
   public createPost(post: Omit<BlogPost, 'id' | 'viewsCount' | 'likesCount' | 'publishedAt'>): BlogPost {
     const newPost: BlogPost = {
       ...post,
       id: `post-${Date.now()}`,
-      viewsCount: 1,
+      viewsCount: 0,
       likesCount: 0,
       publishedAt: new Date().toISOString().split('T')[0]
     };
     this.posts.unshift(newPost);
     this.savePosts();
-    return newPost;
+    this.notify();
+    return { ...newPost };
   }
 
   public updatePost(id: string, updates: Partial<BlogPost>): BlogPost | null {
-    const idx = this.posts.findIndex(p => p.id === id);
+    const idx = this.posts.findIndex((p) => p.id === id);
     if (idx === -1) return null;
 
     this.posts[idx] = {
@@ -444,35 +594,116 @@ class BlogService {
       updatedAt: new Date().toISOString().split('T')[0]
     };
     this.savePosts();
-    return this.posts[idx];
+    this.notify();
+    return { ...this.posts[idx] };
   }
 
   public deletePost(id: string): boolean {
     const initialLen = this.posts.length;
-    this.posts = this.posts.filter(p => p.id !== id);
+    this.posts = this.posts.filter((p) => p.id !== id);
     if (this.posts.length !== initialLen) {
       this.savePosts();
+      this.notify();
       return true;
     }
     return false;
   }
 
-  public incrementViews(slug: string) {
-    const post = this.posts.find(p => p.slug === slug);
-    if (post) {
-      post.viewsCount = (post.viewsCount || 0) + 1;
-      this.savePosts();
+  public async recordView(slug: string): Promise<number> {
+    const post = this.posts.find((p) => p.slug === slug);
+    if (!post) return 0;
+
+    if (this.inFlightViews.has(slug)) {
+      return post.viewsCount || 0;
     }
+
+    const visitorId = this.getOrCreateVisitorId();
+    this.inFlightViews.add(slug);
+
+    try {
+      const res = await fetch(`/api/blog/posts/${encodeURIComponent(slug)}/view`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visitorId })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success) {
+          post.viewsCount = Math.max(0, Number(data.viewsCount) || 0);
+          post.likesCount = Math.max(0, Number(data.likesCount) || 0);
+          if (data.likedByMe) {
+            this.likedSlugs.add(slug);
+          }
+          this.viewedSlugs.add(slug);
+          this.saveEngagementSets();
+          this.savePosts();
+          this.notify();
+          return post.viewsCount;
+        }
+      }
+    } catch {
+      // Fallback only if API unreachable: count once per local visitor
+      if (!this.viewedSlugs.has(slug)) {
+        post.viewsCount = (post.viewsCount || 0) + 1;
+        this.viewedSlugs.add(slug);
+        this.saveEngagementSets();
+        this.savePosts();
+        this.notify();
+      }
+    } finally {
+      this.inFlightViews.delete(slug);
+    }
+
+    return post.viewsCount || 0;
   }
 
-  public toggleLike(slug: string): number {
-    const post = this.posts.find(p => p.slug === slug);
-    if (post) {
-      post.likesCount = (post.likesCount || 0) + 1;
-      this.savePosts();
-      return post.likesCount;
+  public async toggleLike(slug: string): Promise<{ likesCount: number; liked: boolean }> {
+    const post = this.posts.find((p) => p.slug === slug);
+    if (!post) return { likesCount: 0, liked: false };
+
+    const visitorId = this.getOrCreateVisitorId();
+    const currentlyLiked = this.likedSlugs.has(slug);
+    const optimisticLiked = !currentlyLiked;
+    const optimisticCount = Math.max(0, (post.likesCount || 0) + (optimisticLiked ? 1 : -1));
+
+    if (optimisticLiked) {
+      this.likedSlugs.add(slug);
+    } else {
+      this.likedSlugs.delete(slug);
     }
-    return 0;
+    post.likesCount = optimisticCount;
+    this.saveEngagementSets();
+    this.savePosts();
+    this.notify();
+
+    try {
+      const res = await fetch(`/api/blog/posts/${encodeURIComponent(slug)}/like`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ visitorId })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.success) {
+          post.viewsCount = Math.max(0, Number(data.viewsCount) || 0);
+          post.likesCount = Math.max(0, Number(data.likesCount) || 0);
+          const serverLiked = Boolean(data.likedByMe);
+          if (serverLiked) {
+            this.likedSlugs.add(slug);
+          } else {
+            this.likedSlugs.delete(slug);
+          }
+          this.saveEngagementSets();
+          this.savePosts();
+          this.notify();
+          return { likesCount: post.likesCount, liked: serverLiked };
+        }
+      }
+    } catch {
+      // Keep optimistic toggle in local storage if network unavailable
+    }
+
+    return { likesCount: post.likesCount, liked: optimisticLiked };
   }
 }
 

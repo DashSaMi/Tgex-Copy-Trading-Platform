@@ -38,13 +38,33 @@ export interface DbUserEntity {
   country: string;                 // VARCHAR(50)
   registrationDate: string;        // DATETIME
   lastLogin: string;               // DATETIME
+  accountMode?: 'live' | 'test';   // 'live' (Callex API) vs 'test' (Sign Up Dev Toggle)
+  callexDepositsUsdt?: number;     // Callex total_deposits
+  callexCopyProfitUsdt?: number;   // Callex total_copytrade_profit
+  callexTotalBalanceUsdt?: number; // total_deposits + total_copytrade_profit
+  callexSyncedAt?: string;         // ISO timestamp of last Callex sync
+  callexRegistered?: boolean;      // Whether email exists on Callex
 }
 
 // Fixed 20 Level commission rate table (%) totaling exactly 14.00% (Calculated strictly from Monthly Realized Profit)
 export const TOTAL_PERFORMANCE_FEE_PERCENT = 20.0; // 20% Total fee from monthly realized profit
-export const MATRIX_20_LEVELS_TOTAL_PERCENT = 32.25; // 32.25% allocated across 20 hybrid levels
-export const DIRECT_REFERRAL_BONUS_PERCENT = 10.0; // 10% Direct Master Referral (پورسانت معرف مستقیم L1)
-export const LEADERSHIP_POOL_BONUS_PERCENT = 5.0;  // 5% Leadership & Performance Pool (استخر پاداش لیدرشیپ)
+export const MATRIX_20_LEVELS_TOTAL_PERCENT = 14.0; // 14.00% allocated across 20 hybrid levels (3.00% down to 0.05%)
+export const DIRECT_REFERRAL_BONUS_PERCENT = 3.0; // 3% Direct Master Referral (پورسانت معرف مستقیم L1)
+export const LEADERSHIP_POOL_BONUS_PERCENT = 3.0;  // 3% Leadership & Performance Pool (استخر پاداش لیدرشیپ)
+export const MAX_DIRECT_PLACEMENT_SLOTS = 20;    // Max 20 direct Layer-1 nodes before BFS Spillover
+
+/**
+ * Formats any internal user ID or numeric code with the canonical DX- prefix
+ */
+export function formatReferralCode(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return 'DX-482917';
+  if (/^ROOT$/i.test(trimmed) || /^TGEX-ROOT$/i.test(trimmed)) return 'ROOT';
+  if (/^DX-/i.test(trimmed)) return `DX-${trimmed.slice(3)}`;
+  if (/^usr_/i.test(trimmed)) return `DX-${trimmed.slice(4)}`;
+  if (/^TGEX-/i.test(trimmed)) return `DX-${trimmed.slice(5)}`;
+  return `DX-${trimmed}`;
+}
 
 export const LEVEL_COMMISSION_RATES = [
   { levelNumber: 1, letter: 'A', rate: 3.0, tierGroup: 'پایه‌ای (Foundation)', req: '۱ معرف مستقیم با احراز هویت' },
@@ -107,6 +127,49 @@ export function getLevelCommissionRate(levelNumber: number): number {
   return config ? config.rate : 0.05;
 }
 
+export function getUnlockedDownlineDepthForRank(rankStr?: string, userId?: string, email?: string): number {
+  let effectiveRank = rankStr || '';
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const byId = userId ? localStorage.getItem(`tgex_user_rank_${userId}`) : null;
+      const byEmail = email ? localStorage.getItem(`tgex_user_rank_${email.toLowerCase()}`) : null;
+      if (byId) effectiveRank = byId;
+      else if (byEmail) effectiveRank = byEmail;
+    }
+  } catch {
+    // ignore storage access errors
+  }
+
+  const lower = effectiveRank.toLowerCase();
+  if (
+    userId === 'DX-482917' ||
+    userId === 'TGEX-ROOT' ||
+    lower.includes('root') ||
+    lower.includes('ريشه') ||
+    lower.includes('ریشه') ||
+    lower.includes('guide') ||
+    lower.includes('راهنما') ||
+    lower.includes('manager') ||
+    lower.includes('مدیر') ||
+    lower.includes('leader') ||
+    lower.includes('راهبر')
+  ) {
+    return 20;
+  }
+  if (lower.includes('advisor') || lower.includes('مشاور')) return 15;
+  if (lower.includes('trainer') || lower.includes('ترینر')) return 10;
+  if (lower.includes('stager') || lower.includes('استیجر')) return 5;
+  return 3; // Starter default: 3 downline tiers unlocked
+}
+
+export function getRequiredRankForRelativeTier(relativeTier: number): { id: string; fa: string; en: string } {
+  if (relativeTier <= 3) return { id: 'rank_starter', fa: 'استارتر (Starter)', en: 'Starter' };
+  if (relativeTier <= 5) return { id: 'rank_stager', fa: 'استیجر (Stager)', en: 'Stager' };
+  if (relativeTier <= 10) return { id: 'rank_trainer', fa: 'ترینر (Trainer)', en: 'Trainer' };
+  if (relativeTier <= 15) return { id: 'rank_advisor', fa: 'مشاور (Advisor)', en: 'Advisor' };
+  return { id: 'rank_guide', fa: 'راهنما (Guide)', en: 'Guide' };
+}
+
 /**
  * Calculates inherited downline level and commission rate from a sponsor
  * - If sponsor is Root/Admin (Tier 0) -> new user becomes Level A (Level 1, 12%)
@@ -128,7 +191,7 @@ export function getLayerFromSponsor(sponsorUser: DbUserEntity | User | undefined
       rankName: 'عضو لایه A (Level A)',
       levelLetter: 'A',
       levelNumber: 1,
-      commissionRate: 12.0
+      commissionRate: 3.0
     };
   }
 
@@ -870,6 +933,8 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
 
 const STORAGE_UNIFIED_DB_KEY = 'tgex_unified_relational_db_v3';
 const STORAGE_WITHDRAWALS_KEY = 'tgex_withdrawals_requests_db_v1';
+const STORAGE_DELETED_USER_IDS_KEY = 'tgex_deleted_user_ids_v1';
+const STORAGE_DB_INITIALIZED_KEY = 'tgex_unified_db_initialized_v3';
 
 export function getPersianDateTimeNow(): string {
   try {
@@ -890,16 +955,60 @@ export function getPersianDateTimeNow(): string {
 }
 
 class DatabaseService {
+  private getDeletedKeys(): string[] {
+    try {
+      const raw = localStorage.getItem(STORAGE_DELETED_USER_IDS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.map(k => String(k).toLowerCase()) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveDeletedKeys(keys: string[]): void {
+    try {
+      localStorage.setItem(STORAGE_DELETED_USER_IDS_KEY, JSON.stringify(Array.from(new Set(keys.map(k => k.toLowerCase())))));
+    } catch (e) {
+      console.error('Failed to save deleted user keys', e);
+    }
+  }
+
+  isUserDeleted(idOrEmail: string): boolean {
+    if (!idOrEmail) return false;
+    const q = idOrEmail.trim().toLowerCase();
+    const clean = q.replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
+    const deleted = new Set(this.getDeletedKeys());
+    return (
+      deleted.has(q) ||
+      (clean.length > 0 && (deleted.has(clean) || deleted.has(`dx-${clean}`) || deleted.has(`usr_${clean}`)))
+    );
+  }
+
+  private markUserDeleted(keys: string[]): void {
+    const current = new Set(this.getDeletedKeys());
+    keys.filter(Boolean).forEach(k => current.add(k.trim().toLowerCase()));
+    this.saveDeletedKeys(Array.from(current));
+  }
+
+  private unmarkUserDeleted(keys: string[]): void {
+    const toRemove = new Set(keys.filter(Boolean).map(k => k.trim().toLowerCase()));
+    if (toRemove.size === 0) return;
+    const filtered = this.getDeletedKeys().filter(k => !toRemove.has(k));
+    this.saveDeletedKeys(filtered);
+  }
+
   /**
    * Loads all real users from local database storage
    */
   getUsers(): DbUserEntity[] {
     let users: DbUserEntity[] = [];
+    let hasStoredKey = false;
     try {
       const stored = localStorage.getItem(STORAGE_UNIFIED_DB_KEY);
-      if (stored) {
+      if (stored !== null) {
+        hasStoredKey = true;
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        if (Array.isArray(parsed)) {
           users = parsed;
         }
       }
@@ -907,12 +1016,26 @@ class DatabaseService {
       console.error('Failed to load database from localStorage', e);
     }
 
-    if (users.length === 0) {
-      users = SEED_REAL_USERS;
+    const isInitialized = (() => {
+      try {
+        return localStorage.getItem(STORAGE_DB_INITIALIZED_KEY) === '1';
+      } catch {
+        return false;
+      }
+    })();
+
+    const deletedSet = new Set(this.getDeletedKeys());
+    const isDeletedEntity = (u: DbUserEntity) =>
+      deletedSet.has(u.id.toLowerCase()) || deletedSet.has(u.email.toLowerCase());
+
+    if (!hasStoredKey && !isInitialized) {
+      users = SEED_REAL_USERS.filter(s => !isDeletedEntity(s));
+    } else if (users.length > 0) {
+      users = users.filter(u => !isDeletedEntity(u));
     }
 
     // Reset all users rank (except root) to the first rank 'استارتر (Starter)' per user request
-    let updated = false;
+    let updated = !isInitialized;
     users = users.map(u => {
       const isRoot = u.id === 'DX-482917' || u.id === 'TGEX-ROOT';
       if (!isRoot && u.rank !== 'استارتر (Starter)') {
@@ -922,11 +1045,12 @@ class DatabaseService {
       return u;
     });
 
+    const activeSeedUsers = SEED_REAL_USERS.filter(s => !isDeletedEntity(s));
     const aliUser = users.find(u => u.id === 'DX-102948');
-    const hasAllSeedUsers = SEED_REAL_USERS.every(s => users.some(p => p.id === s.id));
-    if (!hasAllSeedUsers || (aliUser && aliUser.level !== 'سطح ۱ (Level A)')) {
-      const merged = SEED_REAL_USERS.concat(
-        users.filter(p => !SEED_REAL_USERS.some(s => s.id === p.id))
+    const hasAllActiveSeedUsers = activeSeedUsers.every(s => users.some(p => p.id === s.id));
+    if (!hasAllActiveSeedUsers || (aliUser && aliUser.level !== 'سطح ۱ (Level A)')) {
+      const merged = activeSeedUsers.concat(
+        users.filter(p => !activeSeedUsers.some(s => s.id === p.id))
       );
       users = merged.map(u => {
         const isRoot = u.id === 'DX-482917' || u.id === 'TGEX-ROOT';
@@ -945,8 +1069,12 @@ class DatabaseService {
 
   saveUsers(users: DbUserEntity[]): void {
     try {
+      localStorage.setItem(STORAGE_DB_INITIALIZED_KEY, '1');
       localStorage.setItem(STORAGE_UNIFIED_DB_KEY, JSON.stringify(users));
-      window.dispatchEvent(new Event('tgex_db_updated'));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('tgex_db_updated'));
+        window.dispatchEvent(new Event('tgex_database_updated'));
+      }
     } catch (e) {
       console.error('Failed to save database to localStorage', e);
     }
@@ -1032,8 +1160,8 @@ class DatabaseService {
     const users = this.getUsers().filter(u => u.accountStatus === 'active');
     return users.map(u => ({
       id: u.id,
-      referralCode: u.id.replace('DX-', '').replace('usr_', ''),
-      cleanCode: u.id.replace('DX-', '').replace('usr_', ''),
+      referralCode: formatReferralCode(u.id),
+      cleanCode: formatReferralCode(u.id),
       fullName: u.fullName,
       username: u.username,
       level: u.level,
@@ -1116,7 +1244,7 @@ class DatabaseService {
           username: sponsor.username,
           level: sponsor.level,
           rank: sponsor.rank,
-          referralCode: sponsor.id.replace('DX-', '').replace('usr_', '')
+          referralCode: formatReferralCode(sponsor.id)
         });
         current = sponsor;
       } else {
@@ -1126,7 +1254,7 @@ class DatabaseService {
           username: current.sponsorId,
           level: 'اسپانسر مستقیم',
           rank: 'Sponsor',
-          referralCode: current.sponsorId
+          referralCode: formatReferralCode(current.sponsorId)
         });
         break;
       }
@@ -1146,7 +1274,7 @@ class DatabaseService {
         ...d,
         downlineCount: subtree.length,
         activeDownlineCount: subtree.filter(s => s.accountStatus === 'active').length,
-        referralCode: d.id.replace('DX-', '').replace('usr_', '')
+        referralCode: formatReferralCode(d.id)
       };
     });
   }
@@ -1158,6 +1286,8 @@ class DatabaseService {
   }
 
   upsertUser(user: DbUserEntity): void {
+    const cleanNum = user.id.replace(/^usr_/i, '').replace(/^dx-/i, '');
+    this.unmarkUserDeleted([user.id, user.email, cleanNum, `dx-${cleanNum}`, `usr_${cleanNum}`]);
     const users = this.getUsers();
     const idx = users.findIndex(u => 
       u.id === user.id || 
@@ -1197,7 +1327,25 @@ class DatabaseService {
 
     let placementParentId = sponsor.id;
     let placementName = sponsor.fullName;
-    let placementSide: 'left' | 'center' | 'right' = 'left';
+    const placementSide: 'left' | 'center' | 'right' = 'left';
+
+    const countDirectPlacements = (parentId: string): number => {
+      const cleanParent = parentId.toLowerCase().replace('usr_', '').replace('dx-', '');
+      return users.filter(u => {
+        const pId = (u.placementParentId || '').toLowerCase();
+        const pClean = pId.replace('usr_', '').replace('dx-', '');
+        return pId === parentId.toLowerCase() || (pClean === cleanParent && cleanParent.length > 3);
+      }).length;
+    };
+
+    const getDirectPlacementChildren = (parentId: string): DbUserEntity[] => {
+      const cleanParent = parentId.toLowerCase().replace('usr_', '').replace('dx-', '');
+      return users.filter(u => {
+        const pId = (u.placementParentId || '').toLowerCase();
+        const pClean = pId.replace('usr_', '').replace('dx-', '');
+        return pId === parentId.toLowerCase() || (pClean === cleanParent && cleanParent.length > 3);
+      });
+    };
 
     if (placementCode && placementCode.trim()) {
       const plc = placementCode.trim();
@@ -1205,6 +1353,21 @@ class DatabaseService {
       if (matchedPlacement) {
         placementParentId = matchedPlacement.id;
         placementName = matchedPlacement.fullName;
+      }
+    } else if (countDirectPlacements(sponsor.id) >= MAX_DIRECT_PLACEMENT_SLOTS) {
+      // Automatic BFS Spillover when sponsor's 20 Layer-1 direct slots are full
+      const queue: DbUserEntity[] = [...getDirectPlacementChildren(sponsor.id)];
+      const visited = new Set<string>([sponsor.id]);
+      while (queue.length > 0) {
+        const candidate = queue.shift()!;
+        if (visited.has(candidate.id)) continue;
+        visited.add(candidate.id);
+        if (countDirectPlacements(candidate.id) < MAX_DIRECT_PLACEMENT_SLOTS) {
+          placementParentId = candidate.id;
+          placementName = `${candidate.fullName} (Spillover)`;
+          break;
+        }
+        queue.push(...getDirectPlacementChildren(candidate.id));
       }
     }
 
@@ -1277,9 +1440,15 @@ class DatabaseService {
 
   /**
    * Hybrid System Depth Traversal:
-   * Calculates the exact downline users per relative depth (1 to 20) for ANY user.
+   * Calculates downline users below the inspected user's own level (1..20),
+   * hiding levels at or above the user's current hierarchy layer and locking
+   * commission tiers beyond what the user's current rank unlocks.
    */
-  getRelative20LevelsForUser(rootUserId: string): {
+  getRelative20LevelsForUser(
+    rootUserId: string,
+    fallbackLevelStr?: string,
+    fallbackRankStr?: string
+  ): {
     levels: StructureLevelDetailed[];
     dashboardCards: DashboardLevelCard[];
     totalDownlineCount: number;
@@ -1288,31 +1457,91 @@ class DatabaseService {
     totalCommissionUsdt: number;
   } {
     const users = this.getUsers();
-    const rootUser = this.getUserById(rootUserId) || users[0];
+    const rootUser = this.getUserById(rootUserId) || (rootUserId === 'DX-482917' ? users[0] : undefined);
+    if (!rootUser) {
+      const fallbackLayerNumber = getLevelIndexFromLevelString(fallbackLevelStr);
+      const fallbackUnlockedSpan = getUnlockedDownlineDepthForRank(fallbackRankStr, rootUserId);
+      const fallbackMaxUnlocked = Math.min(20, fallbackLayerNumber + fallbackUnlockedSpan);
+      const emptyLevels: StructureLevelDetailed[] = LEVEL_COMMISSION_RATES
+        .filter(def => def.levelNumber > fallbackLayerNumber)
+        .map(def => {
+          const isUnlocked = def.levelNumber <= fallbackMaxUnlocked;
+          return {
+            letter: def.letter,
+            levelNumber: def.levelNumber,
+            tierGroup: def.tierGroup,
+            users: 0,
+            activeUsers: 0,
+            inactiveUsers: 0,
+            networkProfitUsdt: 0,
+            commissionRatePercent: def.rate,
+            commissionEarnedUsdt: 0,
+            status: isUnlocked ? 'unlocked' : 'locked',
+            qualificationRequirement: def.req,
+            members: []
+          };
+        });
+      return {
+        levels: emptyLevels,
+        dashboardCards: emptyLevels.map(lvl => ({
+          letter: lvl.letter,
+          levelNumber: lvl.levelNumber,
+          users: 0,
+          activeUsers: 0,
+          networkProfit: 0,
+          commission: 0,
+          status: lvl.status === 'unlocked' ? 'active' : 'locked'
+        })),
+        totalDownlineCount: 0,
+        activeDownlineCount: 0,
+        totalProfitUsdt: 0,
+        totalCommissionUsdt: 0
+      };
+    }
 
-    const depthMap = new Map<string, number>(); // userId -> relativeDepth (1..20)
+    const isRootNode =
+      rootUser.id === 'DX-482917' ||
+      rootUser.id === 'TGEX-ROOT' ||
+      (rootUser.level || '').includes('Master Root') ||
+      (rootUser.level || '').includes('ریشه');
+    const rootLayerNumber = isRootNode ? 0 : getLevelIndexFromLevelString(rootUser.level || fallbackLevelStr);
+    const unlockedSpan = isRootNode
+      ? 20
+      : getUnlockedDownlineDepthForRank(fallbackRankStr || rootUser.rank, rootUser.id, rootUser.email);
+    const maxUnlockedLevelNumber = Math.min(20, rootLayerNumber + unlockedSpan);
+
+    const depthMap = new Map<string, number>(); // userId -> global layer number (rootLayerNumber + childDepth)
     const queue: { id: string; depth: number }[] = [{ id: rootUser.id, depth: 0 }];
     const visited = new Set<string>([rootUser.id]);
 
     while (queue.length > 0) {
       const { id, depth } = queue.shift()!;
-      const cleanCurrent = id.toLowerCase().replace('usr_', '').replace('dx-', '');
-      
+      const currentNode = users.find(u => u.id === id);
+      const idLower = id.toLowerCase().trim();
+      const cleanCurrent = idLower.replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
+      const currentEmail = (currentNode?.email || '').toLowerCase().trim();
+      const currentUsername = (currentNode?.username || '').toLowerCase().trim();
+
+      // Traverse by real sponsorId so 20-level matrix commissions always credit the true sponsor even after Spillover
       const children = users.filter(u => {
         if (visited.has(u.id)) return false;
-        const pId = (u.placementParentId || '').toLowerCase();
-        const pClean = pId.replace('usr_', '').replace('dx-', '');
+        const sId = (u.sponsorId || '').toLowerCase().trim();
+        if (!sId) return false;
+        const sClean = sId.replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
         return (
-          pId === id.toLowerCase() ||
-          (pClean === cleanCurrent && cleanCurrent.length > 3)
+          sId === idLower ||
+          (cleanCurrent.length > 3 && sClean === cleanCurrent) ||
+          (currentEmail && sId === currentEmail) ||
+          (currentUsername && sId === currentUsername)
         );
       });
 
       for (const child of children) {
         visited.add(child.id);
         const childDepth = depth + 1;
-        if (childDepth <= 20) {
-          depthMap.set(child.id, childDepth);
+        const actualLayer = rootLayerNumber + childDepth;
+        if (actualLayer <= 20) {
+          depthMap.set(child.id, actualLayer);
           queue.push({ id: child.id, depth: childDepth });
         }
       }
@@ -1323,44 +1552,51 @@ class DatabaseService {
     let totalProfitUsdt = 0;
     let totalCommissionUsdt = 0;
 
-    const levels: StructureLevelDetailed[] = LEVEL_COMMISSION_RATES.map(def => {
-      const membersAtDepth = users.filter(u => depthMap.get(u.id) === def.levelNumber);
-      const activeMembers = membersAtDepth.filter(u => u.accountStatus === 'active');
-      const inactiveMembers = membersAtDepth.filter(u => u.accountStatus !== 'active');
+    const levels: StructureLevelDetailed[] = LEVEL_COMMISSION_RATES
+      .filter(def => def.levelNumber > rootLayerNumber)
+      .map(def => {
+        const membersAtDepth = users.filter(u => depthMap.get(u.id) === def.levelNumber);
+        const activeMembers = membersAtDepth.filter(u => u.accountStatus === 'active');
+        const inactiveMembers = membersAtDepth.filter(u => u.accountStatus !== 'active');
+        const isUnlocked = def.levelNumber <= maxUnlockedLevelNumber;
 
-      const profitUsdt = membersAtDepth.reduce((acc, u) => acc + (u.profitUsdt || 0), 0);
-      const commissionUsdt = Math.round(profitUsdt * (def.rate / 100) * 10) / 10;
+        const profitUsdt = Math.round(membersAtDepth.reduce((acc, u) => acc + (u.profitUsdt || 0), 0) * 100) / 100;
+        const commissionUsdt = isUnlocked
+          ? Math.round(profitUsdt * (def.rate / 100) * 100) / 100
+          : 0;
 
-      totalDownlineCount += membersAtDepth.length;
-      activeDownlineCount += activeMembers.length;
-      totalProfitUsdt += profitUsdt;
-      totalCommissionUsdt += commissionUsdt;
+        totalDownlineCount += membersAtDepth.length;
+        activeDownlineCount += activeMembers.length;
+        totalProfitUsdt = Math.round((totalProfitUsdt + profitUsdt) * 100) / 100;
+        totalCommissionUsdt = Math.round((totalCommissionUsdt + commissionUsdt) * 100) / 100;
 
-      return {
-        letter: def.letter,
-        levelNumber: def.levelNumber,
-        tierGroup: def.tierGroup,
-        users: membersAtDepth.length,
-        activeUsers: activeMembers.length,
-        inactiveUsers: inactiveMembers.length,
-        networkProfitUsdt: profitUsdt,
-        commissionRatePercent: def.rate,
-        commissionEarnedUsdt: commissionUsdt,
-        status: membersAtDepth.length > 0 || def.levelNumber === 1 ? 'unlocked' : 'locked',
-        qualificationRequirement: def.req,
-        members: membersAtDepth.map(u => ({
-          id: u.id,
-          name: u.fullName,
-          username: u.username,
-          rank: u.rank,
-          sponsorName: u.sponsorName,
-          volumeUsdt: u.volumeUsdt || 0,
-          commissionEarnedUsdt: Math.round((u.profitUsdt || 0) * (def.rate / 100)),
-          status: u.accountStatus === 'active' ? 'active' : 'inactive',
-          joinedAt: u.registrationDate
-        }))
-      };
-    });
+        return {
+          letter: def.letter,
+          levelNumber: def.levelNumber,
+          tierGroup: def.tierGroup,
+          users: membersAtDepth.length,
+          activeUsers: activeMembers.length,
+          inactiveUsers: inactiveMembers.length,
+          networkProfitUsdt: profitUsdt,
+          commissionRatePercent: def.rate,
+          commissionEarnedUsdt: commissionUsdt,
+          status: isUnlocked ? 'unlocked' : 'locked',
+          qualificationRequirement: def.req,
+          members: membersAtDepth.map(u => ({
+            id: u.id,
+            name: u.fullName,
+            username: u.username,
+            rank: u.rank,
+            sponsorName: u.sponsorName,
+            volumeUsdt: u.volumeUsdt || 0,
+            commissionEarnedUsdt: isUnlocked
+              ? Math.round((u.profitUsdt || 0) * (def.rate / 100) * 100) / 100
+              : 0,
+            status: u.accountStatus === 'active' ? 'active' : 'inactive',
+            joinedAt: u.registrationDate
+          }))
+        };
+      });
 
     const dashboardCards: DashboardLevelCard[] = levels.map(lvl => ({
       letter: lvl.letter,
@@ -1369,7 +1605,7 @@ class DatabaseService {
       activeUsers: lvl.activeUsers,
       networkProfit: lvl.networkProfitUsdt,
       commission: lvl.commissionEarnedUsdt,
-      status: lvl.users > 0 || lvl.levelNumber === 1 ? 'active' : 'locked'
+      status: lvl.status === 'unlocked' ? 'active' : 'locked'
     }));
 
     return {
@@ -1488,7 +1724,7 @@ class DatabaseService {
           fullName: current.sponsorName || sponsorId,
           username: current.sponsorName ? current.sponsorName.replace(/\s+/g, '_') : sponsorId,
           email: `${sponsorId.toLowerCase()}@tgex.io`,
-          referralCode: sponsorId,
+          referralCode: formatReferralCode(sponsorId),
           rank: 'Direct Sponsor',
           level: 'سطح معرف',
           isDirectSponsor: depth === 1,
@@ -1505,7 +1741,7 @@ class DatabaseService {
         fullName: sponsor.fullName,
         username: sponsor.username,
         email: sponsor.email,
-        referralCode: sponsor.id,
+        referralCode: formatReferralCode(sponsor.id),
         rank: sponsor.rank,
         level: sponsor.level,
         isDirectSponsor: depth === 1,
@@ -1546,6 +1782,12 @@ class DatabaseService {
     const placementParentUser = this.getUserById(user.placementParentId);
     const uplines = this.getUplineLineage(user.id);
 
+    const directBonus = directReferrals.reduce(
+      (acc, d) => acc + (d.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100),
+      0
+    );
+    const computedTotalEarnings = Math.round((rel20.totalCommissionUsdt + directBonus) * 100) / 100;
+
     return {
       user,
       directReferrals,
@@ -1557,8 +1799,8 @@ class DatabaseService {
       inactiveNetworkCount,
       networkProfitUsdt,
       networkVolumeUsdt,
-      totalEarningsUsdt: user.totalEarningsUsdt || rel20.totalCommissionUsdt,
-      currentMonthEarningsUsdt: user.currentMonthEarningsUsdt || Math.round(rel20.totalCommissionUsdt * 0.3),
+      totalEarningsUsdt: user.totalEarningsUsdt || computedTotalEarnings,
+      currentMonthEarningsUsdt: user.currentMonthEarningsUsdt || computedTotalEarnings,
       relative20Levels: rel20,
       tree,
       sponsorUser,
@@ -1578,13 +1820,82 @@ class DatabaseService {
 
   deleteUser(id: string): boolean {
     const users = this.getUsers();
-    const filtered = users.filter(u => u.id !== id);
-    if (users.length === filtered.length) return false;
-    this.saveUsers(filtered);
+    const query = (id || '').trim().toLowerCase();
+    const target = users.find(
+      u => u.id.toLowerCase() === query || u.email.toLowerCase() === query
+    );
+    if (!target) return false;
+
+    const cleanNum = target.id.replace(/^usr_/i, '').replace(/^dx-/i, '');
+    this.markUserDeleted([
+      target.id,
+      target.email,
+      cleanNum,
+      `dx-${cleanNum}`,
+      `usr_${cleanNum}`
+    ]);
+
+    const fallbackSponsorId =
+      target.sponsorId && target.sponsorId !== target.id ? target.sponsorId : 'TGEX-ROOT';
+    const fallbackSponsorName = target.sponsorName || 'ریشه پلتفرم تیجکس';
+    const fallbackPlacementId =
+      target.placementParentId && target.placementParentId !== target.id
+        ? target.placementParentId
+        : fallbackSponsorId;
+    const fallbackPlacementName = target.placementName || fallbackSponsorName;
+
+    const remaining = users
+      .filter(u => u.id !== target.id)
+      .map(u => {
+        const needsSponsorReparent =
+          u.sponsorId.toLowerCase() === target.id.toLowerCase() ||
+          (cleanNum.length > 3 && u.sponsorId.toLowerCase().replace(/^usr_|^dx-/, '') === cleanNum);
+        const needsPlacementReparent =
+          u.placementParentId.toLowerCase() === target.id.toLowerCase() ||
+          (cleanNum.length > 3 && u.placementParentId.toLowerCase().replace(/^usr_|^dx-/, '') === cleanNum);
+
+        if (!needsSponsorReparent && !needsPlacementReparent) return u;
+        return {
+          ...u,
+          ...(needsSponsorReparent ? { sponsorId: fallbackSponsorId, sponsorName: fallbackSponsorName } : {}),
+          ...(needsPlacementReparent ? { placementParentId: fallbackPlacementId, placementName: fallbackPlacementName } : {})
+        };
+      });
+
+    // Clean up stored login credentials and active session if this user was logged in
+    try {
+      const rawCreds = localStorage.getItem('tgex_user_credentials');
+      if (rawCreds) {
+        const creds = JSON.parse(rawCreds);
+        if (creds && typeof creds === 'object') {
+          delete creds[target.email.toLowerCase()];
+          localStorage.setItem('tgex_user_credentials', JSON.stringify(creds));
+        }
+      }
+      const rawSession = localStorage.getItem('tgex_auth_session');
+      if (rawSession) {
+        const session = JSON.parse(rawSession);
+        if (
+          session?.user?.email?.toLowerCase() === target.email.toLowerCase() ||
+          session?.user?.id === target.id
+        ) {
+          localStorage.removeItem('tgex_auth_session');
+        }
+      }
+    } catch (e) {
+      console.error('Failed to clean up auth artifacts for deleted user', e);
+    }
+
+    this.saveUsers(remaining);
+    if (remaining.length > 0) {
+      this.recalculateAllNetworkEarnings();
+    }
     return true;
   }
 
   addUser(newUser: DbUserEntity): DbUserEntity {
+    const cleanNum = newUser.id.replace(/^usr_/i, '').replace(/^dx-/i, '');
+    this.unmarkUserDeleted([newUser.id, newUser.email, cleanNum, `dx-${cleanNum}`, `usr_${cleanNum}`]);
     const users = this.getUsers();
     users.push(newUser);
     this.saveUsers(users);
@@ -1605,6 +1916,7 @@ class DatabaseService {
 
       return {
         id: u.id,
+        referralCode: formatReferralCode(u.id),
         fullName: u.fullName,
         username: u.username,
         email: u.email,
@@ -1627,6 +1939,12 @@ class DatabaseService {
         directReferralsCount: directs,
         country: u.country,
         walletAddress: u.walletAddress,
+        accountMode: u.accountMode || 'live',
+        callexDepositsUsdt: u.callexDepositsUsdt ?? u.volumeUsdt ?? 0,
+        callexCopyProfitUsdt: u.callexCopyProfitUsdt ?? u.profitUsdt ?? 0,
+        callexTotalBalanceUsdt: u.callexTotalBalanceUsdt ?? ((u.volumeUsdt || 0) + (u.profitUsdt || 0)),
+        callexSyncedAt: u.callexSyncedAt,
+        callexRegistered: u.callexRegistered,
         levelBreakdown: relData.levels.map(l => ({
           levelLetter: l.letter,
           levelNumber: l.levelNumber,
@@ -1640,6 +1958,163 @@ class DatabaseService {
     });
   }
 
+  /**
+   * Applies a single user's Callex summary (deposits + copytrade profit) to the local database
+   * unless the account is marked as 'test' mode, then recalculates all upline commissions.
+   */
+  applyCallexSummary(
+    email: string,
+    summary: {
+      total_deposits: number;
+      total_copytrade_profit: number;
+      total_balance?: number;
+      registered?: boolean;
+      syncedAt?: string;
+    }
+  ): DbUserEntity | null {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) return null;
+
+    const users = this.getUsers();
+    const idx = users.findIndex(u => u.email.toLowerCase() === cleanEmail);
+    if (idx === -1) return null;
+
+    if (users[idx].accountMode === 'test') {
+      return users[idx];
+    }
+
+    const deposits = Math.round((Number(summary.total_deposits) || 0) * 100) / 100;
+    const copyProfit = Math.round((Number(summary.total_copytrade_profit) || 0) * 100) / 100;
+    const totalBalance =
+      summary.total_balance !== undefined
+        ? Math.round((Number(summary.total_balance) || 0) * 100) / 100
+        : Math.round((deposits + copyProfit) * 100) / 100;
+
+    users[idx] = {
+      ...users[idx],
+      accountMode: 'live',
+      volumeUsdt: deposits,
+      profitUsdt: copyProfit,
+      callexDepositsUsdt: deposits,
+      callexCopyProfitUsdt: copyProfit,
+      callexTotalBalanceUsdt: totalBalance,
+      callexSyncedAt: summary.syncedAt || new Date().toISOString(),
+      callexRegistered: summary.registered ?? false
+    };
+
+    this.saveUsers(users);
+    this.recalculateAllNetworkEarnings();
+    return this.getUserByEmail(cleanEmail) || users[idx];
+  }
+
+  /**
+   * Batch-applies Callex summaries for multiple live users in one pass,
+   * followed by a single network commission recalculation.
+   */
+  applyBatchCallexSummaries(
+    results: Array<{
+      email: string;
+      registered?: boolean;
+      data?: {
+        total_deposits: number;
+        total_copytrade_profit: number;
+        total_balance?: number;
+      };
+      syncedAt?: string;
+    }>
+  ): number {
+    if (!Array.isArray(results) || results.length === 0) return 0;
+    const users = this.getUsers();
+    const byEmail = new Map<string, number>();
+    users.forEach((u, i) => byEmail.set(u.email.toLowerCase(), i));
+
+    let updatedCount = 0;
+    for (const item of results) {
+      const cleanEmail = (item.email || '').trim().toLowerCase();
+      const idx = byEmail.get(cleanEmail);
+      if (idx === undefined) continue;
+      if (users[idx].accountMode === 'test') continue;
+
+      const deposits = Math.round((Number(item.data?.total_deposits) || 0) * 100) / 100;
+      const copyProfit = Math.round((Number(item.data?.total_copytrade_profit) || 0) * 100) / 100;
+      const totalBalance =
+        item.data?.total_balance !== undefined
+          ? Math.round((Number(item.data.total_balance) || 0) * 100) / 100
+          : Math.round((deposits + copyProfit) * 100) / 100;
+
+      users[idx] = {
+        ...users[idx],
+        accountMode: 'live',
+        volumeUsdt: deposits,
+        profitUsdt: copyProfit,
+        callexDepositsUsdt: deposits,
+        callexCopyProfitUsdt: copyProfit,
+        callexTotalBalanceUsdt: totalBalance,
+        callexSyncedAt: item.syncedAt || new Date().toISOString(),
+        callexRegistered: item.registered ?? false
+      };
+      updatedCount += 1;
+    }
+
+    if (updatedCount > 0) {
+      this.saveUsers(users);
+      this.recalculateAllNetworkEarnings();
+    }
+    return updatedCount;
+  }
+
+  /**
+   * Recalculates 20-level matrix + direct sponsor commissions for every user from live copy-trade profit
+   */
+  recalculateAllNetworkEarnings(): void {
+    const users = this.getUsers();
+    const updated = users.map(u => {
+      const rel20 = this.getRelative20LevelsForUser(u.id);
+      const directs = this.getDirectReferrals(u.id);
+      const directBonus = directs.reduce(
+        (acc, d) => acc + (d.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100),
+        0
+      );
+      const totalEarnings = Math.round((rel20.totalCommissionUsdt + directBonus) * 100) / 100;
+      return {
+        ...u,
+        totalEarningsUsdt: totalEarnings,
+        currentMonthEarningsUsdt: totalEarnings
+      };
+    });
+    this.saveUsers(updated);
+  }
+
+  /**
+   * Isolated Sign-Up Test/Dev Mode helper: assigns simulated balance for 'test' accounts
+   */
+  seedTestAccountBalance(email: string, depositUsdt: number, profitUsdt: number): DbUserEntity | null {
+    const cleanEmail = email.trim().toLowerCase();
+    const users = this.getUsers();
+    const idx = users.findIndex(u => u.email.toLowerCase() === cleanEmail);
+    if (idx === -1) return null;
+
+    const cleanDeposit = Math.max(0, Math.round((Number(depositUsdt) || 0) * 100) / 100);
+    const cleanProfit = Math.max(0, Math.round((Number(profitUsdt) || 0) * 100) / 100);
+    const totalBalance = Math.round((cleanDeposit + cleanProfit) * 100) / 100;
+
+    users[idx] = {
+      ...users[idx],
+      accountMode: 'test',
+      volumeUsdt: cleanDeposit,
+      profitUsdt: cleanProfit,
+      callexDepositsUsdt: cleanDeposit,
+      callexCopyProfitUsdt: cleanProfit,
+      callexTotalBalanceUsdt: totalBalance,
+      callexRegistered: false,
+      callexSyncedAt: new Date().toISOString()
+    };
+
+    this.saveUsers(users);
+    this.recalculateAllNetworkEarnings();
+    return this.getUserByEmail(cleanEmail) || users[idx];
+  }
+
   getDirectReferralsForDashboard(userId: string): DirectReferralUser[] {
     const directs = this.getDirectReferrals(userId);
     return directs.map(d => ({
@@ -1650,7 +2125,7 @@ class DatabaseService {
       kycStatus: d.kycStatus,
       level: d.level,
       volumeUsdt: d.volumeUsdt,
-      commissionEarnedUsdt: Math.round((d.profitUsdt || 0) * 0.12),
+      commissionEarnedUsdt: Math.round((d.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100) * 100) / 100,
       isActive: d.accountStatus === 'active'
     }));
   }
@@ -1745,8 +2220,36 @@ class DatabaseService {
     requests[idx].rejectionReason = undefined;
     requests[idx].reviewedByAdminEmail = undefined;
     requests[idx].reviewedAtPersian = undefined;
+    requests[idx].hiddenByAdmin = false;
+    requests[idx].hiddenAtIso = undefined;
     this.saveWithdrawalRequests(requests);
     return true;
+  }
+
+  hideWithdrawalRequest(id: string): boolean {
+    const requests = this.getWithdrawalRequests();
+    const idx = requests.findIndex(r => r.id === id);
+    if (idx === -1) return false;
+    requests[idx].hiddenByAdmin = true;
+    requests[idx].hiddenAtIso = new Date().toISOString();
+    this.saveWithdrawalRequests(requests);
+    return true;
+  }
+
+  restoreHiddenWithdrawalRequests(): number {
+    const requests = this.getWithdrawalRequests();
+    let restoredCount = 0;
+    const updated = requests.map(r => {
+      if (r.hiddenByAdmin) {
+        restoredCount++;
+        return { ...r, hiddenByAdmin: false, hiddenAtIso: undefined };
+      }
+      return r;
+    });
+    if (restoredCount > 0) {
+      this.saveWithdrawalRequests(updated);
+    }
+    return restoredCount;
   }
 
   getLevelCommissionRate(levelNumber: number): number {
@@ -1820,26 +2323,26 @@ CREATE TABLE \`hybrid_levels_config\` (
 -- Seed 20 Levels Commission Config
 -- -------------------------------------------------------
 INSERT INTO \`hybrid_levels_config\` (\`level_number\`, \`letter\`, \`commission_rate_percent\`, \`tier_group\`, \`qualification_desc\`) VALUES
-(1, 'A', 12.00, 'پایه‌ای (Foundation)', '۱ معرف مستقیم با احراز هویت'),
-(2, 'B', 8.00, 'پایه‌ای (Foundation)', '۲ معرف مستقیم'),
-(3, 'C', 5.00, 'پایه‌ای (Foundation)', '۳ معرف مستقیم فعال'),
-(4, 'D', 3.50, 'پایه‌ای (Foundation)', '۵ معرف مستقیم'),
-(5, 'E', 2.50, 'توسعه (Expansion)', '۸ معرف مستقیم در سیستم هیبرید'),
-(6, 'F', 2.00, 'توسعه (Expansion)', '۱۰ معرف مستقیم در سیستم هیبرید'),
-(7, 'G', 1.50, 'توسعه (Expansion)', '۱۲ معرف مستقیم در سیستم هیبرید'),
-(8, 'H', 1.00, 'توسعه (Expansion)', '۱۵ معرف مستقیم در سیستم هیبرید'),
-(9, 'I', 0.80, 'رهبری (Leadership)', '۱۸ معرف مستقیم در سیستم هیبرید'),
-(10, 'J', 0.80, 'رهبری (Leadership)', '۲۰ معرف مستقیم در سیستم هیبرید'),
-(11, 'K', 0.60, 'رهبری (Leadership)', '۲۲ معرف مستقیم در سیستم هیبرید'),
-(12, 'L', 0.60, 'رهبری (Leadership)', '۲۵ معرف مستقیم در سیستم هیبرید'),
-(13, 'M', 0.50, 'نخبگان (Elite Tier)', '۲۸ معرف مستقیم در سیستم هیبرید'),
-(14, 'N', 0.50, 'نخبگان (Elite Tier)', '۳۰ معرف مستقیم در سیستم هیبرید'),
-(15, 'O', 0.40, 'نخبگان (Elite Tier)', '۳۵ معرف مستقیم در سیستم هیبرید'),
-(16, 'P', 0.40, 'نخبگان (Elite Tier)', '۴۰ معرف مستقیم در سیستم هیبرید'),
-(17, 'Q', 0.30, 'نخبگان (Elite Tier)', '۴۵ معرف مستقیم در سیستم هیبرید'),
-(18, 'R', 0.30, 'سفیران (Ambassador)', '۵۰ معرف مستقیم در سیستم هیبرید'),
-(19, 'S', 0.20, 'سفیران (Ambassador)', '۶۰ معرف مستقیم در سیستم هیبرید'),
-(20, 'T', 0.20, 'سفیران (Ambassador)', '۷۰ معرف مستقیم در سیستم هیبرید');
+(1, 'A', 3.00, 'پایه‌ای (Foundation)', '۱ معرف مستقیم با احراز هویت'),
+(2, 'B', 2.00, 'پایه‌ای (Foundation)', '۲ معرف مستقیم'),
+(3, 'C', 1.60, 'پایه‌ای (Foundation)', '۳ معرف مستقیم فعال'),
+(4, 'D', 1.20, 'پایه‌ای (Foundation)', '۵ معرف مستقیم'),
+(5, 'E', 0.90, 'توسعه (Expansion)', '۸ معرف مستقیم در سیستم هیبرید'),
+(6, 'F', 0.80, 'توسعه (Expansion)', '۱۰ معرف مستقیم در سیستم هیبرید'),
+(7, 'G', 0.70, 'توسعه (Expansion)', '۱۲ معرف مستقیم در سیستم هیبرید'),
+(8, 'H', 0.60, 'توسعه (Expansion)', '۱۵ معرف مستقیم در سیستم هیبرید'),
+(9, 'I', 0.50, 'رهبری (Leadership)', '۱۸ معرف مستقیم در سیستم هیبرید'),
+(10, 'J', 0.45, 'رهبری (Leadership)', '۲۰ معرف مستقیم در سیستم هیبرید'),
+(11, 'K', 0.40, 'رهبری (Leadership)', '۲۲ معرف مستقیم در سیستم هیبرید'),
+(12, 'L', 0.35, 'رهبری (Leadership)', '۲۵ معرف مستقیم در سیستم هیبرید'),
+(13, 'M', 0.30, 'مدیریتی (Executive)', '۲۸ معرف مستقیم در سیستم هیبرید'),
+(14, 'N', 0.25, 'مدیریتی (Executive)', '۳۰ معرف مستقیم در سیستم هیبرید'),
+(15, 'O', 0.25, 'مدیریتی (Executive)', '۳۵ معرف مستقیم در سیستم هیبرید'),
+(16, 'P', 0.20, 'مدیریتی (Executive)', '۴۰ معرف مستقیم در سیستم هیبرید'),
+(17, 'Q', 0.20, 'حاکمیتی (Sovereign)', '۴۵ معرف مستقیم در سیستم هیبرید'),
+(18, 'R', 0.15, 'حاکمیتی (Sovereign)', '۵۰ معرف مستقیم در سیستم هیبرید'),
+(19, 'S', 0.10, 'حاکمیتی (Sovereign)', '۶۰ معرف مستقیم در سیستم هیبرید'),
+(20, 'T', 0.05, 'حاکمیتی (Sovereign)', '۷۰ معرف مستقیم در سیستم هیبرید');
 
 -- -------------------------------------------------------
 -- 3. Seed Real User Records (Exact ${users.length} Active System Users)

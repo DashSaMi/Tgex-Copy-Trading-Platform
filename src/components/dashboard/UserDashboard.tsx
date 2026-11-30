@@ -6,16 +6,13 @@ import {
   PageId,
   KycStatus
 } from '../../types';
-import {
-  DASHBOARD_20_LEVELS,
-  MOCK_ACTIVITIES,
-  MOCK_EARNINGS_SERIES
-} from '../../data/mockData';
+import { DASHBOARD_20_LEVELS } from '../../data/mockData';
 import { authService } from '../../services/authService';
 import { kycService } from '../../services/kycService';
 import { adminService } from '../../services/adminService';
-import { databaseService } from '../../services/db/databaseService';
+import { databaseService, DIRECT_REFERRAL_BONUS_PERCENT, formatReferralCode } from '../../services/db/databaseService';
 import { rankService } from '../../services/rankService';
+import { callexService } from '../../services/callexService';
 import { DashboardSidebar } from './DashboardSidebar';
 import { UserNetworkPage } from '../network/UserNetworkPage';
 import { TwentyLevelsPage } from '../levels/TwentyLevelsPage';
@@ -35,12 +32,13 @@ import {
   ShieldCheck,
   ChevronRight,
   ChevronLeft,
-  Menu,
+  PanelLeftOpen,
   Lock,
   Bell,
   Wallet,
   CheckCircle2,
-  UserPlus
+  UserPlus,
+  RefreshCw
 } from 'lucide-react';
 import {
   AreaChart,
@@ -98,15 +96,29 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const netVolume = relationalData ? relationalData.networkVolumeUsdt : (user.networkVolumeUsdt ?? 0);
   const activityRate = totalNet > 0 ? ((activeNet / totalNet) * 100).toFixed(1) : '0';
 
-  const userReferralCode =
+  const userReferralCode = formatReferralCode(
     user.referralCode ||
     relationalData?.user?.referralCode ||
-    (user.id ? user.id.replace('usr_', '').replace('DX-', '') : '482917635');
+    user.id ||
+    'DX-482917'
+  );
   const userPlacementId = user.placementParentId || relationalData?.user?.placementParentId || 'TX-NODE-1001';
 
   const currentRankObj = rankService.getUserCurrentRank(user);
   const activeRankDisplayName =
     currentRankObj.name + (isFa ? ` (${currentRankObj.farsiName.split(' ')[0]})` : '');
+
+  const callexDeposits =
+    relationalData?.user?.callexDepositsUsdt ?? user.callexDepositsUsdt ?? relationalData?.user?.volumeUsdt ?? user.networkVolumeUsdt ?? 0;
+  const callexProfit =
+    relationalData?.user?.callexCopyProfitUsdt ?? user.callexCopyProfitUsdt ?? relationalData?.user?.profitUsdt ?? 0;
+  const callexBalance =
+    relationalData?.user?.callexTotalBalanceUsdt ??
+    user.callexTotalBalanceUsdt ??
+    Math.round((callexDeposits + callexProfit) * 100) / 100;
+  const accountMode = relationalData?.user?.accountMode || user.accountMode || 'live';
+  const callexRegistered = relationalData?.user?.callexRegistered ?? user.callexRegistered;
+  const callexSyncedAt = relationalData?.user?.callexSyncedAt || user.callexSyncedAt;
 
   const activeUser = {
     ...user,
@@ -128,7 +140,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     totalEarningsUsdt: totalEarn,
     currentMonthEarningsUsdt: currentMonthEarn,
     networkProfitUsdt: netProfit,
-    networkVolumeUsdt: netVolume
+    networkVolumeUsdt: netVolume,
+    accountMode,
+    callexDepositsUsdt: callexDeposits,
+    callexCopyProfitUsdt: callexProfit,
+    callexTotalBalanceUsdt: callexBalance,
+    callexRegistered,
+    callexSyncedAt
   };
 
   const [activeTab, setActiveTab] = useState<DashboardTab>(initialTab || 'overview');
@@ -139,10 +157,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   }, [initialTab]);
 
-  const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isSyncingCallex, setIsSyncingCallex] = useState(false);
+  const [callexSyncFeedback, setCallexSyncFeedback] = useState<string | null>(null);
 
   // Listen for real-time user updates triggered by admin actions
   useEffect(() => {
@@ -199,8 +218,66 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     syncSilent();
   }, [user.id]);
 
+  const handleSyncCallex = async (silent = false) => {
+    if (!activeUser.email || activeUser.accountMode === 'test' || isSyncingCallex) return;
+    if (!silent) {
+      setIsSyncingCallex(true);
+      setCallexSyncFeedback(null);
+    }
+    try {
+      const res = await callexService.fetchUserSummary(activeUser.email);
+      if (res.success && res.data) {
+        const updatedDb = databaseService.applyCallexSummary(activeUser.email, {
+          total_deposits: res.data.total_deposits,
+          total_copytrade_profit: res.data.total_copytrade_profit,
+          total_balance: res.data.total_balance,
+          registered: res.registered,
+          syncedAt: res.syncedAt
+        });
+        const nextUser: User = {
+          ...user,
+          accountMode: 'live',
+          networkVolumeUsdt: updatedDb?.volumeUsdt ?? res.data.total_deposits,
+          networkProfitUsdt: updatedDb?.profitUsdt ?? res.data.total_copytrade_profit,
+          callexDepositsUsdt: res.data.total_deposits,
+          callexCopyProfitUsdt: res.data.total_copytrade_profit,
+          callexTotalBalanceUsdt: res.data.total_balance,
+          callexRegistered: res.registered,
+          callexSyncedAt: res.syncedAt,
+          totalEarningsUsdt: updatedDb?.totalEarningsUsdt ?? user.totalEarningsUsdt,
+          currentMonthEarningsUsdt: updatedDb?.currentMonthEarningsUsdt ?? user.currentMonthEarningsUsdt
+        };
+        onUserUpdate(nextUser);
+        setDbTick((prev) => prev + 1);
+        if (!silent) {
+          setCallexSyncFeedback(
+            res.registered
+              ? isFa
+                ? 'موجودی واقعی با کلیکس همگام‌سازی شد'
+                : 'Synced with Callex'
+              : isFa
+                ? 'حساب در کلیکس ثبت نشده (موجودی $0.00)'
+                : 'Not registered on Callex ($0.00)'
+          );
+          setTimeout(() => setCallexSyncFeedback(null), 4000);
+        }
+      }
+    } catch {
+      if (!silent) {
+        setCallexSyncFeedback(isFa ? 'خطا در ارتباط با کلیکس' : 'Callex sync failed');
+      }
+    } finally {
+      if (!silent) setIsSyncingCallex(false);
+    }
+  };
+
+  useEffect(() => {
+    if (accountMode !== 'test' && user.email && !callexSyncedAt) {
+      handleSyncCallex(true);
+    }
+  }, [user.email]);
+
   const referralCode = activeUser.referralCode;
-  const referralLink = `https://tgex.com/register?ref=${referralCode}`;
   const placementCode = activeUser.placementParentId;
 
   const directReferralsList = useMemo(() => {
@@ -212,28 +289,54 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       joinDate: ref.registrationDate,
       kycStatus: ref.kycStatus,
       level: ref.level || (isFa ? 'سطح ۱ (Level A)' : 'Level A'),
-      volumeUsdt: ref.networkVolumeUsdt || 0,
-      commissionEarnedUsdt: Math.round((ref.profitUsdt || 0) * 0.12 * 100) / 100
+      volumeUsdt: ref.volumeUsdt || 0,
+      commissionEarnedUsdt: Math.round((ref.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100) * 100) / 100
     }));
   }, [relationalData, isFa]);
 
   const userActivities = useMemo(() => {
-    if (directReferralsList.length > 0) {
-      return directReferralsList.slice(0, 4).map((d, idx) => ({
-        id: `act_${d.id}_${idx}`,
-        title: isFa ? `عضو مستقیم جدید: ${d.name}` : `Direct Referral: ${d.name}`,
-        description: isFa ? `${d.email}` : `${d.email}`,
-        timeAgo: d.joinDate,
-        amount: d.commissionEarnedUsdt > 0 ? `+$${d.commissionEarnedUsdt}` : undefined
-      }));
+    const items: Array<{ id: string; title: string; description: string; timeAgo: string; amount?: string }> = [];
+    if (callexSyncedAt) {
+      items.push({
+        id: 'act_callex_sync',
+        title: accountMode === 'test'
+          ? isFa ? 'حساب آزمایشی (Test Mode)' : 'Test Mode Account'
+          : isFa ? 'همگام‌سازی زنده کلیکس (Callex)' : 'Live Callex Sync',
+        description:
+          accountMode === 'test'
+            ? isFa
+              ? `واریزی تست: $${callexDeposits.toLocaleString()} · سود: $${callexProfit.toLocaleString()}`
+              : `Test Deposits: $${callexDeposits.toLocaleString()} · Profit: $${callexProfit.toLocaleString()}`
+            : callexRegistered
+              ? isFa
+                ? `موجودی کل کلیکس: $${callexBalance.toLocaleString()} (واریز: $${callexDeposits.toLocaleString()} · سود کپی‌ترید: $${callexProfit.toLocaleString()})`
+                : `Callex Balance: $${callexBalance.toLocaleString()} (Deposits: $${callexDeposits.toLocaleString()} · Copy-Trade Profit: $${callexProfit.toLocaleString()})`
+              : isFa
+                ? 'ایمیل شما در کلیکس ثبت نشده است — موجودی فعلی $0.00 می‌باشد.'
+                : 'Email not registered on Callex — balance defaults to $0.00.',
+        timeAgo: callexSyncedAt.slice(0, 16).replace('T', ' '),
+        amount: `$${callexBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+      });
     }
-    return [
+    if (directReferralsList.length > 0) {
+      directReferralsList.slice(0, 4).forEach((d, idx) => {
+        items.push({
+          id: `act_${d.id}_${idx}`,
+          title: isFa ? `عضو مستقیم جدید: ${d.name}` : `Direct Referral: ${d.name}`,
+          description: d.email,
+          timeAgo: d.joinDate,
+          amount: d.commissionEarnedUsdt > 0 ? `+$${d.commissionEarnedUsdt.toFixed(2)}` : undefined
+        });
+      });
+      return items;
+    }
+    items.push(
       {
         id: 'act_user_welcome',
         title: t('dash.overview.activity.welcome_title'),
         description: t('dash.overview.activity.welcome_desc')
           .replace('{level}', activeUser.networkLevel || '')
-          .replace('{sponsor}', user.sponsorId || 'TGEX-482917')
+          .replace('{sponsor}', formatReferralCode(user.sponsorId || 'DX-482917'))
           .replace('{placement}', placementCode),
         timeAgo: t('dash.overview.activity.just_now'),
         amount: undefined
@@ -245,12 +348,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         timeAgo: t('dash.overview.activity.today'),
         amount: undefined
       }
-    ];
-  }, [directReferralsList, activeUser.networkLevel, user.sponsorId, placementCode, referralCode, isFa]);
+    );
+    return items;
+  }, [directReferralsList, activeUser.networkLevel, user.sponsorId, placementCode, referralCode, isFa, callexSyncedAt, callexBalance, callexDeposits, callexProfit, callexRegistered, accountMode]);
 
   const dynamic20Levels = useMemo(() => {
-    if (totalNet > 0) {
-      return DASHBOARD_20_LEVELS;
+    if (relationalData?.relative20Levels?.dashboardCards) {
+      return relationalData.relative20Levels.dashboardCards;
     }
     return DASHBOARD_20_LEVELS.map((lvl) => ({
       ...lvl,
@@ -259,21 +363,28 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       commission: 0,
       status: lvl.levelNumber === 1 || activeUser.networkLevel?.includes(lvl.letter) ? 'active' : 'locked'
     }));
-  }, [totalNet, activeUser.networkLevel]);
+  }, [relationalData, activeUser.networkLevel]);
 
   const dynamicChartSeries = useMemo(() => {
-    if (totalEarn > 0) {
-      return MOCK_EARNINGS_SERIES;
-    }
-    return [
-      { month: t('dash.overview.chart.m1'), matrix: 0, direct: 0 },
-      { month: t('dash.overview.chart.m2'), matrix: 0, direct: 0 },
-      { month: t('dash.overview.chart.m3'), matrix: 0, direct: 0 },
-      { month: t('dash.overview.chart.m4'), matrix: 0, direct: 0 },
-      { month: t('dash.overview.chart.m5'), matrix: 0, direct: 0 },
-      { month: t('dash.overview.chart.m6'), matrix: 0, direct: 0 }
+    const months = [
+      t('dash.overview.chart.m1'),
+      t('dash.overview.chart.m2'),
+      t('dash.overview.chart.m3'),
+      t('dash.overview.chart.m4'),
+      t('dash.overview.chart.m5'),
+      t('dash.overview.chart.m6')
     ];
-  }, [totalEarn]);
+    const directTotal = Math.round(
+      directReferralsList.reduce((acc, d) => acc + (d.commissionEarnedUsdt || 0), 0) * 100
+    ) / 100;
+    const matrixTotal = Math.round(Math.max(0, totalEarn - directTotal) * 100) / 100;
+    const factors = [0.15, 0.3, 0.48, 0.65, 0.82, 1.0];
+    return months.map((month, idx) => ({
+      month,
+      matrix: Math.round(matrixTotal * factors[idx] * 100) / 100,
+      direct: Math.round(directTotal * factors[idx] * 100) / 100
+    }));
+  }, [totalEarn, directReferralsList, t]);
 
   const fallbackCopy = (text: string) => {
     try {
@@ -292,7 +403,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     }
   };
 
-  const copyToClipboard = (text: string, type: 'link' | 'code') => {
+  const copyToClipboard = (text: string) => {
     try {
       if (navigator?.clipboard?.writeText) {
         navigator.clipboard.writeText(text).catch(() => {
@@ -304,13 +415,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     } catch {
       fallbackCopy(text);
     }
-    if (type === 'link') {
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2000);
-    } else {
-      setCopiedCode(true);
-      setTimeout(() => setCopiedCode(false), 2000);
-    }
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const activeTabTitle: Record<DashboardTab, string> = {
@@ -348,27 +454,32 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       />
 
       {/* Main Workspace Canvas */}
-      <div className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 py-5 sm:py-7">
+      <div className="flex-1 min-w-0 px-4 sm:px-6 lg:px-10 pt-0 pb-6 md:py-7">
         <div className="max-w-[1320px] mx-auto space-y-6">
-          {/* Mobile Bar */}
-          <div className="md:hidden flex items-center justify-between py-2.5 px-3.5 rounded-xl bg-[#0B0F17] border border-white/[0.08]">
-            <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={() => setIsMobileMenuOpen(true)}
-                className="p-2 rounded-lg bg-white/[0.05] text-slate-200 hover:bg-white/[0.09] transition cursor-pointer shrink-0"
-                aria-label="Open Dashboard Menu"
-              >
-                <Menu className="w-4 h-4" />
-              </button>
+          {/* Mobile Bar — sticky directly below mobile navbar, with sidebar toggle aligned directly below navbar collapse button */}
+          <div className="md:hidden sticky top-[73px] z-40 -mx-4 sm:-mx-6 px-4 sm:px-6 py-2.5 bg-[#070A11]/95 backdrop-blur-xl border-b border-white/[0.08] shadow-lg shadow-black/40 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
               <span className="font-semibold text-sm text-white truncate">
                 {activeTabTitle[activeTab]}
               </span>
+              <span className="text-[11px] text-blue-400 font-mono shrink-0">
+                · {activeUser.networkLevel}
+              </span>
             </div>
 
-            <span className="text-xs text-blue-400 font-mono shrink-0">
-              {activeUser.networkLevel}
-            </span>
+            <button
+              type="button"
+              onClick={() => setIsMobileMenuOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-200 hover:text-white transition cursor-pointer shrink-0"
+              aria-label={isFa ? 'باز کردن منوی داشبورد' : 'Open Dashboard Menu'}
+              title={isFa ? 'منوی داشبورد' : 'Dashboard Menu'}
+            >
+              <PanelLeftOpen className="w-4 h-4 text-blue-400" />
+              <span className="text-[11px] font-semibold">
+                {isFa ? 'منوی داشبورد' : 'Sidebar'}
+              </span>
+            </button>
           </div>
 
           {/* Clean Top Workspace Header (Zero-Pill, Unboxed Metadata + 2 Actions) */}
@@ -410,20 +521,20 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             <div className="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
               <button
                 type="button"
-                onClick={() => copyToClipboard(referralLink, 'link')}
+                onClick={() => copyToClipboard(referralCode)}
                 className="px-3.5 py-2 rounded-lg bg-[#0B0F17] hover:bg-slate-800/80 border border-white/10 text-xs font-medium text-slate-200 flex items-center gap-2 transition whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {copiedLink ? (
+                {copiedCode ? (
                   <Check className="w-3.5 h-3.5 text-emerald-400" />
                 ) : (
                   <Copy className="w-3.5 h-3.5 text-blue-400" />
                 )}
                 <span>
-                  {copiedLink
+                  {copiedCode
                     ? t('dash.overview.invite.copied')
                     : isFa
-                      ? 'کپی لینک دعوت'
-                      : 'Copy Invite Link'}
+                      ? 'کپی کد معرف'
+                      : 'Copy Referral Code'}
                 </span>
               </button>
 
@@ -455,36 +566,83 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 <div className="space-y-6">
                   {/* 4 High-Signal Primary KPIs */}
                   <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                    {/* KPI 1: Total Earnings */}
+                    {/* KPI 1: Callex Account Balance (Live Deposits + Copy-Trade Profit) */}
+                    <div className="p-5 rounded-2xl bg-[#0B0F17] border border-white/[0.08] flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between text-xs text-slate-400">
+                        <span className="truncate">
+                          {accountMode === 'test'
+                            ? isFa ? 'موجودی تستی حساب (Test)' : 'Test Account Balance'
+                            : isFa ? 'موجودی کل حساب کلیکس' : 'Callex Account Balance'}
+                        </span>
+                        {accountMode !== 'test' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleSyncCallex(false)}
+                            disabled={isSyncingCallex}
+                            title={isFa ? 'همگام‌سازی با کلیکس' : 'Sync with Callex'}
+                            className="text-cyan-400 hover:text-cyan-300 transition cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            <RefreshCw className={`w-4 h-4 ${isSyncingCallex ? 'animate-spin' : ''}`} />
+                          </button>
+                        ) : (
+                          <Wallet className="w-4 h-4 text-amber-400 shrink-0" />
+                        )}
+                      </div>
+                      <div className="flex items-baseline justify-between gap-2">
+                        <div className="text-2xl sm:text-[26px] font-bold text-white font-mono tabular-nums" dir="ltr">
+                          ${callexBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
+                        <span className={`text-[11px] font-mono ${accountMode === 'test' ? 'text-amber-400' : callexRegistered ? 'text-emerald-400' : 'text-slate-400'}`}>
+                          {accountMode === 'test'
+                            ? 'TEST'
+                            : callexRegistered
+                              ? 'Callex Live'
+                              : isFa ? 'ثبت‌نشده' : 'Unlinked'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 flex items-center justify-between border-t border-white/[0.06] pt-2.5 gap-2">
+                        <span className="font-mono tabular-nums" dir="ltr">
+                          {isFa ? 'واریز:' : 'Dep:'} ${callexDeposits.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                        <span className="font-mono tabular-nums text-emerald-400 font-semibold" dir="ltr">
+                          {isFa ? 'سود:' : 'Profit:'} +${callexProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                      {callexSyncFeedback && (
+                        <div className="text-[11px] text-cyan-300">{callexSyncFeedback}</div>
+                      )}
+                    </div>
+
+                    {/* KPI 2: Total Network Commissions */}
                     <div className="p-5 rounded-2xl bg-[#0B0F17] border border-white/[0.08] flex flex-col justify-between gap-3">
                       <div className="flex items-center justify-between text-xs text-slate-400">
                         <span>{t('dash.overview.stats.total_earnings')}</span>
                         <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
                       </div>
                       <div className="text-2xl sm:text-[26px] font-bold text-white font-mono tabular-nums" dir="ltr">
-                        ${activeUser.totalEarningsUsdt.toLocaleString()}
+                        ${activeUser.totalEarningsUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </div>
                       <div className="text-xs text-slate-400 flex items-center justify-between border-t border-white/[0.06] pt-2.5">
                         <span>{t('dash.overview.stats.current_month')}</span>
                         <span className="font-mono tabular-nums text-emerald-400 font-semibold" dir="ltr">
-                          +${activeUser.currentMonthEarningsUsdt.toLocaleString()}
+                          +${activeUser.currentMonthEarningsUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
                       </div>
                     </div>
 
-                    {/* KPI 2: Network Profit & Volume */}
+                    {/* KPI 3: Network Copy-Trade Profit & Volume */}
                     <div className="p-5 rounded-2xl bg-[#0B0F17] border border-white/[0.08] flex flex-col justify-between gap-3">
                       <div className="flex items-center justify-between text-xs text-slate-400">
                         <span>{t('dash.overview.stats.network_profit')}</span>
                         <TrendingUp className="w-4 h-4 text-blue-400 shrink-0" />
                       </div>
                       <div className="text-2xl sm:text-[26px] font-bold text-white font-mono tabular-nums" dir="ltr">
-                        ${activeUser.networkProfitUsdt.toLocaleString()}
+                        ${activeUser.networkProfitUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                       </div>
                       <div className="text-xs text-slate-400 flex items-center justify-between border-t border-white/[0.06] pt-2.5">
-                        <span>{isFa ? 'حجم گردش شبکه' : 'Network Volume'}</span>
+                        <span>{isFa ? 'سرمایه در گردش شبکه' : 'Network Capital'}</span>
                         <span className="font-mono tabular-nums text-slate-200 font-medium" dir="ltr">
-                          ${activeUser.networkVolumeUsdt.toLocaleString()}
+                          ${activeUser.networkVolumeUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </span>
                       </div>
                     </div>
@@ -645,7 +803,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                           </p>
                         </div>
 
-                        {/* Referral Code & Link inputs */}
+                        {/* Referral Code input */}
                         <div className="space-y-2.5 pt-1">
                           <div>
                             <label className="text-[11px] text-slate-400 block mb-1">
@@ -661,32 +819,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                               />
                               <button
                                 type="button"
-                                onClick={() => copyToClipboard(referralCode, 'code')}
+                                onClick={() => copyToClipboard(referralCode)}
                                 className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-medium text-slate-200 border border-white/10 transition shrink-0 cursor-pointer"
                               >
                                 {copiedCode ? t('dash.overview.invite.copied') : t('dash.overview.invite.copy_code_btn')}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="text-[11px] text-slate-400 block mb-1">
-                              {t('dash.overview.invite.link_label')}
-                            </label>
-                            <div className="flex items-center gap-2">
-                              <input
-                                type="text"
-                                readOnly
-                                value={referralLink}
-                                dir="ltr"
-                                className="w-full bg-slate-950/90 border border-white/10 rounded-lg px-3 py-1.5 text-xs text-blue-400 font-mono focus:outline-none truncate"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => copyToClipboard(referralLink, 'link')}
-                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition shrink-0 cursor-pointer"
-                              >
-                                {copiedLink ? t('dash.overview.invite.copied') : t('dash.overview.invite.copy_btn')}
                               </button>
                             </div>
                           </div>
@@ -815,15 +951,15 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                 </div>
                                 <p className="text-xs text-slate-500">
                                   {isFa
-                                    ? 'لینک دعوت خود را به اشتراک بگذارید تا کاربران مستقیم شما در این جدول نمایش داده شوند.'
-                                    : 'Share your invite link so direct members appear here and in your matrix.'}
+                                    ? 'کد معرف خود را به اشتراک بگذارید تا کاربران مستقیم شما در این جدول نمایش داده شوند.'
+                                    : 'Share your referral code so direct members appear here and in your matrix.'}
                                 </p>
                                 <button
                                   type="button"
-                                  onClick={() => copyToClipboard(referralLink, 'link')}
+                                  onClick={() => copyToClipboard(referralCode)}
                                   className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer"
                                 >
-                                  {copiedLink ? t('dash.overview.invite.copied') : isFa ? 'کپی لینک دعوت' : 'Copy Invite Link'}
+                                  {copiedCode ? t('dash.overview.invite.copied') : isFa ? 'کپی کد معرف' : 'Copy Referral Code'}
                                 </button>
                               </div>
                             </td>
@@ -860,7 +996,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
               {/* TAB 4: 20 LEVELS */}
               {activeTab === 'levels' && (
-                <TwentyLevelsPage user={user} onNavigate={onNavigatePage} isAuthenticatedViewer={true} />
+                <TwentyLevelsPage user={activeUser} onNavigate={onNavigatePage} isAuthenticatedViewer={true} />
               )}
 
               {/* TAB 5: EARNINGS */}
@@ -996,12 +1132,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                       <span>{t('dash.notifications.title')}</span>
                     </h2>
                     <span className="text-xs text-slate-400 font-mono tabular-nums">
-                      {MOCK_ACTIVITIES.length} {isFa ? 'مورد' : 'items'}
+                      {userActivities.length} {isFa ? 'مورد' : 'items'}
                     </span>
                   </div>
 
                   <div className="divide-y divide-white/[0.06]">
-                    {MOCK_ACTIVITIES.map((act) => (
+                    {userActivities.map((act) => (
                       <div key={act.id} className="py-3.5 first:pt-0 last:pb-0 space-y-1 text-xs">
                         <div className="flex items-center justify-between gap-3">
                           <span className="font-semibold text-white">{act.title}</span>
@@ -1018,7 +1154,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               {activeTab === 'support-tickets' && <UserSupportTicketsSection user={activeUser} />}
 
               {/* TAB 11: AD CANVAS */}
-              {activeTab === 'ads' && <AdCanvasPage userId={user.id} />}
+              {activeTab === 'ads' && (
+                <AdCanvasPage userId={activeUser.id || relationalData?.user?.id || user.email} />
+              )}
             </motion.div>
           </AnimatePresence>
         </div>

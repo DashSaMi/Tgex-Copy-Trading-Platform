@@ -35,13 +35,30 @@ export const BlogDetailPage: React.FC<BlogDetailPageProps> = ({ slug, onNavigate
   const scaleX = useSpring(scrollYProgress, { stiffness: 140, damping: 24, restDelta: 0.001 });
 
   useEffect(() => {
+    const refreshFromStore = () => {
+      const current = blogService.getPostBySlug(slug) || blogService.getAllPosts()[0];
+      if (current) {
+        setPost(current);
+        setLikes(current.likesCount || 0);
+        setHasLiked(blogService.isPostLiked(current.slug));
+      }
+    };
+
     const found = blogService.getPostBySlug(slug) || blogService.getAllPosts()[0];
     if (found) {
       setPost(found);
-      setLikes(found.likesCount);
-      blogService.incrementViews(found.slug);
+      setLikes(found.likesCount || 0);
+      setHasLiked(blogService.isPostLiked(found.slug));
+      void blogService.recordView(found.slug);
     }
+
+    const unsubscribe = blogService.subscribe(refreshFromStore);
+    void blogService.syncEngagementFromServer();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    return () => {
+      unsubscribe();
+    };
   }, [slug]);
 
   if (!post) {
@@ -82,12 +99,10 @@ export const BlogDetailPage: React.FC<BlogDetailPageProps> = ({ slug, onNavigate
     setTimeout(() => setCopied(false), 2500);
   };
 
-  const handleLike = () => {
-    if (!hasLiked) {
-      const newCount = blogService.toggleLike(post.slug);
-      setLikes(newCount);
-      setHasLiked(true);
-    }
+  const handleLike = async () => {
+    const result = await blogService.toggleLike(post.slug);
+    setLikes(result.likesCount);
+    setHasLiked(result.liked);
   };
 
   return (

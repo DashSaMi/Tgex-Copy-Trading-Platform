@@ -287,13 +287,13 @@ class RankService {
     let count = 0;
     
     if (targetRank.requiredCapital !== undefined) {
-      const current = user.activeCapitalUsdt || 0;
+      const current = user.activeCapitalUsdt ?? user.callexDepositsUsdt ?? 0;
       const required = targetRank.requiredCapital;
       const percent = required > 0 ? Math.min(100, Math.round((current / required) * 100)) : 100;
       metrics.push({
         id: 'capital',
-        name: 'سرمایه فعال',
-        farsiName: 'سرمایه فعال',
+        name: 'Active Capital',
+        farsiName: 'سرمایه فعال حساب',
         current,
         required,
         percent,
@@ -305,13 +305,13 @@ class RankService {
     }
     
     if (targetRank.requiredDirectActive !== undefined) {
-      const current = user.directReferralsCount || 0;
+      const current = customMetrics?.directQualified ?? user.directReferralsCount ?? 0;
       const required = targetRank.requiredDirectActive;
       const percent = required > 0 ? Math.min(100, Math.round((current / required) * 100)) : 100;
       metrics.push({
         id: 'direct_active',
-        name: 'معرفی مستقیم فعال',
-        farsiName: 'معرفی مستقیم Active',
+        name: 'Direct Active Referrals',
+        farsiName: 'معرفی مستقیم فعال',
         current,
         required,
         percent,
@@ -323,12 +323,12 @@ class RankService {
     }
     
     if (targetRank.requiredLegRank) {
-      const current = 0; // Requires deep calculation, mock for now to 0
+      const current = 0;
       const required = targetRank.requiredLegRank.count;
       const percent = required > 0 ? Math.min(100, Math.round((current / required) * 100)) : 100;
       metrics.push({
         id: 'leg_rank',
-        name: `${required} ${targetRank.requiredLegRank.rankName}`,
+        name: `${required} ${targetRank.requiredLegRank.rankName} Members`,
         farsiName: `حداقل ${required} عضو با رنک ${targetRank.requiredLegRank.rankName}`,
         current,
         required,
@@ -341,13 +341,13 @@ class RankService {
     }
     
     if (targetRank.requiredTeamAum !== undefined) {
-      const current = user.networkVolumeUsdt || 0;
+      const current = customMetrics?.networkVolume ?? user.networkVolumeUsdt ?? 0;
       const required = targetRank.requiredTeamAum;
       const percent = required > 0 ? Math.min(100, Math.round((current / required) * 100)) : 100;
       metrics.push({
         id: 'team_aum',
-        name: 'حجم AUM تیم',
-        farsiName: 'حجم معاملات تیمی (AUM)',
+        name: 'Team AUM Volume',
+        farsiName: 'حجم سرمایه تیم (AUM)',
         current,
         required,
         percent,

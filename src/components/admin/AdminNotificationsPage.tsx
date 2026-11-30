@@ -13,7 +13,9 @@ import {
   ShieldAlert, 
   Megaphone,
   Radio,
-  FileText
+  FileText,
+  ChevronRight,
+  ChevronLeft
 } from 'lucide-react';
 
 interface NotificationItem {
@@ -68,14 +70,45 @@ const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   }
 ];
 
+const NOTIFICATIONS_STORAGE_KEY = 'tgex_admin_notifications_v1';
+
 export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => void }> = () => {
-  const [notifications, setNotifications] = useState<NotificationItem[]>(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Fallback to initial notifications
+    }
+    return INITIAL_NOTIFICATIONS;
+  });
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(10);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newMessage, setNewMessage] = useState('');
   const [newType, setNewType] = useState<'info' | 'warning' | 'urgent' | 'maintenance'>('info');
   const [newTarget, setNewTarget] = useState<'all' | 'kyc_pending' | 'active_traders' | 'leaders'>('all');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+  const persistNotifications = (nextList: NotificationItem[]) => {
+    setNotifications(nextList);
+    try {
+      localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(nextList));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const totalPages = Math.max(1, Math.ceil(notifications.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const startIndex = (safeCurrentPage - 1) * pageSize;
+  const paginatedNotifications = notifications.slice(startIndex, startIndex + pageSize);
+  const displayStart = notifications.length === 0 ? 0 : startIndex + 1;
+  const displayEnd = Math.min(startIndex + pageSize, notifications.length);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -99,7 +132,8 @@ export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => v
       author: 'super.admin@tgex.io'
     };
 
-    setNotifications([newNotif, ...notifications]);
+    persistNotifications([newNotif, ...notifications]);
+    setCurrentPage(1);
     setShowCreateModal(false);
     setNewTitle('');
     setNewMessage('');
@@ -107,7 +141,12 @@ export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => v
   };
 
   const handleDelete = (id: string) => {
-    setNotifications(notifications.filter(n => n.id !== id));
+    const next = notifications.filter(n => n.id !== id);
+    persistNotifications(next);
+    const nextTotalPages = Math.max(1, Math.ceil(next.length / pageSize));
+    if (currentPage > nextTotalPages) {
+      setCurrentPage(nextTotalPages);
+    }
     showToast('اعلان مورد نظر حذف شد.');
   };
 
@@ -148,45 +187,123 @@ export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => v
 
       {/* Notifications List */}
       <div className="space-y-4">
-        {notifications.map((notif) => (
-          <div 
-            key={notif.id}
-            className="p-5 sm:p-6 rounded-3xl bg-slate-900/80 border border-white/10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 hover:border-white/20 transition"
-          >
-            <div className="space-y-2 flex-1">
-              <div className="flex items-center gap-2">
-                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${
-                  notif.type === 'urgent' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' :
-                  notif.type === 'warning' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' :
-                  'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                }`}>
-                  {notif.type.toUpperCase()}
-                </span>
-                <span className="text-[10px] text-slate-400 font-mono">
-                  هدف: {notif.targetAudience === 'all' ? 'همه کاربران (All)' : notif.targetAudience === 'leaders' ? 'راهبران سازمان' : 'در انتظار KYC'}
-                </span>
-                <span className="text-[10px] text-slate-500 font-mono">• {notif.sentAt}</span>
+        {notifications.length === 0 ? (
+          <div className="p-10 rounded-3xl bg-slate-900/80 border border-white/10 text-center text-xs text-slate-400">
+            هیچ اعلانی در سیستم ثبت نشده است.
+          </div>
+        ) : (
+          paginatedNotifications.map((notif) => (
+            <div 
+              key={notif.id}
+              className="p-5 sm:p-6 rounded-3xl bg-slate-900/80 border border-white/10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 hover:border-white/20 transition"
+            >
+              <div className="space-y-2 flex-1">
+                <div className="flex items-center gap-2">
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono ${
+                    notif.type === 'urgent' ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30' :
+                    notif.type === 'warning' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30' :
+                    'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                  }`}>
+                    {notif.type.toUpperCase()}
+                  </span>
+                  <span className="text-[10px] text-slate-400 font-mono">
+                    هدف: {notif.targetAudience === 'all' ? 'همه کاربران (All)' : notif.targetAudience === 'leaders' ? 'راهبران سازمان' : 'در انتظار KYC'}
+                  </span>
+                  <span className="text-[10px] text-slate-500 font-mono">• {notif.sentAt}</span>
+                </div>
+
+                <h3 className="font-bold text-white text-sm sm:text-base">{notif.title}</h3>
+                <p className="text-xs text-slate-300 leading-relaxed">{notif.message}</p>
               </div>
 
-              <h3 className="font-bold text-white text-sm sm:text-base">{notif.title}</h3>
-              <p className="text-xs text-slate-300 leading-relaxed">{notif.message}</p>
+              <div className="flex sm:flex-col items-end justify-between sm:justify-center gap-2 text-xs font-mono">
+                <div className="text-slate-400 text-[11px]">
+                  دیده شده: <strong className="text-cyan-400 font-bold">{notif.readCount}</strong> / {notif.totalRecipients}
+                </div>
+                <button
+                  onClick={() => handleDelete(notif.id)}
+                  className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition text-xs flex items-center gap-1"
+                  title="حذف اعلان"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">حذف</span>
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+
+        {notifications.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-900/80 border border-white/10 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-3">
+              <span>
+                صفحه <span className="font-mono font-bold text-white">{safeCurrentPage}</span> از{' '}
+                <span className="font-mono font-bold text-white">{totalPages}</span> ({displayStart} تا {displayEnd} از {notifications.length} اعلان)
+              </span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                <span>تعداد در صفحه:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setCurrentPage(1);
+                  }}
+                  className="bg-slate-950 border border-white/10 rounded-lg px-2 py-1 text-white font-mono text-[11px] focus:outline-none focus:border-blue-500"
+                >
+                  <option value={5}>5</option>
+                  <option value={10}>10</option>
+                  <option value={20}>20</option>
+                </select>
+              </label>
             </div>
 
-            <div className="flex sm:flex-col items-end justify-between sm:justify-center gap-2 text-xs font-mono">
-              <div className="text-slate-400 text-[11px]">
-                دیده شده: <strong className="text-cyan-400 font-bold">{notif.readCount}</strong> / {notif.totalRecipients}
-              </div>
+            <div className="flex items-center gap-1.5">
               <button
-                onClick={() => handleDelete(notif.id)}
-                className="p-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition text-xs flex items-center gap-1"
-                title="حذف اعلان"
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                disabled={safeCurrentPage <= 1}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 flex items-center gap-1 transition cursor-pointer"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">حذف</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>قبلی</span>
+              </button>
+              {Array.from({ length: totalPages }, (_, idx) => idx + 1)
+                .filter((p) => p === 1 || p === totalPages || Math.abs(p - safeCurrentPage) <= 1)
+                .reduce<(number | 'ellipsis')[]>((acc, p, idx, arr) => {
+                  if (idx > 0 && p - arr[idx - 1] > 1) acc.push('ellipsis');
+                  acc.push(p);
+                  return acc;
+                }, [])
+                .map((item, idx) =>
+                  item === 'ellipsis' ? (
+                    <span key={`notif-ellipsis-${idx}`} className="px-1.5 text-slate-500 font-mono">...</span>
+                  ) : (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setCurrentPage(item)}
+                      className={`w-7 h-7 rounded-lg font-mono text-[11px] font-bold transition cursor-pointer ${
+                        safeCurrentPage === item
+                          ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+                          : 'bg-slate-800/80 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {item}
+                    </button>
+                  )
+                )}
+              <button
+                type="button"
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                disabled={safeCurrentPage >= totalPages}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 flex items-center gap-1 transition cursor-pointer"
+              >
+                <span>بعدی</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
-        ))}
+        )}
       </div>
 
       {/* Create Modal */}

@@ -171,6 +171,12 @@ export interface User {
   twoFactorEnabled: boolean;
   createdAt: string;
   lastLoginAt?: string;
+  accountMode?: 'live' | 'test';
+  callexDepositsUsdt?: number;
+  callexCopyProfitUsdt?: number;
+  callexTotalBalanceUsdt?: number;
+  callexSyncedAt?: string;
+  callexRegistered?: boolean;
 }
 
 export interface AuthSession {
@@ -195,6 +201,8 @@ export interface RegisterPayload {
   referralCode?: string;
   placementCode?: string;
   agreeTerms?: boolean;
+  accountMode?: 'live' | 'test';
+  testBalanceUsdt?: number;
 }
 
 export interface ForgotPasswordPayload {
@@ -522,8 +530,13 @@ export interface BlogSeo {
   metaTitle: string;
   metaDescription: string;
   focusKeyword: string;
+  keywords?: string;
   canonicalUrl?: string;
+  ogTitle?: string;
+  ogDescription?: string;
   ogImage?: string;
+  ogImageAlt?: string;
+  twitterCard?: 'summary' | 'summary_large_image';
   noIndex?: boolean;
 }
 
@@ -614,6 +627,12 @@ export interface AdminUserItem {
   directReferralsCount: number;
   country: string;
   walletAddress?: string;
+  accountMode?: 'live' | 'test';
+  callexDepositsUsdt?: number;
+  callexCopyProfitUsdt?: number;
+  callexTotalBalanceUsdt?: number;
+  callexSyncedAt?: string;
+  callexRegistered?: boolean;
   levelBreakdown: LevelBreakdownItem[];
 }
 
@@ -706,6 +725,8 @@ export interface WithdrawalRequest {
   reviewedByAdminEmail?: string;
   reviewedAtPersian?: string;
   txHash?: string;
+  hiddenByAdmin?: boolean;
+  hiddenAtIso?: string;
 }
 
 export interface TicketMessage {
