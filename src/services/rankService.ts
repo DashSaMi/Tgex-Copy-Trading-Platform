@@ -380,19 +380,63 @@ class RankService {
   }): Promise<RankApprovalRecord> {
     const token = adminAuthService.getSession()?.token || '';
     if (!token) throw new Error('نشست مدیریت یافت نشد. لطفاً مجدداً وارد شوید.');
-    const res = await fetch('/api/admin/rank-approvals', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
-      },
-      body: JSON.stringify(input)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data?.success || !data?.data) {
-      throw new Error(data?.message || 'ثبت تأییدیه مدیریت ناموفق بود.');
+
+    let res: Response | null = null;
+    try {
+      res = await fetch('/api/admin/rank-approvals', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(input)
+      });
+    } catch {
+      res = null;
     }
-    return data.data as RankApprovalRecord;
+
+    // 404/405 means this deployment has no Node backend (static/serverless
+    // hosting such as Vercel). Fall back to the browser-persisted document.
+    if (res && res.status !== 404 && res.status !== 405) {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.data) {
+        throw new Error(data?.message || 'ثبت تأییدیه مدیریت ناموفق بود.');
+      }
+      return data.data as RankApprovalRecord;
+    }
+
+    return this.persistManagementApprovalLocally(input);
+  }
+
+  /** Static-hosting fallback: persist the decision in the local document store. */
+  private persistManagementApprovalLocally(input: {
+    userId?: string;
+    userEmail?: string;
+    rankId: string;
+    status: 'approved' | 'rejected';
+    note?: string;
+  }): RankApprovalRecord {
+    const userKey = String(input.userId || input.userEmail || '').trim().toLowerCase();
+    if (!userKey) throw new Error('کاربر برای ثبت تأییدیه مشخص نیست.');
+
+    const currentAdmin = adminAuthService.getCurrentSession()?.admin;
+    const record: RankApprovalRecord = {
+      id: 'rank_appr_' + Date.now().toString(36),
+      userKey,
+      userId: input.userId || '',
+      userEmail: input.userEmail || '',
+      rankId: input.rankId,
+      status: input.status,
+      approvedBy: currentAdmin?.email || 'local-admin',
+      approvedAt: new Date().toISOString(),
+      note: input.note
+    };
+
+    const existing = readRankApprovalRecords().filter(
+      r => !(r.userKey === record.userKey && r.rankId === record.rankId)
+    );
+    setDoc(RANK_APPROVALS_DOC_KEY, { records: [record, ...existing] });
+    return record;
   }
 
   /**

@@ -1,8 +1,10 @@
 // ============================================================
 // docStore: in-memory mirror of the server `documents` table
-// (backed by SQLite now / MySQL later). Lets services keep their
-// synchronous signatures while persisting to SQL instead of
-// localStorage.
+// (SQLite/MySQL when a Node backend is present).
+//
+// It also keeps a per-browser localStorage mirror so the app keeps
+// working on static/serverless hosting (e.g. Vercel) where the
+// Express + SQLite backend is not available.
 // ============================================================
 import { dbClient } from './dbClient';
 
@@ -12,12 +14,71 @@ const _docs: Record<string, any> = {};
 // already contains the key).
 const _pendingWrites: Record<string, any> = {};
 let _hydrated = false;
+let _serverBacked = false;
 
-export function hydrateDocuments(docs: Record<string, any> | undefined): void {
+const LOCAL_DOC_PREFIX = 'tgex_doc:';
+
+function canUseLocalStorage(): boolean {
+  try {
+    return typeof window !== 'undefined' && !!window.localStorage;
+  } catch {
+    return false;
+  }
+}
+
+function persistLocalDoc(key: string, value: any): void {
+  if (!canUseLocalStorage()) return;
+  try {
+    if (value === null || value === undefined) {
+      window.localStorage.removeItem(`${LOCAL_DOC_PREFIX}${key}`);
+    } else {
+      window.localStorage.setItem(`${LOCAL_DOC_PREFIX}${key}`, JSON.stringify(value));
+    }
+  } catch (err) {
+    // Quota errors (large ad boards etc.) must never break the UI.
+    console.warn('[docStore] localStorage write skipped for', key, err);
+  }
+}
+
+function loadLocalDocs(): void {
+  if (!canUseLocalStorage()) return;
+  try {
+    const storage = window.localStorage;
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const key = storage.key(i);
+      if (key && key.startsWith(LOCAL_DOC_PREFIX)) keys.push(key);
+    }
+    for (const storageKey of keys) {
+      const docKey = storageKey.slice(LOCAL_DOC_PREFIX.length);
+      try {
+        const raw = storage.getItem(storageKey);
+        if (raw !== null) _docs[docKey] = JSON.parse(raw);
+      } catch {
+        storage.removeItem(storageKey);
+      }
+    }
+  } catch {
+    // Private mode / storage disabled: fall back to memory only.
+  }
+}
+
+loadLocalDocs();
+
+export function hydrateDocuments(docs: Record<string, any> | undefined, serverBacked = true): void {
   if (docs && typeof docs === 'object') {
-    for (const key of Object.keys(docs)) _docs[key] = docs[key];
+    for (const key of Object.keys(docs)) {
+      _docs[key] = docs[key];
+      persistLocalDoc(key, docs[key]);
+    }
   }
   _hydrated = true;
+  _serverBacked = serverBacked;
+  if (!serverBacked) {
+    // Static hosting: localStorage is the store. Drop the server write buffer.
+    for (const key of Object.keys(_pendingWrites)) delete _pendingWrites[key];
+    return;
+  }
   // Replay any writes that happened before hydration using the final in-memory
   // value (server data if present, otherwise the buffered write).
   const pendingKeys = Object.keys(_pendingWrites);
@@ -41,12 +102,19 @@ export function getDoc<T>(key: string, fallback: T): T {
 
 export function setDoc(key: string, value: any): void {
   _docs[key] = value;
-  if (_hydrated) {
+  // Always mirror to the browser so a static deployment still persists data.
+  persistLocalDoc(key, value);
+  if (_serverBacked) {
     void dbClient.putDocument(key, value);
-  } else {
+  } else if (!_hydrated) {
     // Buffer the write; it will be persisted once the snapshot is loaded.
     _pendingWrites[key] = value;
   }
+}
+
+/** True when this browser holds a persisted document mirror. */
+export function hasLocalDocuments(): boolean {
+  return Object.keys(_docs).length > 0;
 }
 
 // ============================================================

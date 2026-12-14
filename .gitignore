@@ -7,9 +7,11 @@ coverage/
 .env*
 !.env.example
 
-# Runtime data — never belongs in git or in a deploy bundle
-data/
-uploads/
+# Runtime data — never belongs in git or in a deploy bundle.
+# Leading slashes keep these rooted: without them, `data/` also matched
+# `src/data/` and silently excluded source files from every deploy.
+/data/
+/uploads/
 
 # Generated deploy artifacts
 .deploy-bundle/

@@ -1,0 +1,15 @@
+# TGEX — robots.txt (static hosting / Vercel)
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /login
+Disallow: /signup
+Disallow: /forgot-password
+Disallow: /reset-password
+Disallow: /verify-email
+Disallow: /auth-architecture
+Disallow: /dashboard
+Disallow: /admin
+Disallow: /cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login
+
+Sitemap: https://tgex.io/sitemap.xml

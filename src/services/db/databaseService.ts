@@ -33,9 +33,10 @@ import {
 
 // ============================================================
 // Server-backed in-memory cache.
-// The SQL store (SQLite now / MySQL on cPanel later) is the single
-// source of truth. This cache mirrors the server snapshot so the
-// synchronous read APIs below keep working without localStorage.
+// When a Node backend is present, the SQL store (SQLite) is the single
+// source of truth. On static/serverless hosting (e.g. Vercel), where
+// /api/db is unavailable, the cache is backed by localStorage instead
+// so registrations, sessions and admin changes survive reloads.
 // ============================================================
 interface DbCache {
   users: DbUserEntity[];
@@ -43,12 +44,81 @@ interface DbCache {
   deletedKeys: string[];
   rankOverrides: Record<string, string>;
   hydrated: boolean;
+  /** True only when the cache was loaded from the server SQL snapshot. */
+  serverBacked: boolean;
 }
 
-const _cache: DbCache = { users: [], withdrawals: [], deletedKeys: [], rankOverrides: {}, hydrated: false };
+const _cache: DbCache = {
+  users: [],
+  withdrawals: [],
+  deletedKeys: [],
+  rankOverrides: {},
+  hydrated: false,
+  serverBacked: false,
+};
+
+const LOCAL_USERS_KEY = 'tgex_cache_users_v1';
+const LOCAL_WITHDRAWALS_KEY = 'tgex_cache_withdrawals_v1';
+const LOCAL_DELETED_KEY = 'tgex_cache_deleted_keys_v1';
+const LOCAL_RANK_OVERRIDES_KEY = 'tgex_cache_rank_overrides_v1';
+
+function readLocalJson<T>(key: string): T | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalJson(key: string, value: any): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch (err) {
+    // Quota errors must never break the UI.
+    console.warn('[databaseService] localStorage write skipped for', key, err);
+  }
+}
+
+function persistUsersLocal(users: DbUserEntity[]): void {
+  writeLocalJson(LOCAL_USERS_KEY, users);
+}
+function persistWithdrawalsLocal(withdrawals: WithdrawalRequest[]): void {
+  writeLocalJson(LOCAL_WITHDRAWALS_KEY, withdrawals);
+}
+function persistDeletedKeysLocal(keys: string[]): void {
+  writeLocalJson(LOCAL_DELETED_KEY, keys);
+}
+function persistRankOverridesLocal(map: Record<string, string>): void {
+  writeLocalJson(LOCAL_RANK_OVERRIDES_KEY, map);
+}
+
+/** Reads any per-browser mirror saved by an earlier static-hosting session. */
+function readLocalCache(): void {
+  const users = readLocalJson<DbUserEntity[]>(LOCAL_USERS_KEY);
+  if (Array.isArray(users) && users.length > 0) _cache.users = users;
+  const withdrawals = readLocalJson<WithdrawalRequest[]>(LOCAL_WITHDRAWALS_KEY);
+  if (Array.isArray(withdrawals)) _cache.withdrawals = withdrawals;
+  const deleted = readLocalJson<string[]>(LOCAL_DELETED_KEY);
+  if (Array.isArray(deleted)) _cache.deletedKeys = deleted.map(k => String(k).toLowerCase());
+  const overrides = readLocalJson<Record<string, string>>(LOCAL_RANK_OVERRIDES_KEY);
+  if (overrides && typeof overrides === 'object') {
+    for (const k of Object.keys(overrides)) _cache.rankOverrides[k.toLowerCase()] = overrides[k];
+  }
+}
+
+readLocalCache();
 
 export function isDatabaseHydrated(): boolean {
   return _cache.hydrated;
+}
+
+/** True when this browser is running without the SQL backend (static hosting). */
+export function isLocalDatabaseMode(): boolean {
+  return _cache.hydrated && !_cache.serverBacked;
 }
 
 export function hydrateDatabaseFromSnapshot(snap: {
@@ -69,8 +139,14 @@ export function hydrateDatabaseFromSnapshot(snap: {
       _cache.rankOverrides[k.toLowerCase()] = snap.rankOverrides[k];
     }
   }
-  hydrateDocuments(snap.documents);
+  hydrateDocuments(snap.documents, true);
   _cache.hydrated = true;
+  _cache.serverBacked = true;
+  // Keep a browser-side backup of the authoritative snapshot.
+  persistUsersLocal(_cache.users);
+  persistWithdrawalsLocal(_cache.withdrawals);
+  persistDeletedKeysLocal(_cache.deletedKeys);
+  persistRankOverridesLocal(_cache.rankOverrides);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('tgex_db_updated'));
     window.dispatchEvent(new Event('tgex_database_updated'));
@@ -78,10 +154,43 @@ export function hydrateDatabaseFromSnapshot(snap: {
   }
 }
 
-/** Loads the full snapshot from the server SQL store into memory. */
+/**
+ * Static/serverless hosting fallback: there is no SQL backend, so seed the
+ * in-memory cache from the browser mirror (or from the seed data on a first
+ * visit) and persist every later change to localStorage.
+ */
+export function hydrateDatabaseFromLocal(): void {
+  if (!Array.isArray(_cache.users) || _cache.users.length === 0) {
+    _cache.users = SEED_REAL_USERS.map(u => ({ ...u }));
+  }
+  if (!Array.isArray(_cache.withdrawals) || _cache.withdrawals.length === 0) {
+    _cache.withdrawals = SEED_WITHDRAWAL_REQUESTS.map(w => ({ ...w }));
+  }
+  persistUsersLocal(_cache.users);
+  persistWithdrawalsLocal(_cache.withdrawals);
+  persistDeletedKeysLocal(_cache.deletedKeys);
+  persistRankOverridesLocal(_cache.rankOverrides);
+  _cache.hydrated = true;
+  _cache.serverBacked = false;
+  hydrateDocuments(undefined, false);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('tgex_db_updated'));
+    window.dispatchEvent(new Event('tgex_database_updated'));
+    window.dispatchEvent(new Event('tgex_documents_hydrated'));
+  }
+}
+
+/**
+ * Loads the full snapshot from the server SQL store into memory.
+ * If the backend is unreachable (static/serverless deploy), falls back to the
+ * browser-persisted cache so the site remains fully usable.
+ */
 export async function hydrateDatabase(): Promise<boolean> {
   const snap = await dbClient.snapshot();
-  if (!snap) return false;
+  if (!snap || !Array.isArray(snap.users)) {
+    hydrateDatabaseFromLocal();
+    return false;
+  }
   hydrateDatabaseFromSnapshot(snap);
   return true;
 }
@@ -98,10 +207,11 @@ export function setStoredRankOverride(userKey: string, rankId: string): void {
   const key = userKey.toLowerCase();
   if (rankId) _cache.rankOverrides[key] = rankId;
   else delete _cache.rankOverrides[key];
+  persistRankOverridesLocal(_cache.rankOverrides);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('tgex_db_updated'));
   }
-  if (_cache.hydrated) void dbClient.setRankOverride(userKey, rankId);
+  if (_cache.serverBacked) void dbClient.setRankOverride(userKey, rankId);
 }
 
 /**
@@ -1272,6 +1382,7 @@ class DatabaseService {
 
   private saveDeletedKeys(keys: string[]): void {
     _cache.deletedKeys = Array.from(new Set(keys.map(k => k.toLowerCase())));
+    persistDeletedKeysLocal(_cache.deletedKeys);
   }
 
   isUserDeleted(idOrEmail: string): boolean {
@@ -1290,7 +1401,7 @@ class DatabaseService {
     keys.filter(Boolean).forEach(k => {
       const clean = k.trim().toLowerCase();
       current.add(clean);
-      void dbClient.deleteUser(clean);
+      if (_cache.serverBacked) void dbClient.deleteUser(clean);
     });
     this.saveDeletedKeys(Array.from(current));
   }
@@ -1302,7 +1413,7 @@ class DatabaseService {
     this.saveDeletedKeys(filtered);
     // Mirror the tombstone removal server-side; otherwise the snapshot re-hydrates
     // the tombstone and the re-added user disappears again on the next reload.
-    void dbClient.restoreUsers(Array.from(toRemove));
+    if (_cache.serverBacked) void dbClient.restoreUsers(Array.from(toRemove));
   }
 
   /**
@@ -1362,13 +1473,14 @@ class DatabaseService {
 
   saveUsers(users: DbUserEntity[]): void {
     _cache.users = users;
+    persistUsersLocal(users);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('tgex_db_updated'));
       window.dispatchEvent(new Event('tgex_database_updated'));
     }
-    // Persist to the server only after the SQL snapshot has been loaded,
-    // so a transient pre-hydration seed render never clobbers stored data.
-    if (_cache.hydrated) void dbClient.pushUsers(users);
+    // Persist to the server SQL store only when it is the active backend.
+    // On static hosting the localStorage mirror above is the store.
+    if (_cache.serverBacked) void dbClient.pushUsers(users);
   }
 
   /**
@@ -1779,7 +1891,7 @@ class DatabaseService {
    * then hydrated back into the local cache.
    */
   private syncServerRecalculate(): void {
-    if (!_cache.hydrated) return;
+    if (!_cache.serverBacked) return;
     void (async () => {
       await dbClient.pushUsers(this.getUsers());
       const snap = await dbClient.recalculate();
@@ -2426,7 +2538,7 @@ class DatabaseService {
 
     this.saveUsers(users);
     this.recalculateAllNetworkEarnings();
-    if (_cache.hydrated) void dbClient.resolveCallexPending(cleanEmail, action);
+    if (_cache.serverBacked) void dbClient.resolveCallexPending(cleanEmail, action);
     this.syncServerRecalculate();
     return this.getUserByEmail(cleanEmail) || users[idx];
   }
@@ -2525,10 +2637,11 @@ class DatabaseService {
 
   saveWithdrawalRequests(requests: WithdrawalRequest[]): void {
     _cache.withdrawals = requests;
+    persistWithdrawalsLocal(requests);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('tgex_withdrawals_updated'));
     }
-    if (_cache.hydrated) void dbClient.pushWithdrawals(requests);
+    if (_cache.serverBacked) void dbClient.pushWithdrawals(requests);
   }
 
   addWithdrawalRequest(req: {

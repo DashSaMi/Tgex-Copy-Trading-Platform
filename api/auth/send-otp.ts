@@ -1,7 +1,40 @@
+import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 
-// In-memory OTP cache (best-effort, scoped to a warm serverless instance)
+// In-memory OTP cache (best-effort, scoped to a warm serverless instance).
 const otpCache = new Map<string, { code: string; expiresAt: number }>();
+
+const OTP_COOKIE = 'tgex_otp';
+const OTP_TTL_MS = 5 * 60 * 1000;
+
+function otpSecret(): string {
+  return process.env.OTP_SECRET || process.env.ADMIN_SESSION_SECRET || 'tgex-otp-fallback-secret';
+}
+
+function hashOtp(email: string, code: string): string {
+  return crypto.createHash('sha256').update(`${email}|${code}|${otpSecret()}`).digest('hex');
+}
+
+/**
+ * OTPs are stateless: the code hash + expiry travel in a signed, HttpOnly
+ * cookie. That keeps verification working across serverless cold starts
+ * (separate Vercel function instances cannot share an in-memory Map).
+ */
+function buildOtpCookie(email: string, code: string, secure: boolean): string {
+  const payload = Buffer.from(
+    JSON.stringify({ email, codeHash: hashOtp(email, code), exp: Date.now() + OTP_TTL_MS })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', otpSecret()).update(payload).digest('base64url');
+  const attrs = [
+    `${OTP_COOKIE}=${payload}.${sig}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.floor(OTP_TTL_MS / 1000)}`
+  ];
+  if (secure) attrs.push('Secure');
+  return attrs.join('; ');
+}
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') {
@@ -18,7 +51,9 @@ export default async function handler(req: any, res: any) {
     const cleanEmail = email.trim().toLowerCase();
     // Generate a 6-digit numeric OTP
     const code = Math.floor(100000 + Math.random() * 900000).toString();
-    otpCache.set(cleanEmail, { code, expiresAt: Date.now() + 5 * 60 * 1000 });
+    const expiresAt = Date.now() + OTP_TTL_MS;
+
+    otpCache.set(cleanEmail, { code, expiresAt });
 
     const smtpUser = (process.env.SMTP_USER || '').trim();
     const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
@@ -58,55 +93,60 @@ export default async function handler(req: any, res: any) {
     `;
 
     // 1. Try sending via Gmail SMTP (Nodemailer)
-    try {
-      const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: { user: smtpUser, pass: smtpPass },
-        connectionTimeout: 10000,
-        greetingTimeout: 10000,
-        socketTimeout: 15000
-      });
+    if (smtpUser && smtpPass) {
+      try {
+        const transporter = nodemailer.createTransport({
+          service: 'gmail',
+          auth: { user: smtpUser, pass: smtpPass },
+          connectionTimeout: 10000,
+          greetingTimeout: 10000,
+          socketTimeout: 15000
+        });
 
-      await transporter.sendMail({
-        from: `"TGEX Security" <${smtpUser}>`,
-        to: cleanEmail,
-        subject: `🔐 کد تأیید TGEX: ${code}`,
-        text: `کد تأیید ورود شما به سامانه TGEX: ${code} (معتبر تا ۵ دقیقه)`,
-        html: emailHtml
-      });
-      liveSent = true;
-      sendProvider = 'gmail-smtp';
-      console.log(`[EMAIL DISPATCH] Sent live email via Gmail SMTP (${smtpUser}) to ${cleanEmail}`);
-    } catch (smtpErr: any) {
-      console.error('[EMAIL DISPATCH ERROR] Gmail SMTP error:', smtpErr?.message || smtpErr);
-
-      // 2. Fallback to Resend if configured
-      if (resendApiKey) {
-        try {
-          const r = await fetch('https://api.resend.com/emails', {
-            method: 'POST',
-            headers: {
-              'Authorization': `Bearer ${resendApiKey}`,
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-              from: emailFrom,
-              to: [cleanEmail],
-              subject: `🔐 کد تأیید TGEX: ${code}`,
-              html: emailHtml
-            })
-          });
-
-          if (r.ok) {
-            liveSent = true;
-            sendProvider = 'resend';
-            console.log(`[EMAIL DISPATCH] Sent live email via Resend to ${cleanEmail}`);
-          }
-        } catch (mailErr) {
-          console.error('[EMAIL DISPATCH ERROR] Resend error:', mailErr);
-        }
+        await transporter.sendMail({
+          from: `"TGEX Security" <${smtpUser}>`,
+          to: cleanEmail,
+          subject: `🔐 کد تأیید TGEX: ${code}`,
+          text: `کد تأیید ورود شما به سامانه TGEX: ${code} (معتبر تا ۵ دقیقه)`,
+          html: emailHtml
+        });
+        liveSent = true;
+        sendProvider = 'gmail-smtp';
+        console.log(`[EMAIL DISPATCH] Sent live email via Gmail SMTP (${smtpUser}) to ${cleanEmail}`);
+      } catch (smtpErr: any) {
+        console.error('[EMAIL DISPATCH ERROR] Gmail SMTP error:', smtpErr?.message || smtpErr);
       }
     }
+
+    // 2. Fallback to Resend if configured
+    if (!liveSent && resendApiKey) {
+      try {
+        const r = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            from: emailFrom,
+            to: [cleanEmail],
+            subject: `🔐 کد تأیید TGEX: ${code}`,
+            html: emailHtml
+          })
+        });
+
+        if (r.ok) {
+          liveSent = true;
+          sendProvider = 'resend';
+          console.log(`[EMAIL DISPATCH] Sent live email via Resend to ${cleanEmail}`);
+        }
+      } catch (mailErr) {
+        console.error('[EMAIL DISPATCH ERROR] Resend error:', mailErr);
+      }
+    }
+
+    const forwardedProto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim();
+    res.setHeader('Set-Cookie', buildOtpCookie(cleanEmail, code, forwardedProto === 'https'));
 
     console.log(`\n========================================`);
     console.log(`📩 [TGEX EMAIL OTP DISPATCH]`);
@@ -121,7 +161,9 @@ export default async function handler(req: any, res: any) {
       message: liveSent
         ? `کد ۶ رقمی تأیید امن با موفقیت به ایمیل ${cleanEmail} ارسال شد.`
         : `کد ۶ رقمی تأیید به آدرس ایمیل ${cleanEmail} ارسال گردید.`,
-      code,
+      // Never ship the live code back to the browser when it was actually
+      // emailed. In mock mode it is returned so local testing still works.
+      ...(liveSent ? {} : { code }),
       expiresInSeconds: 300,
       provider: sendProvider
     });
