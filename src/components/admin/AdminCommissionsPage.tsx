@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { PageId } from '../../types';
-import { databaseService, LEVEL_COMMISSION_RATES } from '../../services/db/databaseService';
+import { databaseService, LEVEL_COMMISSION_RATES, hydrateDatabaseFromSnapshot } from '../../services/db/databaseService';
+import { dbClient } from '../../services/db/dbClient';
 import { 
   DollarSign, 
   Layers, 
@@ -15,6 +16,8 @@ import {
   ArrowUpRight, 
   Calculator,
   RefreshCw,
+  ChevronLeft,
+  ChevronRight,
   Clock
 } from 'lucide-react';
 
@@ -61,6 +64,10 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [isSettling, setIsSettling] = useState(false);
 
+  // Pagination (10 items per page)
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 10;
+
   const refreshFromDb = useCallback(() => {
     setCommissions(buildLiveCommissions());
   }, []);
@@ -79,6 +86,13 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
   const totalDistributed = Math.round(commissions.reduce((acc, c) => acc + c.totalDistributedUsdt, 0) * 100) / 100;
   const totalPending = Math.round(commissions.reduce((acc, c) => acc + c.pendingPayoutUsdt, 0) * 100) / 100;
   const totalPercentage = commissions.reduce((acc, c) => acc + (c.status === 'active' ? c.ratePercent : 0), 0);
+
+  const totalPages = Math.max(1, Math.ceil(commissions.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedCommissions = useMemo(
+    () => commissions.slice((safeCurrentPage - 1) * PAGE_SIZE, safeCurrentPage * PAGE_SIZE),
+    [commissions, safeCurrentPage]
+  );
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -106,17 +120,25 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
     showToast(`نرخ پورسانت سطح ${letter} با موفقیت به ${newRate}% تغییر یافت.`);
   };
 
-  const handleExecuteSettlement = () => {
+  // Real settlement: recompute earnings with the shared engine, push users to
+  // the SQL store, then ask the SERVER to recalculate (rewrites the
+  // commission_ledger for the current period and syncs total_earnings_usdt).
+  // The returned snapshot is hydrated back so the table shows server truth.
+  const handleExecuteSettlement = async () => {
     setIsSettling(true);
-    setTimeout(() => {
-      setCommissions(commissions.map(c => ({
-        ...c,
-        totalDistributedUsdt: c.totalDistributedUsdt + c.pendingPayoutUsdt,
-        pendingPayoutUsdt: 0
-      })));
+    try {
+      databaseService.recalculateAllNetworkEarnings();
+      await dbClient.pushUsers(databaseService.getUsers());
+      const snap = await dbClient.recalculate();
+      if (snap) hydrateDatabaseFromSnapshot(snap);
+      refreshFromDb();
+      showToast('عملیات تسویه و محاسبه مجدد پورسانت‌ها در لایه سرور با موفقیت انجام شد.');
+    } catch {
+      refreshFromDb();
+      showToast('خطا در ارتباط با سرور؛ تسویه انجام نشد. لطفاً دوباره تلاش کنید.');
+    } finally {
       setIsSettling(false);
-      showToast('عملیات تسویه خودکار پورسانت‌ها با موفقیت در لایه سرور انجام شد.');
-    }, 1200);
+    }
   };
 
   return (
@@ -187,7 +209,7 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/10 pb-3">
           <div className="flex items-center gap-2 text-white font-bold text-sm">
             <Calculator className="w-4 h-4 text-blue-400" />
-            <span>معماری توزیع ۲۰٪ سود محقق‌شده ماهانه پلتفرم مرجع (Calex / کلیکس)</span>
+            <span>معماری توزیع ۲۰٪ سود محقق‌شده ماهانه پلتفرم مرجع (Callex / کلکس)</span>
           </div>
           <span className="text-[11px] text-emerald-400 font-mono font-bold bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full">
             مبنای محاسبه: فقط سود محقق‌شده ماهانه (Realized Profit Only)
@@ -247,7 +269,7 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5 font-mono">
-              {commissions.map((item) => (
+              {paginatedCommissions.map((item) => (
                 <tr key={item.letter} className="hover:bg-white/5 transition">
                   <td className="p-3.5">
                     <div className="flex items-center gap-2">
@@ -325,6 +347,28 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Bar (10 items per page) */}
+        {commissions.length > 0 && (
+          <div className="px-4 py-3 bg-slate-950/90 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+            <div>
+              نمایش {(safeCurrentPage - 1) * PAGE_SIZE + 1} تا {Math.min(safeCurrentPage * PAGE_SIZE, commissions.length)} از {commissions.length} سطح
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button type="button" disabled={safeCurrentPage <= 1} onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>قبلی</span>
+              </button>
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                <button key={pageNum} type="button" onClick={() => setCurrentPage(pageNum)} className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${ pageNum === safeCurrentPage ? 'bg-blue-600 text-white' : 'bg-slate-900 border border-white/10 text-slate-400 hover:text-white' }`}>{pageNum}</button>
+              ))}
+              <button type="button" disabled={safeCurrentPage >= totalPages} onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                <span>بعدی</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
     </div>

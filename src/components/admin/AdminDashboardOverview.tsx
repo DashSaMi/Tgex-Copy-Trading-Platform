@@ -7,6 +7,8 @@ import {
   AdminTab 
 } from '../../types';
 import { adminService } from '../../services/adminService';
+import { callexService } from '../../services/callexService';
+import { adminAuthService } from '../../services/adminAuthService';
 import { databaseService } from '../../services/db/databaseService';
 import { 
   Users, 
@@ -68,8 +70,49 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [showSqlModal, setShowSqlModal] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
+  const [isCallexSyncing, setIsCallexSyncing] = useState(false);
+  const [callexToast, setCallexToast] = useState<string | null>(null);
 
   const sqlScript = databaseService.generateMySqlExportScript();
+
+  /**
+   * «همگام‌سازی کلکس» — هفتگی.
+   * واریز و سود تجمعی هر کاربر را از API کلکس (تطبیق با ایمیل = کلید اصلی) دریافت
+   * و «سود هفته» را به‌صورت «سود کل الان − سود کل تا هفتهٔ گذشته» به‌روزرسانی می‌کند.
+   * چون مقدار تجمعیِ قبلی هر بار جلو می‌رود، اگر دکمه در همان هفته دوباره زده شود
+   * دلتا صفر می‌شود و اطلاعات همان هفته دست‌نخورده می‌ماند (idempotent).
+   */
+  const handleWeeklyCallexSync = async () => {
+    const adminToken = adminAuthService.getSession()?.token || '';
+    const liveEmails = databaseService
+      .getUsers()
+      .filter(u => u.accountMode !== 'test' && u.email)
+      .map(u => u.email);
+
+    if (liveEmails.length === 0) {
+      setCallexToast('هیچ کاربر لایو (غیرتستی) برای همگام‌سازی یافت نشد.');
+      setTimeout(() => setCallexToast(null), 4000);
+      return;
+    }
+
+    setIsCallexSyncing(true);
+    try {
+      const res = await callexService.syncUsersBatch(liveEmails, adminToken);
+      if (res.success && Array.isArray(res.results)) {
+        const applied = databaseService.applyBatchCallexSummaries(res.results);
+        const registeredCount = res.results.filter(r => r.registered).length;
+        await loadDashboardData();
+        setCallexToast(`همگام‌سازی هفتگی کلکس انجام شد: ${applied} کاربر به‌روزرسانی شد (${registeredCount} حساب فعال در کلکس).`);
+      } else {
+        setCallexToast(res.message || 'خطا در همگام‌سازی با کلکس.');
+      }
+    } catch {
+      setCallexToast('خطا در ارتباط با سرور پراکسی کلکس.');
+    } finally {
+      setIsCallexSyncing(false);
+      setTimeout(() => setCallexToast(null), 5000);
+    }
+  };
 
   const handleCopySql = () => {
     navigator.clipboard.writeText(sqlScript);
@@ -136,6 +179,14 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
   return (
     <div className="space-y-8 pb-12 text-slate-200">
       
+      {/* Callex sync toast */}
+      {callexToast && (
+        <div className="fixed bottom-6 left-6 z-50 p-4 rounded-2xl bg-emerald-600 text-white text-xs font-bold shadow-2xl shadow-emerald-600/40 flex items-center gap-3 border border-white/15 max-w-md">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{callexToast}</span>
+        </div>
+      )}
+
       {/* Top Banner & Quick Actions */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-white/10 pb-6">
         <div>
@@ -152,6 +203,15 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          <button
+            onClick={handleWeeklyCallexSync}
+            disabled={isCallexSyncing}
+            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/20 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            title="دریافت واریز و سود تجمعی همه کاربران از کلکس و به‌روزرسانی «سود هفته» — هفته‌ای یک‌بار"
+          >
+            <RefreshCw className={`w-4 h-4 ${isCallexSyncing ? 'animate-spin' : ''}`} />
+            <span>{isCallexSyncing ? 'در حال همگام‌سازی کلکس...' : 'همگام‌سازی کلکس'}</span>
+          </button>
           <button
             onClick={() => setShowSqlModal(true)}
             className="px-3.5 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 hover:bg-amber-500/20 text-xs font-bold transition flex items-center gap-2"
@@ -221,27 +281,6 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
           </div>
           <div className="text-[11px] text-slate-400 font-medium">
             {kpis.totalUsers ? Math.round(((kpis.activeUsers ?? 0) / kpis.totalUsers) * 100) : 100}% نرخ فعالیت کلی پلتفرم
-          </div>
-        </div>
-
-        {/* KPI 3: Active Verified Accounts */}
-        <div 
-          onClick={() => onSwitchTab('users')}
-          className="p-5 rounded-2xl bg-slate-900/60 hover:bg-slate-900 border border-white/10 hover:border-emerald-500/40 transition cursor-pointer space-y-3 shadow-lg group"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-slate-400 font-medium">
-              حساب‌های فعال و تایید شده
-            </span>
-            <div className="w-8 h-8 rounded-xl bg-emerald-500/10 text-emerald-400 flex items-center justify-center group-hover:scale-110 transition">
-              <CheckCircle2 className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-2xl sm:text-3xl font-black text-emerald-400 font-mono" dir="ltr">
-            {(kpis.approvedKyc ?? 0).toLocaleString()}
-          </div>
-          <div className="text-[11px] text-emerald-300 flex items-center gap-1 font-medium">
-            <span>فعال با دسترسی کامل به معاملات</span>
           </div>
         </div>
 
@@ -539,107 +578,129 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
       </div>
 
       {/* 3. TOP USERS & TOP NETWORKS TABLES */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:items-stretch">
         
         {/* Top Users Table */}
-        <div className="lg:col-span-6 p-6 rounded-3xl bg-slate-900/60 border border-white/10 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-white text-base flex items-center gap-2">
-              <Award className="w-4 h-4 text-amber-400" />
-              <span>برترین کاربران پلتفرم (Top Users Leaderboard)</span>
-            </h3>
-            <button 
-              onClick={() => onSwitchTab('users')}
-              className="text-xs text-blue-400 hover:text-blue-300 font-medium"
-            >
-              مشاهده همه
-            </button>
-          </div>
+        <div className="lg:col-span-6 p-6 rounded-2xl bg-slate-900/60 border border-white/10 flex flex-col justify-between space-y-4">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-bold text-white text-base flex items-center gap-2">
+                <Award className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>برترین کاربران پلتفرم (Top Users Leaderboard)</span>
+              </h3>
+              <button 
+                onClick={() => onSwitchTab('top-users')}
+                className="text-xs text-blue-400 hover:text-blue-300 font-semibold shrink-0 transition"
+              >
+                مشاهده همه
+              </button>
+            </div>
 
-          <div className="rounded-2xl border border-white/10 overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="bg-slate-950 text-slate-400 border-b border-white/10">
-                <tr>
-                  <th className="py-3 px-3">نام و مشخصات</th>
-                  <th className="py-3 px-3">رتبه سازمانی</th>
-                  <th className="py-3 px-3">شبکه</th>
-                  <th className="py-3 px-3">سود تولیدی</th>
-                  <th className="py-3 px-3">پورسانت</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5">
-                {topUsers.map((u) => (
-                  <tr 
-                    key={u.id} 
-                    onClick={() => onSelectUser && onSelectUser(u.id)}
-                    className="hover:bg-slate-800/30 transition cursor-pointer"
-                  >
-                    <td className="py-3 px-3">
-                      <div className="font-bold text-white">{u.name}</div>
-                      <div className="text-[10px] text-slate-400 font-mono">@{u.username}</div>
-                    </td>
-                    <td className="py-3 px-3">
-                      <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 text-[10px] font-bold">
-                        {u.rank}
-                      </span>
-                    </td>
-                    <td className="py-3 px-3 font-mono text-cyan-400 font-bold">{u.network}</td>
-                    <td className="py-3 px-3 font-mono text-emerald-400" dir="ltr">${u.profit.toLocaleString()}</td>
-                    <td className="py-3 px-3 font-mono font-bold text-white" dir="ltr">${u.commission.toLocaleString()}</td>
+            <div className="rounded-xl border border-white/10 overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-950 text-slate-400 border-b border-white/10">
+                  <tr>
+                    <th className="py-3 px-3 font-semibold">کاربر و شناسه</th>
+                    <th className="py-3 px-3 font-semibold">رتبه سازمانی</th>
+                    <th className="py-3 px-3 font-semibold">شبکه</th>
+                    <th className="py-3 px-3 font-semibold">سود تولیدی</th>
+                    <th className="py-3 px-3 font-semibold">پورسانت</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {topUsers.map((u) => (
+                    <tr 
+                      key={u.id} 
+                      onClick={() => onSelectUser && onSelectUser(u.id)}
+                      className="hover:bg-slate-800/40 transition cursor-pointer"
+                    >
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-white">{u.name}</div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          {u.id} · @{u.username}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="text-amber-300 font-semibold text-[11px]">{u.rank}</div>
+                        <div className="text-[10px] text-slate-400 font-mono tabular-nums" dir="ltr">
+                          Cap: ${(u.activeCapitalUsdt ?? 0).toLocaleString()}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums text-cyan-400 font-bold">
+                        {u.network}
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums text-emerald-400" dir="ltr">
+                        ${u.profit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums font-bold text-white" dir="ltr">
+                        ${u.commission.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
         {/* Top Networks Table */}
-        <div className="lg:col-span-6 p-6 rounded-3xl bg-slate-900/60 border border-white/10 space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="font-bold text-white text-base flex items-center gap-2">
-              <Network className="w-4 h-4 text-purple-400" />
-              <span>بزرگترین شبکه‌های تیمی (Top Networks)</span>
-            </h3>
-            <button 
-              onClick={() => onSwitchTab('network')}
-              className="text-xs text-blue-400 hover:text-blue-300 font-medium"
-            >
-              تحلیل ماتریس
-            </button>
-          </div>
+        <div className="lg:col-span-6 p-6 rounded-2xl bg-slate-900/60 border border-white/10 flex flex-col justify-between space-y-4">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-bold text-white text-base flex items-center gap-2">
+                <Network className="w-4 h-4 text-purple-400 shrink-0" />
+                <span>بزرگترین شبکه‌های تیمی (Top Networks)</span>
+              </h3>
+              <button 
+                onClick={() => onSwitchTab('top-networks')}
+                className="text-xs text-blue-400 hover:text-blue-300 font-semibold shrink-0 transition"
+              >
+                مشاهده همه
+              </button>
+            </div>
 
-          <div className="rounded-2xl border border-white/10 overflow-x-auto">
-            <table className="w-full text-right text-xs">
-              <thead className="bg-slate-950 text-slate-400 border-b border-white/10">
-                <tr>
-                  <th className="py-3 px-3">سرشاخه / لیدر</th>
-                  <th className="py-3 px-3">حجم شبکه</th>
-                  <th className="py-3 px-3">اعضای فعال</th>
-                  <th className="py-3 px-3">سود تیمی</th>
-                  <th className="py-3 px-3">پورسانت</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-white/5">
-                {topNetworks.map((net) => (
-                  <tr 
-                    key={net.id}
-                    onClick={() => onSelectUser && onSelectUser(net.id)}
-                    className="hover:bg-slate-800/30 transition cursor-pointer"
-                  >
-                    <td className="py-3 px-3">
-                      <div className="font-bold text-white">{net.userName}</div>
-                      <div className="text-[10px] text-purple-400 font-mono">
-                        حامی: {net.sponsorName}
-                      </div>
-                    </td>
-                    <td className="py-3 px-3 font-mono text-purple-300 font-bold">{net.networkSize} کاربر</td>
-                    <td className="py-3 px-3 font-mono text-cyan-400">{net.activeUsers} فعال</td>
-                    <td className="py-3 px-3 font-mono text-emerald-400" dir="ltr">${net.generatedProfit.toLocaleString()}</td>
-                    <td className="py-3 px-3 font-mono font-bold text-white" dir="ltr">${net.commission.toLocaleString()}</td>
+            <div className="rounded-xl border border-white/10 overflow-x-auto">
+              <table className="w-full text-right text-xs">
+                <thead className="bg-slate-950 text-slate-400 border-b border-white/10">
+                  <tr>
+                    <th className="py-3 px-3 font-semibold">سرشاخه / لیدر</th>
+                    <th className="py-3 px-3 font-semibold">حجم شبکه</th>
+                    <th className="py-3 px-3 font-semibold">اعضای فعال</th>
+                    <th className="py-3 px-3 font-semibold">سود تیمی</th>
+                    <th className="py-3 px-3 font-semibold">پورسانت</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {topNetworks.map((net) => (
+                    <tr 
+                      key={net.id}
+                      onClick={() => onSelectUser && onSelectUser(net.id)}
+                      className="hover:bg-slate-800/40 transition cursor-pointer"
+                    >
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-white">{net.userName}</div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          {net.id} · حامی: {net.sponsorName || 'TGEX Head'}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums">
+                        <div className="text-purple-300 font-bold">{net.networkSize} کاربر</div>
+                        <div className="text-[10px] text-slate-400">عمق {net.depth} سطح</div>
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums text-cyan-400">
+                        {net.activeUsers} فعال
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums text-emerald-400" dir="ltr">
+                        ${net.generatedProfit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="py-3 px-3 font-mono tabular-nums font-bold text-white" dir="ltr">
+                        ${net.commission.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 

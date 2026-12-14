@@ -3,6 +3,8 @@ import { AdminTab, AdminRoleType, PageId, User } from '../../types';
 import { AdminSidebar } from './AdminSidebar';
 import { AdminDashboardOverview } from './AdminDashboardOverview';
 import { AdminUsersPage } from './AdminUsersPage';
+import { AdminTopUsersPage } from './AdminTopUsersPage';
+import { AdminTopNetworksPage } from './AdminTopNetworksPage';
 import { AdminWithdrawalsPage } from './AdminWithdrawalsPage';
 import { AdminNetworkPage } from './AdminNetworkPage';
 import { AdminLevelsPage } from './AdminLevelsPage';
@@ -10,6 +12,7 @@ import { AdminRanksPage } from './AdminRanksPage';
 import { AdminCommissionsPage } from './AdminCommissionsPage';
 import { AdminApiPage } from './AdminApiPage';
 import { AdminCmsPage } from './AdminCmsPage';
+import { AdminFaqPage } from './AdminFaqPage';
 import { AdminBlogPage } from './AdminBlogPage';
 import { AdminNotificationsPage } from './AdminNotificationsPage';
 import { AdminAuditLogsPage } from './AdminAuditLogsPage';
@@ -17,7 +20,6 @@ import { AdminAdminsPage } from './AdminAdminsPage';
 import { AdminRolesPage } from './AdminRolesPage';
 import { AdminSettingsPage } from './AdminSettingsPage';
 import { AdminTicketsPage } from './AdminTicketsPage';
-import { exchangeService } from '../../services/exchange';
 import { adminAuthService } from '../../services/adminAuthService';
 import { 
   ShieldCheck, 
@@ -178,14 +180,30 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
             />
           )}
 
+          {/* TAB 2B: TOP USERS LEADERBOARD */}
+          {activeTab === 'top-users' && (
+            <AdminTopUsersPage
+              onSwitchTab={(tab) => setActiveTab(tab)}
+              onSelectUser={handleSelectUserFromOverview}
+            />
+          )}
+
+          {/* TAB 2C: TOP NETWORKS LEADERBOARD */}
+          {activeTab === 'top-networks' && (
+            <AdminTopNetworksPage
+              onSwitchTab={(tab) => setActiveTab(tab)}
+              onSelectUser={handleSelectUserFromOverview}
+            />
+          )}
+
           {/* TAB 3: WITHDRAWALS */}
           {activeTab === 'withdrawals' && (
-            <AdminWithdrawalsPage />
+            <AdminWithdrawalsPage adminEmail={adminEmail} />
           )}
 
           {/* TAB 5: NETWORK & MATRIX */}
           {activeTab === 'network' && (
-            <AdminNetworkPage onSelectUser={(id) => handleSelectUserFromOverview(id)} />
+            <AdminNetworkPage onSelectUserForDetail={(id) => handleSelectUserFromOverview(id)} />
           )}
 
           {/* TAB 6: 20 LEVELS */}
@@ -211,6 +229,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           {/* TAB 11: CMS (Public Pages Content Management) */}
           {activeTab === 'cms' && (
             <AdminCmsPage onNavigate={onNavigatePage} />
+          )}
+
+          {/* TAB 11B: FAQ MANAGEMENT */}
+          {activeTab === 'faqs' && (
+            <AdminFaqPage onNavigate={onNavigatePage} />
           )}
 
           {/* TAB 12: BLOG & WORD EDITOR */}

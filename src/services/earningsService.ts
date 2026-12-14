@@ -120,7 +120,7 @@ class EarningsService {
     ) / 100;
     const matrixLevelsCommission = Math.round(relData.relative20Levels.totalCommissionUsdt * 100) / 100;
     const copyTradingPerformance = Math.round(
-      (relData.user.callexCopyProfitUsdt ?? relData.user.profitUsdt ?? 0) * 100
+      (relData.user.callexWeekProfitUsdt ?? relData.user.profitUsdt ?? 0) * 100
     ) / 100;
     const leadershipPool =
       relData.user.rank.includes('Manager') ||
@@ -292,7 +292,7 @@ class EarningsService {
           username: d.username
         },
         level: 'سطح ۱ (Level A)',
-        profitSource: 'سود محقق‌شده معاملات در پلتفرم کلیکس',
+        profitSource: 'سود محقق‌شده معاملات در پلتفرم کلکس',
         commissionRate: `${level1Rate.toFixed(2)}٪`,
         amount: commission,
         status: d.accountStatus === 'active' ? 'paid' : 'pending',

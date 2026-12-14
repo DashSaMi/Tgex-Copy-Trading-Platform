@@ -273,6 +273,7 @@ export const UserSupportTicketsSection: React.FC<UserSupportTicketsSectionProps>
                     {imageFile && (
                       <div className="relative group w-24 h-24 rounded-2xl overflow-hidden border border-white/10 bg-slate-950">
                         <img 
+                          loading="lazy"
                           src={imageFile} 
                           alt="Attachment preview" 
                           className="w-full h-full object-cover" 
@@ -358,6 +359,7 @@ export const UserSupportTicketsSection: React.FC<UserSupportTicketsSectionProps>
                         className="relative rounded-xl overflow-hidden border border-white/10 bg-slate-950 max-w-[200px] h-32 block hover:opacity-85 transition group cursor-zoom-in"
                       >
                         <img 
+                          loading="lazy"
                           src={selectedTicket.imageUrl} 
                           alt="Attachment" 
                           className="w-full h-full object-cover" 
@@ -481,6 +483,7 @@ export const UserSupportTicketsSection: React.FC<UserSupportTicketsSectionProps>
               <X className="w-5 h-5" />
             </button>
             <img 
+              loading="lazy"
               src={previewImage} 
               alt="Attachment Full View" 
               className="max-h-[85vh] object-contain rounded-2xl mx-auto shadow-2xl" 

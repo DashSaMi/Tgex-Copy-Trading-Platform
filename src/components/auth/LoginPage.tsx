@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { PageId, User } from '../../types';
 import { authService } from '../../services/authService';
+import { ticketService } from '../../services/ticketService';
 import { emailService } from '../../services/emailService';
 import { useLanguage } from '../../context/LanguageContext';
 import authVaultImg from '../../assets/images/auth_vault_visual_1795337868267.jpg';
@@ -71,19 +72,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
   const handleSubmitTicket = (e: React.FormEvent) => {
     e.preventDefault();
-    const newTicketId = 'TKT-' + Math.floor(10000 + Math.random() * 90000);
-    const existingTickets = JSON.parse(localStorage.getItem('tgex_support_tickets') || '[]');
-    existingTickets.unshift({
-      id: newTicketId,
-      name: ticketName,
-      email: ticketEmail,
-      subject: ticketSubject,
-      message: ticketMessage,
-      createdAt: new Date().toISOString(),
-      status: 'pending'
-    });
-    localStorage.setItem('tgex_support_tickets', JSON.stringify(existingTickets));
-    setTicketSubmittedId(newTicketId);
+    const created = ticketService.createTicket(
+      '',
+      ticketEmail,
+      ticketName,
+      'پشتیبانی عمومی',
+      ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
+    );
+    setTicketSubmittedId(created.id);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -200,6 +196,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             src={authVaultImg}
             alt={isFa ? 'زیرساخت امنیتی حساب کاربری تیجکس' : 'TGEX Non-Custodial Security Architecture'}
             referrerPolicy="no-referrer"
+            loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-75"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/65 to-slate-950/40" />

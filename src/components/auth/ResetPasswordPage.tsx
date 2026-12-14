@@ -14,13 +14,13 @@ import {
 } from 'lucide-react';
 
 interface ResetPasswordPageProps {
-  token?: string;
+  email: string;
   onNavigate: (page: PageId) => void;
   onResetComplete: () => void;
 }
 
 export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
-  token = 'tgex_reset_token_mock',
+  email,
   onNavigate,
   onResetComplete
 }) => {
@@ -47,11 +47,16 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
       return;
     }
 
+    if (!email || !email.includes('@')) {
+      setErrorMessage('نشست بازیابی معتبر نیست. لطفاً فرایند بازیابی را از ابتدا آغاز فرمایید.');
+      return;
+    }
+
     setAuthState('loading');
 
     try {
       const result = await authService.resetPassword({
-        token,
+        email,
         password,
         confirmPassword
       });
@@ -90,6 +95,9 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
           <p className="text-xs text-slate-400">
             کلمه عبور جدید و مستحکمی برای حساب تیجکس (Tgex) خود انتخاب فرمایید.
           </p>
+          {email && (
+            <p className="text-[11px] text-emerald-400 font-semibold" dir="ltr">{email}</p>
+          )}
         </div>
 
         {/* Card */}
@@ -188,7 +196,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
                 </>
               ) : (
                 <>
-                  <span>ذخیره و ورود به حساب</span>
+                  <span>ذخیره کلمه عبور و بازگشت به ورود</span>
                   <ArrowLeft className="w-4 h-4" />
                 </>
               )}

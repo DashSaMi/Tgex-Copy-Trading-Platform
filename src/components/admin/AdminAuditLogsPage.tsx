@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { AdminAuditLog } from '../../types';
 import { adminService } from '../../services/adminService';
 import { 
@@ -11,6 +11,8 @@ import {
   User, 
   Server, 
   RefreshCw,
+  ChevronLeft,
+  ChevronRight,
   Download
 } from 'lucide-react';
 
@@ -19,6 +21,10 @@ export const AdminAuditLogsPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
+
+  // Pagination (10 items per page)
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 10;
 
   useEffect(() => {
     loadLogs();
@@ -36,18 +42,28 @@ export const AdminAuditLogsPage: React.FC = () => {
     }
   };
 
-  const filteredLogs = logs.filter(l => {
-    const q = search.toLowerCase();
-    const matchesSearch = !q || (
-      l.adminEmail.toLowerCase().includes(q) ||
-      l.action.toLowerCase().includes(q) ||
-      l.targetId.toLowerCase().includes(q) ||
-      (l.targetName && l.targetName.toLowerCase().includes(q)) ||
-      l.details.toLowerCase().includes(q)
-    );
-    const matchesType = filterType === 'all' || l.targetType === filterType;
-    return matchesSearch && matchesType;
-  });
+  const filteredLogs = useMemo(() => {
+    return logs.filter(l => {
+      const q = search.toLowerCase();
+      const matchesSearch = !q || (
+        l.adminEmail.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q) ||
+        l.targetId.toLowerCase().includes(q) ||
+        (l.targetName && l.targetName.toLowerCase().includes(q)) ||
+        l.details.toLowerCase().includes(q)
+      );
+      const matchesType = filterType === 'all' || l.targetType === filterType;
+      return matchesSearch && matchesType;
+    });
+  }, [logs, search, filterType]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, filterType]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredLogs.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedLogs = filteredLogs.slice((safeCurrentPage - 1) * PAGE_SIZE, safeCurrentPage * PAGE_SIZE);
 
   return (
     <div className="space-y-6 pb-12 text-slate-200 text-right" dir="rtl">
@@ -96,7 +112,6 @@ export const AdminAuditLogsPage: React.FC = () => {
         >
           <option value="all">همه دسته‌بندی‌ها</option>
           <option value="user">کاربران (User)</option>
-          <option value="kyc">احراز هویت (KYC)</option>
           <option value="commission">کمیسیون‌ها (Commission)</option>
           <option value="role">نقش‌ها و دسترسی‌ها (Roles)</option>
           <option value="system">تنظیمات سیستم (System)</option>
@@ -120,7 +135,7 @@ export const AdminAuditLogsPage: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {filteredLogs.map((log) => (
+              {paginatedLogs.map((log) => (
                 <tr key={log.id} className="hover:bg-slate-800/30 transition">
                   <td className="py-3.5 px-4 font-mono text-slate-400 text-[11px] whitespace-nowrap" dir="ltr">
                     {log.timestamp}
@@ -158,6 +173,28 @@ export const AdminAuditLogsPage: React.FC = () => {
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Bar (10 items per page) */}
+        {filteredLogs.length > 0 && (
+          <div className="px-4 py-3 bg-slate-950/90 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+            <div>
+              نمایش {(safeCurrentPage - 1) * PAGE_SIZE + 1} تا {Math.min(safeCurrentPage * PAGE_SIZE, filteredLogs.length)} از {filteredLogs.length} لاگ
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button type="button" disabled={safeCurrentPage <= 1} onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>قبلی</span>
+              </button>
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                <button key={pageNum} type="button" onClick={() => setCurrentPage(pageNum)} className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${ pageNum === safeCurrentPage ? 'bg-blue-600 text-white' : 'bg-slate-900 border border-white/10 text-slate-400 hover:text-white' }`}>{pageNum}</button>
+              ))}
+              <button type="button" disabled={safeCurrentPage >= totalPages} onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                <span>بعدی</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
     </div>

@@ -1,0 +1,320 @@
+-- ============================================================
+-- Tgex Copy Trading Platform - Canonical MySQL / MariaDB Schema
+-- Import this file directly into phpMyAdmin on cPanel.
+-- Same tables/columns as server/db/schema.sqlite.sql.
+-- ============================================================
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+CREATE TABLE IF NOT EXISTS users (
+  id                          VARCHAR(32)  NOT NULL PRIMARY KEY,
+  full_name                   VARCHAR(100) NOT NULL DEFAULT '',
+  username                    VARCHAR(50)  NOT NULL UNIQUE,
+  email                       VARCHAR(100) NOT NULL UNIQUE,
+  phone                       VARCHAR(20)  DEFAULT NULL,
+  country                     VARCHAR(50)  DEFAULT NULL,
+  role                        ENUM('user','leader','admin') NOT NULL DEFAULT 'user',
+  is_verified                 TINYINT(1)   NOT NULL DEFAULT 0,
+  referral_code               VARCHAR(32)  DEFAULT NULL,
+  sponsor_id                  VARCHAR(32)  DEFAULT NULL,
+  sponsor_name                VARCHAR(100) DEFAULT NULL,
+  placement_parent_id         VARCHAR(32)  DEFAULT NULL,
+  placement_name              VARCHAR(100) DEFAULT NULL,
+  placement_side              ENUM('left','center','right') DEFAULT NULL,
+  rank_name                   VARCHAR(80)  DEFAULT 'Starter',
+  level                       VARCHAR(50)  DEFAULT NULL,
+  level_letter                CHAR(1)      DEFAULT NULL,
+  level_number                TINYINT      NOT NULL DEFAULT 0,
+  -- Global Position: absolute seat in the WHOLE TGEX Hybrid System (A -> Z, no
+  -- 20-layer cap). Independent of Local Network Level (relative 1..20 depth in a
+  -- member's own downline, which is what drives commission).
+  global_position             VARCHAR(8)   DEFAULT NULL,
+  kyc_status                  ENUM('not_submitted','pending','approved','rejected') NOT NULL DEFAULT 'not_submitted',
+  kyc_rejection_reason        VARCHAR(255) DEFAULT NULL,
+  account_status              ENUM('active','suspended','pending') NOT NULL DEFAULT 'pending',
+  account_mode                ENUM('live','test') NOT NULL DEFAULT 'live',
+  active_capital_usdt         DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  volume_usdt                 DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  profit_usdt                 DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  total_earnings_usdt         DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  current_month_earnings_usdt DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  token_balance               DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  wallet_address              VARCHAR(64)  DEFAULT NULL,
+  two_factor_enabled          TINYINT(1)   NOT NULL DEFAULT 0,
+  callex_deposits_usdt        DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  callex_copy_profit_usdt     DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  callex_total_balance_usdt   DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  callex_synced_at            DATETIME     DEFAULT NULL,
+  callex_registered           TINYINT(1)   NOT NULL DEFAULT 0,
+  callex_cumulative_profit_usdt DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  callex_week_profit_usdt       DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  callex_prev_cumulative_usdt   DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  callex_last_period_key        VARCHAR(16)   DEFAULT NULL,
+  -- Weekly Callex "سود هفته" tracking (independent of the monthly commission basis).
+  callex_week_key               VARCHAR(16)   DEFAULT NULL,
+  callex_weekly_profit_usdt     DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  -- Callex sync boundary classification: 'ok' | 'initial' | 'carryover' | 'gap_review'.
+  callex_sync_status            VARCHAR(24)   DEFAULT NULL,
+  -- Cumulative delta held out of the current settlement period on a 'gap_review'.
+  callex_pending_review_profit_usdt DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  registration_date           DATETIME     DEFAULT NULL,
+  last_login                  DATETIME     DEFAULT NULL,
+  created_at                  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at                  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_sponsor (sponsor_id),
+  KEY idx_placement (placement_parent_id),
+  KEY idx_level_number (level_number)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS user_credentials (
+  user_id       VARCHAR(32)  NOT NULL PRIMARY KEY,
+  email         VARCHAR(100) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  password_salt VARCHAR(64)  DEFAULT NULL,
+  role          ENUM('user','leader','admin') NOT NULL DEFAULT 'user',
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+  token         VARCHAR(128) NOT NULL PRIMARY KEY,
+  refresh_token VARCHAR(128) DEFAULT NULL,
+  user_id       VARCHAR(32)  NOT NULL,
+  expires_at    DATETIME     DEFAULT NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_session_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS pending_verifications (
+  email      VARCHAR(100) NOT NULL PRIMARY KEY,
+  otp_hash   VARCHAR(255) NOT NULL,
+  expires_at DATETIME     NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS user_rank_overrides (
+  user_key   VARCHAR(100) NOT NULL PRIMARY KEY,
+  rank_id    VARCHAR(50)  NOT NULL,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS commission_levels (
+  level_number TINYINT      NOT NULL PRIMARY KEY,
+  letter       CHAR(1)      NOT NULL UNIQUE,
+  rate_percent DECIMAL(6,3) NOT NULL,
+  tier_group   VARCHAR(60)  NOT NULL,
+  requirement  VARCHAR(160) DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS ranks (
+  id                      VARCHAR(50) NOT NULL PRIMARY KEY,
+  name                    VARCHAR(50) NOT NULL,
+  farsi_name              VARCHAR(80) DEFAULT NULL,
+  tier_order              TINYINT     NOT NULL,
+  badge_color             VARCHAR(16) DEFAULT NULL,
+  unlocked_levels         TINYINT     NOT NULL DEFAULT 3,
+  commission_multiplier   DECIMAL(6,3) NOT NULL DEFAULT 1.000,
+  leadership_pool_percent DECIMAL(6,3) NOT NULL DEFAULT 0.000,
+  required_capital        DECIMAL(14,2) NOT NULL DEFAULT 50.00,
+  required_direct_active  TINYINT     NOT NULL DEFAULT 0,
+  required_leg_rank_id    VARCHAR(50) DEFAULT NULL,
+  required_leg_count      TINYINT     NOT NULL DEFAULT 0,
+  requires_approval       TINYINT(1)  NOT NULL DEFAULT 0
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS commission_ledger (
+  id               BIGINT AUTO_INCREMENT PRIMARY KEY,
+  beneficiary_id   VARCHAR(32) NOT NULL,
+  source_user_id   VARCHAR(32) NOT NULL,
+  source_type      ENUM('direct_referral','level_commission','leadership_pool','copy_trading_performance','fast_start_bonus') NOT NULL,
+  level_letter     CHAR(1)     DEFAULT NULL,
+  level_number     TINYINT     DEFAULT NULL,
+  base_profit_usdt DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  rate_percent     DECIMAL(6,3) NOT NULL DEFAULT 0.000,
+  amount_usdt      DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  period_key       VARCHAR(16) DEFAULT NULL,
+  status           ENUM('pending','paid','processing','cancelled') NOT NULL DEFAULT 'pending',
+  tx_hash          VARCHAR(128) DEFAULT NULL,
+  created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_ledger_beneficiary (beneficiary_id, period_key),
+  KEY idx_ledger_source (source_user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS withdrawals (
+  id                       VARCHAR(32) NOT NULL PRIMARY KEY,
+  user_id                  VARCHAR(32) NOT NULL,
+  user_full_name           VARCHAR(100) DEFAULT NULL,
+  username                 VARCHAR(50)  DEFAULT NULL,
+  user_email               VARCHAR(100) DEFAULT NULL,
+  wallet_address           VARCHAR(64)  NOT NULL,
+  wallet_link              VARCHAR(255) DEFAULT NULL,
+  network_type             VARCHAR(16)  DEFAULT NULL,
+  amount_usdt              DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  submitted_at_persian     VARCHAR(64)  DEFAULT NULL,
+  submitted_at_iso         DATETIME     DEFAULT NULL,
+  status                   ENUM('pending','approved','rejected') NOT NULL DEFAULT 'pending',
+  rejection_reason         VARCHAR(255) DEFAULT NULL,
+  reviewed_by_admin_email  VARCHAR(100) DEFAULT NULL,
+  reviewed_at_persian      VARCHAR(64)  DEFAULT NULL,
+  tx_hash                  VARCHAR(128) DEFAULT NULL,
+  hidden_by_admin          TINYINT(1)   NOT NULL DEFAULT 0,
+  hidden_at_iso            DATETIME     DEFAULT NULL,
+  KEY idx_wd_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS payouts (
+  id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+  user_id        VARCHAR(32) NOT NULL,
+  payout_type    ENUM('commission','withdrawal','leadership_pool','adjustment') NOT NULL,
+  period_key     VARCHAR(16) DEFAULT NULL,
+  amount_usdt    DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  wallet_address VARCHAR(64) DEFAULT NULL,
+  tx_hash        VARCHAR(128) DEFAULT NULL,
+  status         ENUM('pending','paid','failed') NOT NULL DEFAULT 'pending',
+  processed_by   VARCHAR(100) DEFAULT NULL,
+  note           VARCHAR(255) DEFAULT NULL,
+  created_at     DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_payout_user (user_id, period_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS kyc_applications (
+  id               VARCHAR(32) NOT NULL PRIMARY KEY,
+  user_id          VARCHAR(32) NOT NULL,
+  user_email       VARCHAR(100) DEFAULT NULL,
+  user_name        VARCHAR(100) DEFAULT NULL,
+  first_name       VARCHAR(60) DEFAULT NULL,
+  last_name        VARCHAR(60) DEFAULT NULL,
+  date_of_birth    VARCHAR(20) DEFAULT NULL,
+  country          VARCHAR(50) DEFAULT NULL,
+  phone            VARCHAR(20) DEFAULT NULL,
+  id_number        VARCHAR(40) DEFAULT NULL,
+  status           ENUM('not_submitted','pending','approved','rejected') NOT NULL DEFAULT 'pending',
+  rejection_reason VARCHAR(255) DEFAULT NULL,
+  submitted_at     DATETIME DEFAULT NULL,
+  updated_at       DATETIME DEFAULT NULL,
+  KEY idx_kyc_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS kyc_documents (
+  id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+  application_id VARCHAR(32) NOT NULL,
+  doc_type       ENUM('id_front','id_back','selfie','additional') NOT NULL,
+  file_name      VARCHAR(160) DEFAULT NULL,
+  file_size      VARCHAR(20)  DEFAULT NULL,
+  file_path      VARCHAR(255) DEFAULT NULL,
+  KEY idx_doc_app (application_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS kyc_audit_logs (
+  id             VARCHAR(32) NOT NULL PRIMARY KEY,
+  application_id VARCHAR(32) NOT NULL,
+  ts             DATETIME    DEFAULT NULL,
+  action         ENUM('SUBMITTED','IN_REVIEW','APPROVED','REJECTED','DOCS_REQUESTED') NOT NULL,
+  admin_email    VARCHAR(100) DEFAULT NULL,
+  note           VARCHAR(255) DEFAULT NULL,
+  KEY idx_klog_app (application_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_users (
+  id            VARCHAR(32) NOT NULL PRIMARY KEY,
+  email         VARCHAR(100) NOT NULL UNIQUE,
+  password_hash VARCHAR(255) NOT NULL,
+  password_salt VARCHAR(64)  DEFAULT NULL,
+  role          VARCHAR(40)  NOT NULL DEFAULT 'admin',
+  permissions   JSON         DEFAULT NULL,
+  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id          VARCHAR(32) NOT NULL PRIMARY KEY,
+  ts          DATETIME    DEFAULT NULL,
+  admin_email VARCHAR(100) DEFAULT NULL,
+  admin_role  VARCHAR(40)  DEFAULT NULL,
+  action      VARCHAR(80)  DEFAULT NULL,
+  target_type VARCHAR(30)  DEFAULT NULL,
+  target_id   VARCHAR(64)  DEFAULT NULL,
+  target_name VARCHAR(120) DEFAULT NULL,
+  details     TEXT         DEFAULT NULL,
+  ip_address  VARCHAR(45)  DEFAULT NULL,
+  status      ENUM('success','failed','warning') DEFAULT 'success'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_activities (
+  id          VARCHAR(32) NOT NULL PRIMARY KEY,
+  type        VARCHAR(40)  DEFAULT NULL,
+  title       VARCHAR(120) DEFAULT NULL,
+  description TEXT         DEFAULT NULL,
+  ts          DATETIME     DEFAULT NULL,
+  user_ref    VARCHAR(120) DEFAULT NULL,
+  user_id     VARCHAR(32)  DEFAULT NULL,
+  admin_email VARCHAR(100) DEFAULT NULL,
+  badge_color VARCHAR(16)  DEFAULT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS support_tickets (
+  id             VARCHAR(32) NOT NULL PRIMARY KEY,
+  user_id        VARCHAR(32) NOT NULL,
+  user_email     VARCHAR(100) DEFAULT NULL,
+  user_full_name VARCHAR(100) DEFAULT NULL,
+  category       VARCHAR(60)  DEFAULT NULL,
+  description    TEXT         DEFAULT NULL,
+  image_url      VARCHAR(255) DEFAULT NULL,
+  status         ENUM('pending','read_and_answered','ended') NOT NULL DEFAULT 'pending',
+  rating_points  TINYINT      DEFAULT NULL,
+  created_at     DATETIME     DEFAULT NULL,
+  updated_at     DATETIME     DEFAULT NULL,
+  KEY idx_ticket_user (user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS ticket_messages (
+  id          VARCHAR(64) NOT NULL PRIMARY KEY,
+  ticket_id   VARCHAR(32) NOT NULL,
+  sender      ENUM('user','admin') NOT NULL,
+  sender_name VARCHAR(100) DEFAULT NULL,
+  message     TEXT,
+  created_at  DATETIME DEFAULT NULL,
+  KEY idx_msg_ticket (ticket_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS deleted_users (
+  user_key   VARCHAR(100) NOT NULL PRIMARY KEY,
+  deleted_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS exchange_sync_log (
+  id                     BIGINT AUTO_INCREMENT PRIMARY KEY,
+  email                  VARCHAR(100) NOT NULL,
+  registered             TINYINT(1) NOT NULL DEFAULT 0,
+  total_deposits         DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  total_copytrade_profit DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  total_balance          DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  period_key             VARCHAR(16) DEFAULT NULL,
+  status                 VARCHAR(20) DEFAULT 'success',
+  synced_at              DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_sync_email (email, synced_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS platform_settings (
+  setting_key   VARCHAR(60) NOT NULL PRIMARY KEY,
+  setting_value TEXT,
+  updated_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Generic JSON document store for content-style datasets (CMS, SEO, Blog,
+-- and the former localStorage key/value registries).
+CREATE TABLE IF NOT EXISTS documents (
+  doc_key    VARCHAR(120) NOT NULL PRIMARY KEY,
+  doc_value  LONGTEXT,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_sessions (
+  token       VARCHAR(128) NOT NULL PRIMARY KEY,
+  admin_id    VARCHAR(64)  NOT NULL,
+  admin_email VARCHAR(100) DEFAULT NULL,
+  expires_at  DATETIME     DEFAULT NULL,
+  created_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_admin_session (admin_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET FOREIGN_KEY_CHECKS = 1;

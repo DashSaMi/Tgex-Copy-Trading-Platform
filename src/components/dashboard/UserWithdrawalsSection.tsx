@@ -19,6 +19,9 @@ import {
   Info
 } from 'lucide-react';
 
+// Minimum USDT amount allowed per withdrawal request (deducted from the user's dashboard profit).
+const MIN_WITHDRAWAL_USDT = 4;
+
 interface UserWithdrawalsSectionProps {
   user: User;
 }
@@ -88,6 +91,16 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
 
     if (parsedAmount <= 0) {
       showNotification(isRtl ? 'لطفاً مبلغ معتبر بیشتر از صفر وارد نمایید.' : 'Please enter a valid withdrawal amount greater than zero.', 'error');
+      return;
+    }
+
+    if (parsedAmount < MIN_WITHDRAWAL_USDT) {
+      showNotification(
+        isRtl
+          ? `حداقل مبلغ برداشت $${MIN_WITHDRAWAL_USDT.toFixed(2)} است.`
+          : `Minimum withdrawal amount is $${MIN_WITHDRAWAL_USDT.toFixed(2)}.`,
+        'error'
+      );
       return;
     }
 
@@ -182,7 +195,7 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
                   {availableUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT
                 </div>
                 <div className="text-[10px] text-slate-400 font-mono flex items-center justify-between gap-2 pt-1 border-t border-white/10">
-                  <span>{isRtl ? 'موجودی کلیکس:' : 'Callex Bal:'}</span>
+                  <span>{isRtl ? 'موجودی کلکس:' : 'Callex Bal:'}</span>
                   <span className="text-cyan-300 font-bold" dir="ltr">
                     ${callexBal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                   </span>
@@ -261,12 +274,19 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
                 </label>
                 <input
                   type="number"
+                  min={MIN_WITHDRAWAL_USDT}
+                  step="0.01"
                   placeholder={t('dash.withdraw.amount_placeholder')}
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   className="w-full p-3 bg-slate-950 border border-white/10 rounded-xl text-xs text-white placeholder:text-slate-600 focus:outline-none focus:border-blue-500 font-mono"
                   dir="ltr"
                 />
+                <p className="text-[10px] text-slate-500">
+                  {isRtl
+                    ? `حداقل مبلغ برداشت $${MIN_WITHDRAWAL_USDT.toFixed(2)} است و از سود پنل شما کسر می‌شود.`
+                    : `Minimum withdrawal is $${MIN_WITHDRAWAL_USDT.toFixed(2)} and is deducted from your dashboard profit.`}
+                </p>
               </div>
 
               {/* Submit Button */}
@@ -342,7 +362,7 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
                         <div className="flex items-center gap-2 text-xs">
                           <Clock className="w-3.5 h-3.5 text-slate-400" />
                           <span className="text-slate-300 font-bold">{t('dash.withdraw.submitted_at')}</span>
-                          <span className="text-amber-300 font-mono font-bold text-[11px]">{isRtl ? req.submittedAtPersian : req.submittedAt}</span>
+                          <span className="text-amber-300 font-mono font-bold text-[11px]">{isRtl ? req.submittedAtPersian : (req.submittedAt || req.submittedAtIso)}</span>
                         </div>
 
                         {/* Status Badge */}
@@ -366,6 +386,17 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
                             </span>
                           )}
                         </div>
+                      </div>
+
+                      {/* Requested Amount */}
+                      <div className="flex items-center justify-between p-2.5 rounded-xl bg-emerald-950/20 border border-emerald-500/20">
+                        <span className="text-slate-400 text-[10px] flex items-center gap-1">
+                          <DollarSign className="w-3 h-3 text-emerald-400" />
+                          {isRtl ? 'مبلغ درخواستی' : 'Requested Amount'}
+                        </span>
+                        <span className="text-emerald-300 font-mono font-black text-sm" dir="ltr">
+                          ${Number(req.amountUsdt || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT
+                        </span>
                       </div>
 
                       {/* Wallet and Network Info */}
@@ -415,9 +446,9 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             <span>{t('dash.withdraw.approved_title')}</span>
                           </div>
-                          {(isRtl ? req.reviewedAtPersian : req.reviewedAt) && (
+                          {(isRtl ? req.reviewedAtPersian : (req.reviewedAt || req.reviewedAtPersian)) && (
                             <div className="text-[11px] text-slate-300">
-                              {t('dash.withdraw.approval_time')} <span className="font-bold text-white">{isRtl ? req.reviewedAtPersian : req.reviewedAt}</span>
+                              {t('dash.withdraw.approval_time')} <span className="font-bold text-white">{isRtl ? req.reviewedAtPersian : (req.reviewedAt || req.reviewedAtPersian)}</span>
                             </div>
                           )}
                           {req.txHash && (

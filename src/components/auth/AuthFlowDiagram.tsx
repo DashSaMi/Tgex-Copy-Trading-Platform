@@ -64,13 +64,6 @@ export const AuthFlowDiagram: React.FC<AuthFlowDiagramProps> = ({ onNavigate }) 
       color: 'border-rose-500/40 text-rose-400 bg-rose-500/10'
     },
     {
-      type: 'kyc_required',
-      title: 'نیاز به احراز هویت (KYC Required)',
-      desc: 'برای برداشت پورسانت و شرکت در سطوح پیشرفته، الزام به تکمیل مدارک هویتی اعلام می‌شود.',
-      badge: 'KYC_PENDING',
-      color: 'border-cyan-500/40 text-cyan-400 bg-cyan-500/10'
-    },
-    {
       type: 'session_expired',
       title: 'انقضای نشست (Session Expired)',
       desc: 'توکن JWT منقضی شده، پاکسازی حافظه نشست و درخواست ورود مجدد کاربر.',

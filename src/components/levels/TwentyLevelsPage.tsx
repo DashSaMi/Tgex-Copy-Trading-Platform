@@ -3,13 +3,15 @@ import { motion, AnimatePresence } from 'motion/react';
 import { User, PageId } from '../../types';
 import {
   databaseService,
-  getLevelIndexFromLevelString,
+  resolveGlobalPositionNumber,
+  globalPositionLetterFromNumber,
+  MAX_LOCAL_NETWORK_LEVELS,
   getUnlockedDownlineDepthForRank,
-  getRequiredRankForRelativeTier,
-  LEVEL_COMMISSION_RATES
+  getRequiredRankForRelativeTier
 } from '../../services/db/databaseService';
 import { adminAuthService } from '../../services/adminAuthService';
 import { authService } from '../../services/authService';
+import { resolveUserDisplayName } from '../../services/db/commissionEngine';
 import { rankService } from '../../services/rankService';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -89,7 +91,14 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
     targetLevelStr.includes('Master Root') ||
     targetLevelStr.includes('ریشه');
 
-  const userLayerNumber = isTargetRoot ? 0 : getLevelIndexFromLevelString(targetLevelStr);
+  // GLOBAL Position (the member's seat in the whole TGEX Hybrid System, A..Z,
+  // uncapped). Shown as its OWN concept. It is NEVER used to hide or shift the
+  // LOCAL 20-layer network below — that always starts at Local Level 1 (the
+  // direct downline) for every viewer, regardless of their Global Position.
+  const globalPosNumber = isTargetRoot
+    ? 0
+    : resolveGlobalPositionNumber((targetDbUser || targetUserObj) as any);
+  const globalPosLetter = globalPosNumber > 0 ? globalPositionLetterFromNumber(globalPosNumber) : '';
   const currentRank = useMemo(
     () =>
       rankService.getUserCurrentRank({
@@ -114,9 +123,14 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
     );
   }, [selectedUserId, targetLevelStr, currentRank.id, refreshTick]);
 
+  // Local Network levels are ALWAYS relative to the network owner (the viewer):
+  // Local Level 1 = their direct downline, Local Level 2 = the next tier, ... up
+  // to Local Level 20. `computeUserNetwork` already returns exactly these
+  // relative levels, so we show ALL of them — never shifted or hidden by the
+  // owner's Global Position.
   const visibleLevels = useMemo(() => {
-    return relativeData.levels.filter((lvl) => lvl.levelNumber > userLayerNumber);
-  }, [relativeData.levels, userLayerNumber]);
+    return relativeData.levels.slice(0, MAX_LOCAL_NETWORK_LEVELS);
+  }, [relativeData.levels]);
 
   useEffect(() => {
     const firstUnlocked = visibleLevels
@@ -124,7 +138,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
       .slice(0, 3)
       .map((lvl) => lvl.letter);
     setExpandedLevels(new Set(firstUnlocked));
-  }, [selectedUserId, userLayerNumber]);
+  }, [selectedUserId, visibleLevels]);
 
   const toggleLevelExpand = (letter: string) => {
     setExpandedLevels((prev) => {
@@ -191,9 +205,6 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
 
   const canSeeOwnerName = isAdmin || isSameIdentity(targetUserObj);
 
-  const userLayerLetter =
-    userLayerNumber > 0 ? LEVEL_COMMISSION_RATES[userLayerNumber - 1]?.letter || '' : '';
-
   const tierFilters = useMemo(() => {
     const defs = [
       { id: 'all', label: isFa ? `همه لایه‌های زیرمجموعه (${visibleLevels.length})` : `All Downline (${visibleLevels.length})`, maxLevel: 20 },
@@ -202,7 +213,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
       { id: 'Leadership', label: isFa ? 'رهبری (۹ تا ۱۲)' : 'Leadership (9–12)', maxLevel: 12 },
       { id: 'Executive', label: isFa ? 'مدیریتی (۱۳ تا ۱۶)' : 'Executive (13–16)', maxLevel: 16 },
       { id: 'Sovereign', label: isFa ? 'اوج (۱۷ تا ۲۰)' : 'Apex (17–20)', maxLevel: 20 }
-    ].filter((f) => f.id === 'all' || userLayerNumber < f.maxLevel);
+    ];
 
     return defs.map((f) => {
       const matching = visibleLevels.filter((lvl) => {
@@ -214,7 +225,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
       const activeCount = matching.reduce((sum, lvl) => sum + (lvl.activeUsers || 0), 0);
       return { ...f, memberCount, activeCount };
     });
-  }, [visibleLevels, userLayerNumber, statusFilter, isFa]);
+  }, [visibleLevels, statusFilter, isFa]);
 
   const sectionSummary = useMemo(() => {
     const totalInSection = filteredLevels.reduce((sum, lvl) => sum + (lvl.users || 0), 0);
@@ -232,11 +243,11 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
       activeInSection,
       directInvitedCount,
       directActiveCount,
-      firstLayerNumber: firstDownline?.levelNumber ?? Math.min(20, userLayerNumber + 1),
+      firstLayerNumber: firstDownline?.levelNumber ?? 1,
       indirectInvitedCount,
       sectionCommissionUsdt
     };
-  }, [filteredLevels, visibleLevels, relativeData.totalDownlineCount, userLayerNumber]);
+  }, [filteredLevels, visibleLevels, relativeData.totalDownlineCount]);
 
   return (
     <div className="space-y-10 py-10 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto text-slate-200" dir={dir}>
@@ -265,16 +276,16 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                   }
                   aria-label={!canSeeOwnerName ? (isFa ? 'نام مخفی شده' : 'Hidden name') : undefined}
                 >
-                  {targetUserObj.fullName || targetUserObj.email}
+                  {resolveUserDisplayName(targetUserObj) || targetUserObj.email}
                 </span>
               </span>
-              {userLayerNumber > 0 && (
+              {globalPosNumber > 0 && (
                 <>
                   <span aria-hidden="true" className="text-slate-600">·</span>
                   <span className="text-blue-300 font-semibold">
                     {isFa
-                      ? `موقعیت شما: سطح ${userLayerNumber} (${userLayerLetter})`
-                      : `Your Tier: Level ${userLayerNumber} (${userLayerLetter})`}
+                      ? `جایگاه سراسری: ${globalPosLetter} (${globalPosNumber})`
+                      : `Global Position: ${globalPosLetter} (${globalPosNumber})`}
                   </span>
                 </>
               )}
@@ -286,13 +297,9 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
             </h1>
 
             <p className="text-xs sm:text-sm text-slate-400 max-w-2xl leading-relaxed">
-              {userLayerNumber > 0
-                ? isFa
-                  ? `شما در سطح ${userLayerNumber} (${userLayerLetter}) قرار دارید؛ سطوح بالاتر و سطح فعلی شما پنهان شده و تنها لایه‌های زیرمجموعه (${userLayerNumber + 1} تا ۲۰) نمایش داده می‌شوند. بر اساس رتبه فعلی شما (${currentRank.farsiName})، ${unlockedLevelsCount} لایه باز و مابقی تا زمان ارتقای رتبه قفل هستند.`
-                  : `You are on Level ${userLayerNumber} (${userLayerLetter}). Levels at or above yours are hidden, showing your ${visibleLevels.length} downline tiers (${userLayerNumber + 1}–20). Your ${currentRank.name} rank unlocks ${unlockedLevelsCount} tiers; deeper profit layers remain locked until rank promotion.`
-                : isFa
-                  ? 'ساختار پورسانت ۱۴٪ در ۲۰ سطح به‌همراه ۳٪ معرفی مستقیم و ۳٪ استخر رهبری (مجموع ۲۰٪ تخصیص بازاریابی). حداکثر ۲۰ معرفی مستقیم در جایگاه اول و سرریز خودکار (Spillover) بر مبنای Sponsor واقعی.'
-                  : '14% distributed across 20 network layers plus 3% Direct Sponsor and 3% Leadership Pool (20% total marketing allocation), with a 20-direct frontline cap and Sponsor-anchored Spillover.'}
+              {isFa
+                ? `پورسانت ۲۰ لایه‌ای بر پایه شبکه شخصی این عضو محاسبه می‌شود: «سطح محلی ۱» زیرمجموعه مستقیم است و تا «سطح محلی ۲۰» ادامه دارد؛ این سطوح کاملاً مستقل از جایگاه سراسری افراد هستند. بر اساس رتبه فعلی (${currentRank.farsiName})، ${unlockedLevelsCount} لایه باز و مابقی تا زمان ارتقای رتبه قفل هستند.`
+                : `The 20-layer commission is computed from this member's OWN local network: Local Level 1 = direct downline, up to Local Level 20 — fully independent of anyone's Global Position. Your ${currentRank.name} rank unlocks ${unlockedLevelsCount} tiers; deeper profit layers remain locked until rank promotion.`}
             </p>
           </div>
 
@@ -310,7 +317,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
               >
                 {allUsers.map((u) => (
                   <option key={u.id} value={u.id}>
-                    {u.fullName} ({u.rank}) - {u.id}
+                    {resolveUserDisplayName(u)} ({u.rank}) - {u.id}
                   </option>
                 ))}
               </select>
@@ -333,7 +340,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                     }
                     aria-label={!canSeeOwnerName ? (isFa ? 'نام مخفی شده' : 'Hidden name') : undefined}
                   >
-                    {targetUserObj.fullName}
+                    {resolveUserDisplayName(targetUserObj)}
                   </span>
                   <span className="text-slate-400">({targetUserObj.id})</span>
                 </div>
@@ -355,13 +362,9 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
             <div>
               <div className="text-[11px] text-slate-400">{isFa ? 'پورسانت شبکه — ۲۰ سطح' : 'Network Commission — 20 Levels'}</div>
               <div className="text-xs text-slate-300 mt-0.5">
-                {userLayerNumber > 0
-                  ? isFa
-                    ? `نمایش لایه‌های ${userLayerNumber + 1} تا ۲۰ زیرمجموعه شما`
-                    : `Showing layers ${userLayerNumber + 1} to 20 below you`
-                  : isFa
-                    ? 'سطح ۱ (۳٪) تا سطح ۲۰ (۰.۰۵٪)'
-                    : 'Level 1 (3.00%) to 20 (0.05%)'}
+                {isFa
+                  ? 'سطح محلی ۱ (۳٪) تا سطح محلی ۲۰ (۰.۰۵٪)'
+                  : 'Local Level 1 (3.00%) to Local Level 20 (0.05%)'}
               </div>
             </div>
             <div className="text-2xl font-black text-cyan-400 font-mono tabular-nums">14.00%</div>
@@ -484,13 +487,9 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
             <h2 className="text-lg sm:text-xl font-black text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-cyan-400" />
               <span>
-                {userLayerNumber > 0
-                  ? isFa
-                    ? `نمودار لایه‌های زیرمجموعه شما (سطح ${userLayerNumber + 1} تا ۲۰)`
-                    : `Your Downline Payout Curve (Levels ${userLayerNumber + 1}–20)`
-                  : isFa
-                    ? 'نمودار توزیع ۱۴٪ پورسانت در ۲۰ سطح'
-                    : '14% Payout Distribution Curve Across 20 Levels'}
+                {isFa
+                  ? 'نمودار توزیع ۱۴٪ پورسانت در شبکه شخصی ۲۰ سطحی'
+                  : '14% Payout Distribution Across the Local 20-Level Network'}
               </span>
             </h2>
             <p className="text-xs text-slate-400 mt-1">
@@ -704,29 +703,23 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
           <div className="p-8 rounded-3xl bg-slate-950/70 border border-white/10 text-center space-y-2">
             <Lock className="w-7 h-7 text-amber-400 mx-auto" />
             <div className="text-sm font-bold text-white">
-              {userLayerNumber >= 20
-                ? isFa
-                  ? 'شما در آخرین سطح ماتریس (لایه ۲۰) قرار دارید'
-                  : 'You are at the final matrix tier (Level 20)'
-                : isFa
-                  ? 'لایه فعالی با فیلتر انتخاب‌شده یافت نشد'
-                  : 'No tiers match the selected filter'}
+              {isFa
+                ? 'لایه‌ای با فیلتر انتخاب‌شده یافت نشد'
+                : 'No tiers match the selected filter'}
             </div>
             <p className="text-xs text-slate-400">
-              {userLayerNumber >= 20
-                ? isFa
-                  ? 'لایه زیرمجموعه‌ای پایین‌تر از سطح ۲۰ وجود ندارد.'
-                  : 'There are no downline tiers below Level 20.'
-                : isFa
-                  ? 'فیلتر را روی همه لایه‌ها قرار دهید تا سطوح قفل‌شده و باز را مشاهده کنید.'
-                  : 'Reset filter to view all unlocked and locked downline tiers.'}
+              {isFa
+                ? 'فیلتر را روی همه لایه‌ها قرار دهید تا سطوح قفل‌شده و باز را مشاهده کنید.'
+                : 'Reset filter to view all unlocked and locked downline tiers.'}
             </p>
           </div>
         ) : (
           filteredLevels.map((lvl) => {
             const isExpanded = expandedLevels.has(lvl.letter);
             const isLocked = lvl.status === 'locked';
-            const relativeDepth = Math.max(1, lvl.levelNumber - userLayerNumber);
+            // Local Network depth is already relative (L1 = direct downline), so
+            // the unlock requirement maps directly to the local level number.
+            const relativeDepth = lvl.levelNumber;
             const reqRank = getRequiredRankForRelativeTier(relativeDepth);
 
             return (

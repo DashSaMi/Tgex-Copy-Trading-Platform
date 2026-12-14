@@ -1,7 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { PageId } from '../../types';
-import { authService } from '../../services/authService';
+import { authService, setPendingRegistration } from '../../services/authService';
+import { ticketService } from '../../services/ticketService';
 import { emailService } from '../../services/emailService';
 import { databaseService, getLayerFromSponsor } from '../../services/db/databaseService';
 import { useLanguage } from '../../context/LanguageContext';
@@ -39,6 +40,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const { language, dir } = useLanguage();
   const isFa = language === 'fa';
   const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [sponsorCode, setSponsorCode] = useState('DX-482917');
   const [showPassword, setShowPassword] = useState(false);
@@ -89,8 +91,40 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
         inheritedLayer
       };
     }
-    return res;
+    return {
+      ...res,
+      name: '',
+      userLevel: '',
+      inheritedLayer: undefined
+    };
   }, [sponsorCode]);
+
+  // Live username validation (format + uniqueness against the roster)
+  const usernameValidation = useMemo(() => {
+    const value = username.trim();
+    if (!value) return { state: 'empty' as const, message: '' };
+    if (!/^[a-zA-Z0-9_.]{3,30}$/.test(value)) {
+      return {
+        state: 'invalid' as const,
+        message: isFa
+          ? 'نام کاربری باید ۳ تا ۳۰ کاراکتر و شامل حروف انگلیسی، عدد، _ یا . باشد.'
+          : 'Username must be 3-30 chars (letters, digits, _ or .).'
+      };
+    }
+    const taken = databaseService
+      .getUsers()
+      .some((u) => (u.username || '').toLowerCase() === value.toLowerCase());
+    if (taken) {
+      return {
+        state: 'taken' as const,
+        message: isFa ? 'این نام کاربری قبلاً گرفته شده است.' : 'This username is already taken.'
+      };
+    }
+    return {
+      state: 'available' as const,
+      message: isFa ? 'نام کاربری قابل استفاده است.' : 'Username is available.'
+    };
+  }, [username, isFa]);
 
   const handleOpenTicketModal = () => {
     setTicketEmail(email.trim() || 'user@example.com');
@@ -101,19 +135,14 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
 
   const handleSubmitTicket = (e: React.FormEvent) => {
     e.preventDefault();
-    const newTicketId = 'TKT-' + Math.floor(10000 + Math.random() * 90000);
-    const existingTickets = JSON.parse(localStorage.getItem('tgex_support_tickets') || '[]');
-    existingTickets.unshift({
-      id: newTicketId,
-      name: ticketName,
-      email: ticketEmail,
-      subject: ticketSubject,
-      message: ticketMessage,
-      createdAt: new Date().toISOString(),
-      status: 'pending'
-    });
-    localStorage.setItem('tgex_support_tickets', JSON.stringify(existingTickets));
-    setTicketSubmittedId(newTicketId);
+    const created = ticketService.createTicket(
+      '',
+      ticketEmail,
+      ticketName,
+      'پشتیبانی عمومی',
+      ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
+    );
+    setTicketSubmittedId(created.id);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -135,6 +164,18 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
         isFa
           ? 'این ایمیل قبلاً در وب‌سایت ثبت شده است. لطفاً وارد حساب کاربری خود شوید.'
           : 'This email is already in use on this website. Please log in instead.'
+      );
+      return;
+    }
+
+    if (!username.trim()) {
+      setErrorMessage(isFa ? 'لطفاً نام کاربری دلخواه خود را وارد نمایید.' : 'Please enter your desired username.');
+      return;
+    }
+    if (usernameValidation.state !== 'available') {
+      setErrorMessage(
+        usernameValidation.message ||
+          (isFa ? 'نام کاربری نامعتبر یا تکراری است.' : 'Username is invalid or already taken.')
       );
       return;
     }
@@ -175,19 +216,17 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
 
     try {
       authService.saveRegisteredCredentials(targetEmail, password);
-      localStorage.setItem('tgex_pending_reg_sponsor_' + targetEmail, sponsorCode.trim());
+      setPendingRegistration(targetEmail, { sponsor: sponsorCode.trim(), username: username.trim() });
       if (PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE && isTestMode) {
-        localStorage.setItem('tgex_pending_reg_mode_' + targetEmail, 'test');
-        localStorage.setItem(
-          'tgex_pending_reg_testbal_' + targetEmail,
-          JSON.stringify({
+        setPendingRegistration(targetEmail, {
+          mode: 'test',
+          testbal: {
             deposits: Math.max(0, Number(testDepositUsdt) || 0),
             profit: Math.max(0, Number(testProfitUsdt) || 0)
-          })
-        );
+          }
+        });
       } else {
-        localStorage.setItem('tgex_pending_reg_mode_' + targetEmail, 'live');
-        localStorage.removeItem('tgex_pending_reg_testbal_' + targetEmail);
+        setPendingRegistration(targetEmail, { mode: 'live', testbal: undefined });
       }
 
       await new Promise((r) => setTimeout(r, 600));
@@ -234,6 +273,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
             src={authVaultImg}
             alt={isFa ? 'ساختار عضویت در شبکه ۲۰ سطحی تیجکس' : 'TGEX 20-Level Onboarding Vault'}
             referrerPolicy="no-referrer"
+            loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-75"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/65 to-slate-950/40" />
@@ -265,8 +305,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
               </h2>
               <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed">
                 {isFa
-                  ? 'با وارد کردن کد معرف معتبر، جایگاه شما در ساختار ۲۰ سطحی ثبت شده و پورسانت‌ها بر اساس حامی واقعی محاسبه می‌شوند.'
-                  : 'Enter an active Sponsor ID to anchor your node in the 20-level Sun System with guaranteed spillover placement.'}
+                  ? 'با وارد کردن کد معرف معتبر، جایگاه سراسری شما در سیستم هیبرید TGEX ثبت می‌شود و پورسانت‌های شبکه‌ای بر اساس عمق شما در شبکه شخصی (Local Network) محاسبه می‌شوند.'
+                  : 'Enter an active Sponsor ID to anchor your node in the TGEX Hybrid System; network commissions are calculated from your depth in each sponsor’s local network.'}
               </p>
             </div>
 
@@ -404,6 +444,54 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                   className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-white/15 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-blue-500 transition"
                   dir="ltr"
                 />
+              </div>
+
+              {/* Username */}
+              <div className="space-y-1.5">
+                <div className="flex justify-between items-center">
+                  <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                    <UserPlus className="w-3.5 h-3.5 text-blue-400" />
+                    <span>{isFa ? 'نام کاربری:' : 'Username:'}</span>
+                  </label>
+                  <span className="text-[10px] text-slate-400 font-medium">
+                    {isFa ? '۳ تا ۳۰ کاراکتر' : '3-30 characters'}
+                  </span>
+                </div>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder={isFa ? 'مثال: ali_trader' : 'e.g. ali_trader'}
+                    required
+                    className={`w-full px-4 py-3 rounded-xl bg-slate-950 border text-white text-xs sm:text-sm font-mono focus:outline-none transition ${
+                      usernameValidation.state === 'available'
+                        ? 'border-emerald-500/60 focus:border-emerald-500'
+                        : usernameValidation.state === 'invalid' || usernameValidation.state === 'taken'
+                          ? 'border-rose-500/50 focus:border-rose-500'
+                          : 'border-white/15 focus:border-blue-500'
+                    }`}
+                    dir="ltr"
+                  />
+                  {usernameValidation.state !== 'empty' && (
+                    <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                      {usernameValidation.state === 'available' ? (
+                        <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                      ) : (
+                        <AlertTriangle className="w-5 h-5 text-rose-400" />
+                      )}
+                    </div>
+                  )}
+                </div>
+                {usernameValidation.message && (
+                  <div
+                    className={`text-[11px] font-mono ${
+                      usernameValidation.state === 'available' ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {usernameValidation.message}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -560,7 +648,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     <div className="text-[11px] text-slate-300 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                       <span>
-                        {isFa ? 'لایه جایگاه در شبکه:' : 'Placement depth tier:'}{' '}
+                        {isFa ? 'جایگاه سراسری شما در سیستم هیبرید:' : 'Your Global Position in the Hybrid System:'}{' '}
                         <strong className="text-white font-mono">{sponsorValidation.inheritedLayer?.networkLevel}</strong> (
                         {sponsorValidation.inheritedLayer?.rankName})
                       </span>

@@ -17,6 +17,7 @@ import {
   ChevronRight,
   ChevronLeft
 } from 'lucide-react';
+import { getDoc, setDoc } from '../../services/db/docStore';
 
 interface NotificationItem {
   id: string;
@@ -58,7 +59,7 @@ const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   },
   {
     id: 'NOTIF-103',
-    title: 'تسویه کامل سودهای هفتگی استخر رهبران طلایی و پلاتینوم',
+    title: 'تسویه کامل سودهای ماهانه استخر رهبران طلایی و پلاتینوم',
     message: 'پاداش‌های استخر رهبری به کیف‌پول‌های اعضای دارای رتبه واریز گردید.',
     type: 'urgent',
     targetAudience: 'leaders',
@@ -70,16 +71,13 @@ const INITIAL_NOTIFICATIONS: NotificationItem[] = [
   }
 ];
 
-const NOTIFICATIONS_STORAGE_KEY = 'tgex_admin_notifications_v1';
+const NOTIFICATIONS_DOC_KEY = 'admin_notifications';
 
 export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => void }> = () => {
   const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
     try {
-      const saved = localStorage.getItem(NOTIFICATIONS_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
+      const saved = getDoc<NotificationItem[] | null>(NOTIFICATIONS_DOC_KEY, null);
+      if (Array.isArray(saved)) return saved;
     } catch {
       // Fallback to initial notifications
     }
@@ -97,7 +95,7 @@ export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => v
   const persistNotifications = (nextList: NotificationItem[]) => {
     setNotifications(nextList);
     try {
-      localStorage.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(nextList));
+      setDoc(NOTIFICATIONS_DOC_KEY, nextList);
     } catch {
       // Ignore storage quota errors
     }

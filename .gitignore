@@ -6,3 +6,11 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Runtime data — never belongs in git or in a deploy bundle
+data/
+uploads/
+
+# Generated deploy artifacts
+.deploy-bundle/
+website.zip

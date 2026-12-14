@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { getDoc, setDoc } from './db/docStore';
 
 export interface HomeCmsContent {
   heroBadge: string;
@@ -188,131 +189,110 @@ export const DEFAULT_CMS_DATA: WebsiteCmsData = {
   lastUpdated: '2026-09-02 20:00'
 };
 
-const CMS_STORAGE_KEY = 'tgex_public_website_cms_data_v2';
+const CMS_DOC_KEY = 'cms_data_v2';
 const CMS_UPDATE_EVENT = 'tgex_cms_content_updated';
 
 class CmsService {
-  private data: WebsiteCmsData;
-
-  constructor() {
-    this.data = this.loadFromStorage();
-  }
-
-  private loadFromStorage(): WebsiteCmsData {
-    try {
-      const stored = localStorage.getItem(CMS_STORAGE_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        return {
-          ...DEFAULT_CMS_DATA,
-          ...parsed,
-          home: { ...DEFAULT_CMS_DATA.home, ...(parsed.home || {}) },
-          about: { ...DEFAULT_CMS_DATA.about, ...(parsed.about || {}) },
-          faq: { ...DEFAULT_CMS_DATA.faq, ...(parsed.faq || {}) },
-          announcement: { ...DEFAULT_CMS_DATA.announcement, ...(parsed.announcement || {}) }
-        };
-      }
-    } catch {
-      // fallback
+  private loadData(): WebsiteCmsData {
+    const parsed = getDoc<any>(CMS_DOC_KEY, null);
+    if (parsed && typeof parsed === 'object') {
+      return {
+        ...DEFAULT_CMS_DATA,
+        ...parsed,
+        home: { ...DEFAULT_CMS_DATA.home, ...(parsed.home || {}) },
+        about: { ...DEFAULT_CMS_DATA.about, ...(parsed.about || {}) },
+        faq: { ...DEFAULT_CMS_DATA.faq, ...(parsed.faq || {}) },
+        announcement: { ...DEFAULT_CMS_DATA.announcement, ...(parsed.announcement || {}) }
+      };
     }
     return DEFAULT_CMS_DATA;
   }
 
   public getData(): WebsiteCmsData {
-    return this.data;
+    return this.loadData();
   }
 
   public getHome(): HomeCmsContent {
-    return this.data.home;
+    return this.loadData().home;
   }
 
   public getAbout(): AboutCmsContent {
-    return this.data.about;
+    return this.loadData().about;
   }
 
   public getFaq(): FaqCmsContent {
-    return this.data.faq;
+    return this.loadData().faq;
   }
 
   public getAnnouncement(): AnnouncementCmsContent {
-    return this.data.announcement;
+    return this.loadData().announcement;
   }
 
   public updateHome(homeData: Partial<HomeCmsContent>): WebsiteCmsData {
-    this.data = {
-      ...this.data,
-      home: { ...this.data.home, ...homeData },
+    const current = this.loadData();
+    return this.saveAndNotify({
+      ...current,
+      home: { ...current.home, ...homeData },
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
-    };
-    this.saveAndNotify();
-    return this.data;
+    });
   }
 
   public updateAbout(aboutData: Partial<AboutCmsContent>): WebsiteCmsData {
-    this.data = {
-      ...this.data,
-      about: { ...this.data.about, ...aboutData },
+    const current = this.loadData();
+    return this.saveAndNotify({
+      ...current,
+      about: { ...current.about, ...aboutData },
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
-    };
-    this.saveAndNotify();
-    return this.data;
+    });
   }
 
   public updateFaq(faqData: Partial<FaqCmsContent>): WebsiteCmsData {
-    this.data = {
-      ...this.data,
-      faq: { ...this.data.faq, ...faqData },
+    const current = this.loadData();
+    return this.saveAndNotify({
+      ...current,
+      faq: { ...current.faq, ...faqData },
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
-    };
-    this.saveAndNotify();
-    return this.data;
+    });
   }
 
   public updateAnnouncement(announcementData: Partial<AnnouncementCmsContent>): WebsiteCmsData {
-    this.data = {
-      ...this.data,
-      announcement: { ...this.data.announcement, ...announcementData },
+    const current = this.loadData();
+    return this.saveAndNotify({
+      ...current,
+      announcement: { ...current.announcement, ...announcementData },
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
-    };
-    this.saveAndNotify();
-    return this.data;
+    });
   }
 
   public updateAll(newData: Partial<WebsiteCmsData>): WebsiteCmsData {
-    this.data = {
-      ...this.data,
+    const current = this.loadData();
+    return this.saveAndNotify({
+      ...current,
       ...newData,
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
-    };
-    this.saveAndNotify();
-    return this.data;
+    });
   }
 
   public resetToDefaults(): WebsiteCmsData {
-    this.data = {
+    return this.saveAndNotify({
       ...DEFAULT_CMS_DATA,
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
-    };
-    this.saveAndNotify();
-    return this.data;
+    });
   }
 
-  private saveAndNotify() {
-    try {
-      localStorage.setItem(CMS_STORAGE_KEY, JSON.stringify(this.data));
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent(CMS_UPDATE_EVENT, { detail: this.data }));
-      }
-    } catch (e) {
-      console.error('Failed to save CMS data', e);
+  private saveAndNotify(data: WebsiteCmsData): WebsiteCmsData {
+    setDoc(CMS_DOC_KEY, data);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(CMS_UPDATE_EVENT, { detail: data }));
     }
+    return data;
   }
 
   public subscribe(callback: (data: WebsiteCmsData) => void): () => void {
     if (typeof window === 'undefined') return () => {};
     const handler = (e: Event) => {
       const customEvent = e as CustomEvent<WebsiteCmsData>;
-      callback(customEvent.detail || this.data);
+      callback(customEvent.detail || this.loadData());
     };
     window.addEventListener(CMS_UPDATE_EVENT, handler);
     return () => window.removeEventListener(CMS_UPDATE_EVENT, handler);

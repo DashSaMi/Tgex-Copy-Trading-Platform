@@ -83,6 +83,11 @@ interface DevOpsStatusResponse {
   memoryRssMb: number;
   memoryHeapUsedMb: number;
   compressionEnabled: boolean;
+  dynamicCompression?: string;
+  precompressedAssets?: number;
+  serverTiming?: boolean;
+  publicPagesSkipDbGate?: boolean;
+  readyEndpoint?: string;
   etagEnabled: boolean;
   trustProxy: boolean;
   passengerTarget: string;
@@ -143,6 +148,10 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [confirmResetCms, setConfirmResetCms] = useState(false);
   const [confirmResetSeo, setConfirmResetSeo] = useState(false);
+
+  // FAQ Items Pagination (10 items per page)
+  const [faqItemsPage, setFaqItemsPage] = useState<number>(1);
+  const FAQ_ITEMS_PER_PAGE = 10;
 
   const showToast = (msg: string, type: 'success' | 'error' = 'success') => {
     setToastType(type);
@@ -293,6 +302,12 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
   const paginatedSeoPages = filteredSeoPages.slice(seoStartIndex, seoStartIndex + SEO_PAGES_PER_PAGE);
   const seoDisplayStart = filteredSeoPages.length === 0 ? 0 : seoStartIndex + 1;
   const seoDisplayEnd = Math.min(seoStartIndex + SEO_PAGES_PER_PAGE, filteredSeoPages.length);
+
+  const faqItems = useMemo(() => cmsData.faq.items, [cmsData.faq.items]);
+  const totalFaqItemsPages = Math.max(1, Math.ceil(faqItems.length / FAQ_ITEMS_PER_PAGE));
+  const safeFaqItemsPage = Math.min(faqItemsPage, totalFaqItemsPages);
+  const faqItemsStartIndex = (safeFaqItemsPage - 1) * FAQ_ITEMS_PER_PAGE;
+  const paginatedFaqItems = faqItems.slice(faqItemsStartIndex, faqItemsStartIndex + FAQ_ITEMS_PER_PAGE);
 
   const sitemapPreviewXml = useMemo(() => {
     return seoService.generateSitemapXml();
@@ -974,7 +989,7 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                           type="text"
                           value={draftPage.ogImage}
                           onChange={(e) => setDraftPage({ ...draftPage, ogImage: e.target.value, twitterImage: e.target.value })}
-                          placeholder="/og-tgex-cover.jpg یا https://..."
+                          placeholder="https://example.com/cover.jpg (خالی = بدون تصویر)"
                           dir="ltr"
                           className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono focus:outline-none focus:border-blue-500"
                         />
@@ -983,8 +998,7 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                           {[
                             { label: 'کاور ماتریس', url: blogCoverMatrix },
                             { label: 'کاور ریسک', url: blogCoverRisk },
-                            { label: 'کاور امنیت', url: blogCoverSecurity },
-                            { label: 'کاور پیش‌فرض OG', url: '/og-tgex-cover.jpg' }
+                            { label: 'کاور امنیت', url: blogCoverSecurity }
                           ].map((preset) => (
                             <button
                               key={preset.label}
@@ -1041,6 +1055,7 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                             src={safeDraftImage}
                             alt={draftPage.ogImageAlt || draftPage.title}
                             className="w-full h-full object-cover"
+                            loading="lazy"
                             onError={() => setImageLoadError(true)}
                           />
                         ) : (
@@ -1414,15 +1429,19 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
               <div className="p-4 rounded-2xl bg-slate-950 border border-white/10 space-y-1.5">
                 <div className="text-[11px] text-slate-400">فشرده‌سازی پاسخ (Express Compression)</div>
                 <div className="text-sm font-black text-emerald-400">
-                  {devOpsStatus?.compressionEnabled ? 'فعال (Gzip >= 1KB)' : 'در حال بررسی...'}
+                  {devOpsStatus?.compressionEnabled ? 'فعال (Gzip پویا + Brotli از پیش‌ساخته)' : 'در حال بررسی...'}
                 </div>
-                <div className="text-[10px] text-slate-500 font-mono">Strong ETag &amp; Trust Proxy Enabled</div>
+                <div className="text-[10px] text-slate-500 font-mono">
+                  {devOpsStatus
+                    ? `${devOpsStatus.precompressedAssets ?? 0} فایل .br در dist/assets • Server-Timing`
+                    : 'Strong ETag & Trust Proxy'}
+                </div>
               </div>
 
               <div className="p-4 rounded-2xl bg-slate-950 border border-white/10 space-y-1.5">
                 <div className="text-[11px] text-slate-400">مدیریت کش استاتیک (/assets/*)</div>
                 <div className="text-sm font-black text-cyan-400">۱ سال Immutable Cache</div>
-                <div className="text-[10px] text-slate-500 font-mono">ManualChunks (React, Charts, Motion)</div>
+                <div className="text-[10px] text-slate-500 font-mono">Vendor chunk React + code-splitting خودکار</div>
               </div>
 
               <div className="p-4 rounded-2xl bg-slate-950 border border-white/10 space-y-1.5">
@@ -1434,7 +1453,7 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                   وضعیت بیلد سرور: {devOpsStatus?.distServerBuilt ? 'آماده اجرا' : 'اجرای npm run build در سرور'}
                 </div>
                 <div className="text-[10px] text-slate-500 font-mono" dir="ltr">
-                  env: {devOpsStatus?.passengerAppEnv || 'production'} • listen: {devOpsStatus?.listenerTarget || '3000'}
+                  env: {devOpsStatus?.passengerAppEnv || 'production'} • listen: {devOpsStatus?.listenerTarget || '3000'} • {devOpsStatus?.readyEndpoint || '/api/ready'}
                 </div>
               </div>
 
@@ -1716,12 +1735,14 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                     <input type="text" value={cmsData.faq.subtitle} onChange={(e) => updateFaqField('subtitle', e.target.value)} className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs" />
                   </div>
                   <div className="space-y-3">
-                    {cmsData.faq.items.map((item, index) => (
-                      <div key={item.id || index} className="p-4 rounded-2xl bg-slate-950 border border-white/10 space-y-2.5">
+                    {paginatedFaqItems.map((item, index) => {
+                      const realIndex = faqItemsStartIndex + index;
+                      return (
+                      <div key={item.id || realIndex} className="p-4 rounded-2xl bg-slate-950 border border-white/10 space-y-2.5">
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-cyan-400">پرسش {index + 1}</span>
+                          <span className="text-xs font-bold text-cyan-400">پرسش {realIndex + 1}</span>
                           <div className="flex items-center gap-2">
-                            <select value={item.category} onChange={(e) => updateFaqItem(index, 'category', e.target.value)} className="px-2 py-1 rounded-lg bg-slate-900 border border-white/10 text-slate-300 text-[11px]">
+                            <select value={item.category} onChange={(e) => updateFaqItem(realIndex, 'category', e.target.value)} className="px-2 py-1 rounded-lg bg-slate-900 border border-white/10 text-slate-300 text-[11px]">
                               <option value="registration">ثبت‌نام</option>
                               <option value="security">امنیت</option>
                               <option value="verification">وریفای</option>
@@ -1730,16 +1751,39 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                               <option value="earnings">پاداش</option>
                               <option value="general">عمومی</option>
                             </select>
-                            <button onClick={() => removeFaqItem(index)} className="p-1 text-rose-400 hover:bg-rose-500/20 rounded-lg">
+                            <button onClick={() => removeFaqItem(realIndex)} className="p-1 text-rose-400 hover:bg-rose-500/20 rounded-lg">
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
-                        <input type="text" value={item.question} onChange={(e) => updateFaqItem(index, 'question', e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-white text-xs font-bold" />
-                        <textarea rows={2} value={item.answer} onChange={(e) => updateFaqItem(index, 'answer', e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-white text-xs" />
+                        <input type="text" value={item.question} onChange={(e) => updateFaqItem(realIndex, 'question', e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-white text-xs font-bold" />
+                        <textarea rows={2} value={item.answer} onChange={(e) => updateFaqItem(realIndex, 'answer', e.target.value)} className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-white/10 text-white text-xs" />
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
+
+                  {/* Pagination Bar (10 items per page) */}
+                  {faqItems.length > 0 && (
+                    <div className="px-4 py-3 bg-slate-950/90 border border-white/10 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+                      <div>
+                        نمایش {(safeFaqItemsPage - 1) * FAQ_ITEMS_PER_PAGE + 1} تا {Math.min(safeFaqItemsPage * FAQ_ITEMS_PER_PAGE, faqItems.length)} از {faqItems.length} سوال
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button type="button" disabled={safeFaqItemsPage <= 1} onClick={() => setFaqItemsPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                          <ChevronRight className="w-3.5 h-3.5" />
+                          <span>قبلی</span>
+                        </button>
+                        {Array.from({ length: totalFaqItemsPages }, (_, i) => i + 1).map((pageNum) => (
+                          <button key={pageNum} type="button" onClick={() => setFaqItemsPage(pageNum)} className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${ pageNum === safeFaqItemsPage ? 'bg-blue-600 text-white' : 'bg-slate-900 border border-white/10 text-slate-400 hover:text-white' }`}>{pageNum}</button>
+                        ))}
+                        <button type="button" disabled={safeFaqItemsPage >= totalFaqItemsPages} onClick={() => setFaqItemsPage((p) => Math.min(totalFaqItemsPages, p + 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                          <span>بعدی</span>
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 

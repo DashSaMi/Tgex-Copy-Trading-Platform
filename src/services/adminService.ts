@@ -8,12 +8,14 @@ import {
   AdminRolePermission, 
   AdminRoleType,
   LevelBreakdownItem,
-  KycStatus,
   User
 } from '../types';
-import { authService } from './authService';
-import { kycService } from './kycService';
 import { databaseService } from './db/databaseService';
+import { defaultIsEligible } from './db/commissionEngine';
+import { getDoc, setDoc } from './db/docStore';
+
+const DOC_ADMIN_AUDIT_KEY = 'admin_audit_logs';
+const DOC_ADMIN_ACTIVITIES_KEY = 'admin_activities';
 
 const STORAGE_ADMIN_USERS_KEY = 'tgex_admin_users_db';
 const STORAGE_ADMIN_AUDIT_KEY = 'tgex_admin_audit_logs_db';
@@ -30,7 +32,7 @@ const INITIAL_AUDIT_LOGS: AdminAuditLog[] = [
     targetType: 'system',
     targetId: 'callex_v1',
     targetName: 'Callex Exchange API Proxy',
-    details: 'اتصال هسته مالی کلیکس و همگام‌سازی موجودی کاربران راه‌اندازی شد.',
+    details: 'اتصال هسته مالی کلکس و همگام‌سازی موجودی کاربران راه‌اندازی شد.',
     ipAddress: '127.0.0.1',
     status: 'success'
   }
@@ -41,8 +43,8 @@ const INITIAL_ACTIVITIES: AdminActivityItem[] = [
   {
     id: 'act_init_1',
     type: 'admin_action',
-    title: 'راه‌اندازی اتصال کلیکس (Callex API)',
-    description: 'سرویس دریافت موجودی و سود کپی‌ترید واقعی از صرافی کلیکس فعال است.',
+    title: 'راه‌اندازی اتصال کلکس (Callex API)',
+    description: 'سرویس دریافت موجودی و سود کپی‌ترید واقعی از صرافی کلکس فعال است.',
     timestamp: 'هم‌اکنون',
     user: 'سیستم مرکزی تیجکس',
     userId: 'DX-482917',
@@ -62,13 +64,11 @@ class AdminService {
       admin: {
         canManageUsers: true,
         canEditProfiles: true,
-        canReviewKyc: true,
         canViewAuditLogs: true,
         canManageCommissions: true,
         canConfigureRanks: true
       },
       compliance_admin: {
-        canReviewKyc: true,
         canManageUsers: true,
         canViewAuditLogs: true
       },
@@ -96,10 +96,7 @@ class AdminService {
   async getDashboardKPIs(): Promise<AdminKPISummary> {
     const users = databaseService.getUsers();
     const totalUsers = users.length;
-    const activeUsers = users.filter(u => u.accountStatus === 'active' && u.kycStatus === 'approved').length;
-    const pendingKyc = users.filter(u => u.kycStatus === 'pending').length;
-    const approvedKyc = users.filter(u => u.kycStatus === 'approved').length;
-    const rejectedKyc = users.filter(u => u.kycStatus === 'rejected').length;
+    const activeUsers = users.filter(u => u.accountStatus === 'active').length;
     const pendingWithdrawals = databaseService
       .getWithdrawalRequests()
       .filter(w => w.status === 'pending').length;
@@ -112,9 +109,6 @@ class AdminService {
     return {
       totalUsers,
       activeUsers,
-      pendingKyc,
-      approvedKyc,
-      rejectedKyc,
       pendingWithdrawals,
       totalNetworkCount,
       totalNetworkProfitUsdt,
@@ -131,10 +125,6 @@ class AdminService {
    */
   async getDashboardCharts() {
     const users = databaseService.getUsers();
-    const approvedCount = users.filter(u => u.kycStatus === 'approved').length;
-    const pendingCount = users.filter(u => u.kycStatus === 'pending').length;
-    const rejectedCount = users.filter(u => u.kycStatus === 'rejected').length;
-    const notStartedCount = users.filter(u => u.kycStatus === 'not_submitted').length;
 
     // Relative level distribution for TGEX Root
     const relLevels = databaseService.getRelative20LevelsForUser('DX-482917').levels;
@@ -142,20 +132,51 @@ class AdminService {
     const totalC = Math.round(users.reduce((a, b) => a + (b.totalEarningsUsdt || 0), 0) * 100) / 100;
     const uCount = users.length;
 
+    // Real growth series: cumulative registrations per month, derived from each
+    // user's actual registrationDate. No fabricated ratios.
+    const monthKeyOf = (raw: string): { y: number; m: number } | null => {
+      const dt = new Date(String(raw || '').replace(' ', 'T'));
+      if (isNaN(dt.getTime())) return null;
+      return { y: dt.getFullYear(), m: dt.getMonth() };
+    };
+    const registrationMonths = users
+      .map(u => monthKeyOf(u.registrationDate))
+      .filter((x): x is { y: number; m: number } => !!x)
+      .sort((a, b) => a.y - b.y || a.m - b.m);
+
+    const distinctMonths: Array<{ y: number; m: number }> = [];
+    for (const mk of registrationMonths) {
+      const last = distinctMonths[distinctMonths.length - 1];
+      if (!last || last.y !== mk.y || last.m !== mk.m) distinctMonths.push(mk);
+    }
+
+    const nowRef = new Date();
+    const currentMonth = { y: nowRef.getFullYear(), m: nowRef.getMonth() };
+    const seriesMonths = distinctMonths.slice(-5);
+    const hasCurrent = seriesMonths.some(s => s.y === currentMonth.y && s.m === currentMonth.m);
+    if (!hasCurrent) seriesMonths.push(currentMonth);
+
+    const faMonthLabel = (mk: { y: number; m: number }) =>
+      new Intl.DateTimeFormat('fa-IR', { month: 'long', year: 'numeric' }).format(new Date(mk.y, mk.m, 1));
+
+    const userAndNetworkGrowth = (seriesMonths.length > 0 ? seriesMonths : [currentMonth]).map((mk, idx, arr) => {
+      const cumulative = registrationMonths.filter(r => r.y < mk.y || (r.y === mk.y && r.m === mk.m)).length;
+      const isLast = idx === arr.length - 1;
+      return {
+        month: faMonthLabel(mk),
+        users: cumulative,
+        network: cumulative,
+        // Only the current cumulative totals are known; historical profit is not stored.
+        profit: isLast ? totalP : 0,
+        commission: isLast ? totalC : 0
+      };
+    });
+
     return {
-      userAndNetworkGrowth: [
-        { month: 'اردیبهشت', users: Math.max(1, Math.round(uCount * 0.3)), network: Math.max(1, Math.round(uCount * 0.3)), profit: Math.round(totalP * 0.15 * 100) / 100, commission: Math.round(totalC * 0.15 * 100) / 100 },
-        { month: 'خرداد', users: Math.max(1, Math.round(uCount * 0.5)), network: Math.max(1, Math.round(uCount * 0.5)), profit: Math.round(totalP * 0.35 * 100) / 100, commission: Math.round(totalC * 0.35 * 100) / 100 },
-        { month: 'تیر', users: Math.max(1, Math.round(uCount * 0.7)), network: Math.max(1, Math.round(uCount * 0.7)), profit: Math.round(totalP * 0.6 * 100) / 100, commission: Math.round(totalC * 0.6 * 100) / 100 },
-        { month: 'مرداد', users: Math.max(1, Math.round(uCount * 0.85)), network: Math.max(1, Math.round(uCount * 0.85)), profit: Math.round(totalP * 0.8 * 100) / 100, commission: Math.round(totalC * 0.8 * 100) / 100 },
-        { month: 'شهریور (جاری)', users: uCount, network: uCount, profit: totalP, commission: totalC }
-      ],
-      kycDistribution: [
-        { name: 'تایید شده (Approved)', count: approvedCount, color: '#10b981' },
-        { name: 'در صف بررسی (Pending)', count: pendingCount, color: '#f59e0b' },
-        { name: 'رد شده (Rejected)', count: rejectedCount, color: '#ef4444' },
-        { name: 'ارسال نشده (Not Started)', count: notStartedCount, color: '#64748b' }
-      ],
+      userAndNetworkGrowth: userAndNetworkGrowth.length > 0
+        ? userAndNetworkGrowth
+        : [{ month: faMonthLabel(currentMonth), users: uCount, network: uCount, profit: totalP, commission: totalC }],
+
       rankDistribution: [
         { rank: 'Starter/Member', users: users.filter(u => u.rank.includes('Member') || u.rank.includes('Starter')).length, color: '#64748b' },
         { rank: 'Bronze', users: users.filter(u => u.rank.includes('Bronze')).length, color: '#cd7f32' },
@@ -171,16 +192,85 @@ class AdminService {
     };
   }
 
+  private computePlacementSubtreeStats(users: ReturnType<typeof databaseService.getUsers>) {
+    const byId = new Map(users.map(u => [u.id, u]));
+    const childrenMap = new Map<string, typeof users>();
+    for (const u of users) {
+      const pid = (u.placementParentId || '').trim();
+      if (!pid || !byId.has(pid) || pid === u.id) continue;
+      const list = childrenMap.get(pid) || [];
+      list.push(u);
+      childrenMap.set(pid, list);
+    }
+
+    const statsMap = new Map<
+      string,
+      {
+        networkSize: number;
+        activeUsers: number;
+        inactiveUsers: number;
+        teamVolumeUsdt: number;
+        teamProfitOnlyUsdt: number;
+        maxSubtreeDepth: number;
+      }
+    >();
+
+    for (const root of users) {
+      let networkSize = 0;
+      let activeUsers = 0;
+      let teamVolumeUsdt = 0;
+      let teamProfitOnlyUsdt = 0;
+      let maxSubtreeDepth = 0;
+
+      const visited = new Set<string>([root.id]);
+      const queue: Array<{ id: string; depth: number }> = [{ id: root.id, depth: 0 }];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        const children = childrenMap.get(cur.id) || [];
+        for (const ch of children) {
+          if (visited.has(ch.id)) continue;
+          visited.add(ch.id);
+          const d = cur.depth + 1;
+          networkSize++;
+          if (ch.accountStatus === 'active') activeUsers++;
+          teamVolumeUsdt += Number(ch.callexDepositsUsdt ?? ch.volumeUsdt ?? 0) || 0;
+          teamProfitOnlyUsdt += Number(ch.profitUsdt ?? 0) || 0;
+          if (d > maxSubtreeDepth) maxSubtreeDepth = d;
+          queue.push({ id: ch.id, depth: d });
+        }
+      }
+
+      statsMap.set(root.id, {
+        networkSize,
+        activeUsers,
+        inactiveUsers: Math.max(0, networkSize - activeUsers),
+        teamVolumeUsdt: Math.round(teamVolumeUsdt * 100) / 100,
+        teamProfitOnlyUsdt: Math.round(teamProfitOnlyUsdt * 100) / 100,
+        maxSubtreeDepth
+      });
+    }
+
+    return statsMap;
+  }
+
   /**
-   * Top Users (Leaderboard from Real Database)
+   * Full Top Users Leaderboard Dataset from Real Database & Commission Engine
    */
-  async getTopUsers(): Promise<TopUserAdminItem[]> {
+  async getAllTopUsers(): Promise<TopUserAdminItem[]> {
     const users = databaseService.getUsers();
+    const earningsRows = databaseService.getNetworkEarningsTable();
+    const earningsById = new Map(earningsRows.map(r => [r.id, r]));
+    const subtreeStats = this.computePlacementSubtreeStats(users);
+
     return [...users]
-      .sort((a, b) => ((b.callexTotalBalanceUsdt ?? (b.volumeUsdt + b.profitUsdt)) - (a.callexTotalBalanceUsdt ?? (a.volumeUsdt + a.profitUsdt))))
-      .slice(0, 6)
       .map(u => {
-        const subtree = databaseService.getSubtreeUsers(u.id);
+        const er = earningsById.get(u.id);
+        const st = subtreeStats.get(u.id);
+        const activeCap = Math.round((Number(u.callexDepositsUsdt ?? u.volumeUsdt ?? 0) || 0) * 100) / 100;
+        const profit = Math.round((Number(u.profitUsdt ?? 0) || 0) * 100) / 100;
+        const totalBalance = Math.round((Number(u.callexTotalBalanceUsdt ?? (activeCap + profit)) || 0) * 100) / 100;
+        const totalCommission = er ? er.totalCommissionUsdt : Math.round((Number(u.totalEarningsUsdt ?? 0) || 0) * 100) / 100;
+
         return {
           id: u.id,
           name: u.fullName,
@@ -188,50 +278,93 @@ class AdminService {
           email: u.email,
           rank: u.rank,
           level: u.level,
-          network: subtree.length,
-          profit: u.profitUsdt,
-          commission: u.totalEarningsUsdt
+          network: st?.networkSize ?? 0,
+          profit,
+          commission: totalCommission,
+          activeCapitalUsdt: activeCap,
+          callexTotalBalanceUsdt: totalBalance,
+          directReferralsCount: er?.directReferralsCount ?? 0,
+          activeNetworkUsers: st?.activeUsers ?? 0,
+          inactiveNetworkUsers: st?.inactiveUsers ?? 0,
+          sponsorId: u.sponsorId,
+          sponsorName: u.sponsorName,
+          placementParentId: u.placementParentId,
+          directCommissionUsdt: er?.directCommissionUsdt ?? 0,
+          matrixCommissionUsdt: er?.matrixCommissionUsdt ?? 0,
+          leadershipPoolUsdt: er?.leadershipPoolUsdt ?? 0,
+          teamVolumeUsdt: st?.teamVolumeUsdt ?? 0,
+          accountStatus: u.accountStatus,
+          eligible: er?.eligible ?? defaultIsEligible(u)
         };
-      });
+      })
+      .sort((a, b) => (b.callexTotalBalanceUsdt ?? 0) - (a.callexTotalBalanceUsdt ?? 0));
   }
 
   /**
-   * Top Networks from Real Database
+   * Top Users (Overview 6-row preview)
    */
-  async getTopNetworks(): Promise<TopNetworkAdminItem[]> {
+  async getTopUsers(): Promise<TopUserAdminItem[]> {
+    const all = await this.getAllTopUsers();
+    return all.slice(0, 6);
+  }
+
+  /**
+   * Full Top Networks Dataset from Real Database & Commission Engine
+   */
+  async getAllTopNetworks(): Promise<TopNetworkAdminItem[]> {
     const users = databaseService.getUsers();
+    const earningsRows = databaseService.getNetworkEarningsTable();
+    const earningsById = new Map(earningsRows.map(r => [r.id, r]));
+    const subtreeStats = this.computePlacementSubtreeStats(users);
+
     return [...users]
       .map(u => {
-        const subtree = databaseService.getSubtreeUsers(u.id);
-        const activeCount = subtree.filter(s => s.accountStatus === 'active' && s.kycStatus === 'approved').length;
-        const genProfit = subtree.reduce((a, s) => a + (s.profitUsdt || 0), 0) + u.profitUsdt;
-        const relData = databaseService.getRelative20LevelsForUser(u.id);
-        const maxDepth = relData.levels.filter(l => l.users > 0).length || 1;
+        const er = earningsById.get(u.id);
+        const st = subtreeStats.get(u.id);
+        const activeCap = Math.round((Number(u.callexDepositsUsdt ?? u.volumeUsdt ?? 0) || 0) * 100) / 100;
+        const ownProfit = Math.round((Number(u.profitUsdt ?? 0) || 0) * 100) / 100;
+        const generatedProfit = Math.round(((st?.teamProfitOnlyUsdt ?? 0) + ownProfit) * 100) / 100;
+        const totalCommission = er ? er.totalCommissionUsdt : Math.round((Number(u.totalEarningsUsdt ?? 0) || 0) * 100) / 100;
 
         return {
           id: u.id,
           userName: u.fullName,
           username: u.username,
           sponsorName: u.sponsorName,
-          networkSize: subtree.length,
-          activeUsers: activeCount,
-          generatedProfit: genProfit,
-          commission: u.totalEarningsUsdt,
-          depth: maxDepth
+          networkSize: st?.networkSize ?? 0,
+          activeUsers: st?.activeUsers ?? 0,
+          inactiveUsers: st?.inactiveUsers ?? 0,
+          generatedProfit,
+          commission: totalCommission,
+          depth: Math.max(1, st?.maxSubtreeDepth ?? 0),
+          rank: u.rank,
+          activeCapitalUsdt: activeCap,
+          directReferralsCount: er?.directReferralsCount ?? 0,
+          teamVolumeUsdt: st?.teamVolumeUsdt ?? 0,
+          directCommissionUsdt: er?.directCommissionUsdt ?? 0,
+          matrixCommissionUsdt: er?.matrixCommissionUsdt ?? 0,
+          leadershipPoolUsdt: er?.leadershipPoolUsdt ?? 0,
+          accountStatus: u.accountStatus,
+          eligible: er?.eligible ?? defaultIsEligible(u)
         };
       })
-      .sort((a, b) => b.networkSize - a.networkSize)
-      .slice(0, 6);
+      .sort((a, b) => b.networkSize - a.networkSize || b.generatedProfit - a.generatedProfit);
+  }
+
+  /**
+   * Top Networks (Overview 6-row preview)
+   */
+  async getTopNetworks(): Promise<TopNetworkAdminItem[]> {
+    const all = await this.getAllTopNetworks();
+    return all.slice(0, 6);
   }
 
   /**
    * Recent Activities
    */
   async getRecentActivities(): Promise<AdminActivityItem[]> {
-    try {
-      const data = localStorage.getItem(STORAGE_ADMIN_ACTIVITIES_KEY);
-      if (data) return JSON.parse(data);
-    } catch {}
+    const data = getDoc<AdminActivityItem[] | null>(DOC_ADMIN_ACTIVITIES_KEY, null);
+    if (Array.isArray(data)) return data;
     return INITIAL_ACTIVITIES;
   }
 
@@ -239,10 +372,8 @@ class AdminService {
    * Audit Logs
    */
   async getAuditLogs(): Promise<AdminAuditLog[]> {
-    try {
-      const data = localStorage.getItem(STORAGE_ADMIN_AUDIT_KEY);
-      if (data) return JSON.parse(data);
-    } catch {}
+    const data = getDoc<AdminAuditLog[] | null>(DOC_ADMIN_AUDIT_KEY, null);
+    if (Array.isArray(data)) return data;
     return INITIAL_AUDIT_LOGS;
   }
 
@@ -258,18 +389,15 @@ class AdminService {
         ...log
       };
       logs.unshift(newLog);
-      localStorage.setItem(STORAGE_ADMIN_AUDIT_KEY, JSON.stringify(logs.slice(0, 200)));
+      setDoc(DOC_ADMIN_AUDIT_KEY, logs.slice(0, 200));
     } catch (e) {
       console.error('Failed to save audit log', e);
     }
   }
 
   private getStoredAuditLogs(): AdminAuditLog[] {
-    try {
-      const data = localStorage.getItem(STORAGE_ADMIN_AUDIT_KEY);
-      if (data) return JSON.parse(data);
-    } catch {}
-    return INITIAL_AUDIT_LOGS;
+    const data = getDoc<AdminAuditLog[] | null>(DOC_ADMIN_AUDIT_KEY, null);
+    return Array.isArray(data) ? data : INITIAL_AUDIT_LOGS;
   }
 
   /**
@@ -303,7 +431,6 @@ class AdminService {
       rank: updates.rank,
       level: updates.level,
       accountStatus: updates.accountStatus === 'pending_verification' ? 'pending' : (updates.accountStatus === 'inactive' ? 'suspended' : updates.accountStatus),
-      kycStatus: updates.kycStatus
     });
     if (!updated) return null;
 
@@ -316,7 +443,7 @@ class AdminService {
       targetId: userId,
       targetName: updated.fullName,
       details: `ویرایش اطلاعات کاربری شامل نام: ${updated.fullName}، تلفن: ${updated.phone}، رتبه: ${updated.rank}`,
-      ipAddress: '185.191.171.42',
+      ipAddress: 'server-verified',
       status: 'success'
     });
 
@@ -340,7 +467,7 @@ class AdminService {
       targetId: userId,
       targetName: user.fullName,
       details: `تعلیق حساب کاربری به دلیل: ${reason}`,
-      ipAddress: '185.191.171.42',
+      ipAddress: 'server-verified',
       status: 'warning'
     });
 
@@ -363,7 +490,7 @@ class AdminService {
       targetId: userId,
       targetName: user.fullName,
       details: 'فعال‌سازی مجدد حساب کاربری و بازگرداندن کلیه دسترسی‌های سیستمی.',
-      ipAddress: '185.191.171.42',
+      ipAddress: 'server-verified',
       status: 'success'
     });
 
@@ -390,7 +517,7 @@ class AdminService {
       targetId: target?.id || userId,
       targetName: target?.fullName || userId,
       details: `حذف کامل حساب کاربری (${target?.email || userId}) از سیستم توسط مدیر.`,
-      ipAddress: '185.191.171.42',
+      ipAddress: 'server-verified',
       status: 'warning'
     });
 
@@ -414,16 +541,15 @@ class AdminService {
       fullName: user.fullName || user.email.split('@')[0],
       username: user.username || user.email.split('@')[0],
       email: user.email,
-      phone: '+989' + Math.floor(10000000 + Math.random() * 90000000),
+      phone: (user as any).phone || '',
       sponsorId: user.sponsorId || 'DX-482917',
-      sponsorName: sponsorName || user.sponsorName || 'سامان کریمیان',
+      sponsorName: sponsorName || user.sponsorName || 'TGEX Head',
       placementParentId: user.placementParentId || 'DX-482917',
       placementName: placementName || 'شاخه اصلی شبکه (Direct Placement)',
       placementSide: 'left',
       rank: user.rankName || 'Member (عضو جدید)',
       level: user.networkLevel || 'سطح ۱ (Level A)',
-      kycStatus: user.kycStatus || 'not_submitted',
-      accountStatus: user.kycStatus === 'approved' ? 'active' : 'active',
+      accountStatus: 'active',
       volumeUsdt: 0,
       profitUsdt: 0,
       totalEarningsUsdt: 0,
@@ -432,7 +558,7 @@ class AdminService {
       country: 'Iran',
       registrationDate: regDate,
       lastLogin: regDate,
-      walletAddress: '0x' + Math.random().toString(36).substring(2, 6) + '...' + Math.random().toString(36).substring(2, 6)
+      walletAddress: (user as any).walletAddress || ''
     });
 
     // Add activity
@@ -451,27 +577,12 @@ class AdminService {
     return adminList.find(u => u.email === user.email) || adminList[0];
   }
 
-  /**
-   * Update KYC status in database when approved / rejected
-   */
-  updateUserKycStatus(userId: string, email: string, kycStatus: KycStatus): boolean {
-    const list = databaseService.getUsers();
-    const user = list.find(u => u.id === userId || u.id === 'DX-' + userId.replace('usr_', '') || u.email.toLowerCase() === email.toLowerCase());
-    if (!user) return false;
-
-    databaseService.updateUser(user.id, {
-      kycStatus: kycStatus,
-      accountStatus: kycStatus === 'approved' ? 'active' : user.accountStatus
-    });
-    return true;
-  }
 
   private recordActivity(activity: AdminActivityItem) {
     try {
-      const data = localStorage.getItem(STORAGE_ADMIN_ACTIVITIES_KEY);
-      const activities: AdminActivityItem[] = data ? JSON.parse(data) : INITIAL_ACTIVITIES;
+      const activities = getDoc<AdminActivityItem[] | null>(DOC_ADMIN_ACTIVITIES_KEY, null) ?? INITIAL_ACTIVITIES;
       activities.unshift(activity);
-      localStorage.setItem(STORAGE_ADMIN_ACTIVITIES_KEY, JSON.stringify(activities.slice(0, 50)));
+      setDoc(DOC_ADMIN_ACTIVITIES_KEY, activities.slice(0, 50));
     } catch {}
   }
 }

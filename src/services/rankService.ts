@@ -3,6 +3,50 @@ import {
   UserRankProgress, 
   User 
 } from '../types';
+import { getDoc, setDoc, getSessionDocKey } from './db/docStore';
+import { databaseService, getStoredRankOverride, setStoredRankOverride } from './db/databaseService';
+import { adminAuthService } from './adminAuthService';
+import {
+  countQualifyingLegs,
+  computeLegVolumes,
+  type PlacementNode
+} from './db/commissionEngine';
+
+/** Persisted doc (synced to the SQL `documents` table) of management-granted rank approvals. */
+const RANK_APPROVALS_DOC_KEY = 'tgex_rank_management_approvals';
+
+export interface RankApprovalRecord {
+  id: string;
+  userKey: string;
+  userId: string;
+  userEmail: string;
+  rankId: string;
+  status: 'approved' | 'rejected';
+  approvedBy: string;
+  approvedAt: string;
+  note?: string;
+}
+
+/**
+ * Reads the persisted management-approval records. The doc is server-owned and
+ * written only through the authorized `/api/admin/rank-approvals` endpoint, so
+ * it is only ever READ on the client (never setDoc'd) to avoid clobbering it.
+ */
+function readRankApprovalRecords(): RankApprovalRecord[] {
+  try {
+    const doc = getDoc<{ records?: RankApprovalRecord[] } | RankApprovalRecord[] | Record<string, string[]>>(
+      RANK_APPROVALS_DOC_KEY,
+      { records: [] }
+    );
+    if (Array.isArray(doc)) return doc.filter(r => r && r.rankId);
+    if (doc && typeof doc === 'object' && Array.isArray((doc as any).records)) {
+      return ((doc as any).records as RankApprovalRecord[]).filter(r => r && r.rankId);
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Backend-Configured Organizational Rank Rules & Progression Engine.
@@ -107,7 +151,7 @@ class RankService {
       requiredLevel: 'Full Matrix + Infinity',
       farsiRequiredLevel: 'ماتریس کامل + پاداش بینهایت',
       commissionMultiplier: 1.1,
-      leadershipPoolSharePercent: 0.5,
+      leadershipPoolSharePercent: 10,
       privileges: ['Min 2 Guide members', 'Min $500,000 Team AUM', 'Global Pool Access'],
       farsiPrivileges: ['حداقل ۲ عضو با رنک راهنما', 'حداقل ۵۰۰,۰۰۰ دلار AUM تیم', 'دسترسی به استخر پاداش جهانی'],
       description: 'Active + at least 2 Guide members + min $500,000 Team AUM.',
@@ -125,7 +169,7 @@ class RankService {
       requiredLevel: 'Full Matrix + Infinity',
       farsiRequiredLevel: 'ماتریس کامل + پاداش بینهایت',
       commissionMultiplier: 1.25,
-      leadershipPoolSharePercent: 1.0,
+      leadershipPoolSharePercent: 20,
       privileges: ['Min 2 Manager members', 'Min $2,000,000 Team AUM', 'Max 60% from one leg'],
       farsiPrivileges: ['حداقل ۲ عضو با رنک مدیر', 'حداقل ۲,۰۰۰,۰۰۰ دلار AUM', 'حداکثر ۶۰٪ حجم کل از یک خط'],
       description: 'Active + at least 2 Manager members + min $2M Team AUM + max 60% leg volume.',
@@ -144,7 +188,7 @@ class RankService {
       requiredLevel: 'Full Matrix + Infinity',
       farsiRequiredLevel: 'ماتریس کامل + پاداش بینهایت',
       commissionMultiplier: 1.5,
-      leadershipPoolSharePercent: 2.5,
+      leadershipPoolSharePercent: 30,
       privileges: ['Management approval', 'Min $10,000,000 Team AUM', 'Max 50% from one leg'],
       farsiPrivileges: ['تأیید مدیریت', 'حداقل ۱۰,۰۰۰,۰۰۰ دلار AUM', 'حداکثر ۵۰٪ حجم کل از یک خط'],
       description: 'Active + management approval + min $10M Team AUM + max 50% leg volume.',
@@ -163,7 +207,7 @@ class RankService {
       requiredLevel: 'Full Matrix + Infinity',
       farsiRequiredLevel: 'ماتریس کامل + پاداش بینهایت',
       commissionMultiplier: 2.0,
-      leadershipPoolSharePercent: 5.0,
+      leadershipPoolSharePercent: 40,
       privileges: ['Management approval', 'Min $50,000,000 Team AUM', 'Max 40% from one leg'],
       farsiPrivileges: ['تأیید مدیریت', 'حداقل ۵۰,۰۰۰,۰۰۰ دلار AUM', 'حداکثر ۴۰٪ حجم کل از یک خط'],
       description: 'Active + management approval + min $50M Team AUM + max 40% leg volume.',
@@ -196,13 +240,15 @@ class RankService {
     if (!rankStr) return undefined;
     const lower = rankStr.toLowerCase();
     
-    if (lower.includes('senior leader') || lower.includes('راهبر ارشد') || lower.includes('senior_leader')) {
+    // Contract spelling is `راهبر`; legacy/seed data may use the variant `رهبر`.
+    // Both spellings must normalize to the same tier (see commissionEngine.resolveRankTier).
+    if (lower.includes('senior leader') || lower.includes('senior_leader') || lower.includes('راهبر ارشد') || lower.includes('رهبر ارشد')) {
       return this.rankTiers.find(r => r.id === 'rank_senior_leader');
     }
     if (lower.includes('senior manager') || lower.includes('مدیر ارشد') || lower.includes('senior_manager')) {
       return this.rankTiers.find(r => r.id === 'rank_senior_manager');
     }
-    if (lower.includes('leader') || lower.includes('راهبر')) {
+    if (lower.includes('leader') || lower.includes('راهبر') || lower.includes('رهبر')) {
       return this.rankTiers.find(r => r.id === 'rank_leader');
     }
     if (lower.includes('manager') || lower.includes('مدیر')) {
@@ -230,17 +276,17 @@ class RankService {
    * Retrieves active current rank of a user with local storage override and fallback
    */
   getUserCurrentRank(user: User): RankRequirementConfig {
-    // 1. Check local storage persistent rank override
+    // 1. Check persisted rank override (stored in SQL `user_rank_overrides`)
     try {
       if (user.id) {
-        const stored = localStorage.getItem(`tgex_user_rank_${user.id}`);
+        const stored = getStoredRankOverride(user.id);
         if (stored) {
           const match = this.getRankById(stored) || this.findRankByString(stored);
           if (match) return match;
         }
       }
       if (user.email) {
-        const storedByEmail = localStorage.getItem(`tgex_user_rank_${user.email.toLowerCase()}`);
+        const storedByEmail = getStoredRankOverride(user.email);
         if (storedByEmail) {
           const match = this.getRankById(storedByEmail) || this.findRankByString(storedByEmail);
           if (match) return match;
@@ -265,6 +311,91 @@ class RankService {
   }
 
   /**
+   * Builds the structural (placement) roster from the live user store so the
+   * rank progress uses exactly the same tree the qualification engine walks.
+   * Rank is taken from the persisted tier override first, then the display name.
+   */
+  private getRankRoster(): PlacementNode[] {
+    try {
+      return databaseService.getUsers().map(u => {
+        const raw = u as unknown as { rankTier?: string; rankName?: string; rank?: string };
+        return {
+          id: u.id,
+          placementParentId: u.placementParentId,
+          rank: raw.rankTier || raw.rankName || u.rank,
+          volumeUsdt: u.volumeUsdt || 0
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Team AUM (ماده ۱۱): total capital circulating in the user's structural
+   * downline. An explicit override (e.g. the rank simulator) wins; otherwise it
+   * is summed from the placement tree so the UI matches the engine.
+   */
+  private getTeamAum(user: User, overrideVolume?: number, roster?: PlacementNode[]): number {
+    if (typeof overrideVolume === 'number' && Number.isFinite(overrideVolume) && overrideVolume >= 0) {
+      return overrideVolume;
+    }
+    const nodes = roster ?? this.getRankRoster();
+    return computeLegVolumes(nodes, user.id).totalTeamVolume;
+  }
+
+  /**
+   * ماده ۱۱/۱۹: some ranks (راهبر / راهبر ارشد) additionally require explicit
+   * management approval granted through the authorized admin workflow and
+   * persisted (with audit fields) in a synced document. Approved rank ids are
+   * matched per user id and per email.
+   */
+  private isManagementApproved(user: User, rankId: string): boolean {
+    const keys = [user.id, user.email]
+      .filter(Boolean)
+      .map(k => String(k).toLowerCase());
+    return readRankApprovalRecords().some(r =>
+      r.status === 'approved' &&
+      r.rankId === rankId &&
+      keys.includes(String(r.userKey || r.userId || r.userEmail || '').toLowerCase())
+    );
+  }
+
+  /** All persisted management-approval records (approved + rejected), newest first. */
+  getManagementApprovalRecords(): RankApprovalRecord[] {
+    return readRankApprovalRecords().sort((a, b) => (a.approvedAt < b.approvedAt ? 1 : -1));
+  }
+
+  /**
+   * Records a management decision for a user's rank through the SERVER endpoint,
+   * which is the only place authorization is enforced (Bearer admin token).
+   * Returns the persisted record, or throws on failure.
+   */
+  async recordManagementApproval(input: {
+    userId?: string;
+    userEmail?: string;
+    rankId: string;
+    status: 'approved' | 'rejected';
+    note?: string;
+  }): Promise<RankApprovalRecord> {
+    const token = adminAuthService.getSession()?.token || '';
+    if (!token) throw new Error('نشست مدیریت یافت نشد. لطفاً مجدداً وارد شوید.');
+    const res = await fetch('/api/admin/rank-approvals', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(input)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success || !data?.data) {
+      throw new Error(data?.message || 'ثبت تأییدیه مدیریت ناموفق بود.');
+    }
+    return data.data as RankApprovalRecord;
+  }
+
+  /**
    * Computes user progression towards current and next rank based on live server metrics
    */
   async getUserRankProgress(
@@ -281,6 +412,10 @@ class RankService {
     
     // We base the progress on nextRank's requirements if it exists, otherwise currentRank's
     const targetRank = nextRank || currentRank;
+
+    // Real structural roster (placement tree) used for the leg-rank, concentration
+    // and team-volume checks so the progress matches the qualification engine.
+    const roster = this.getRankRoster();
     
     const metrics: any[] = [];
     let totalPercents = 0;
@@ -323,13 +458,15 @@ class RankService {
     }
     
     if (targetRank.requiredLegRank) {
-      const current = 0;
+      // ماده ۱۱ / "۲ عضو / یکی در هر خط": count distinct direct structural lines
+      // that contain at least one member ranked at or above the required rank.
       const required = targetRank.requiredLegRank.count;
+      const current = countQualifyingLegs(roster, user.id, targetRank.requiredLegRank.rankTierOrder);
       const percent = required > 0 ? Math.min(100, Math.round((current / required) * 100)) : 100;
       metrics.push({
         id: 'leg_rank',
-        name: `${required} ${targetRank.requiredLegRank.rankName} Members`,
-        farsiName: `حداقل ${required} عضو با رنک ${targetRank.requiredLegRank.rankName}`,
+        name: `${required} ${targetRank.requiredLegRank.rankName} Members (separate lines)`,
+        farsiName: `حداقل ${required} عضو با رنک ${targetRank.requiredLegRank.rankName} (یکی در هر خط)`,
         current,
         required,
         percent,
@@ -341,17 +478,17 @@ class RankService {
     }
     
     if (targetRank.requiredTeamAum !== undefined) {
-      const current = customMetrics?.networkVolume ?? user.networkVolumeUsdt ?? 0;
+      const teamAum = this.getTeamAum(user, customMetrics?.networkVolume, roster);
       const required = targetRank.requiredTeamAum;
-      const percent = required > 0 ? Math.min(100, Math.round((current / required) * 100)) : 100;
+      const percent = required > 0 ? Math.min(100, Math.round((teamAum / required) * 100)) : 100;
       metrics.push({
         id: 'team_aum',
         name: 'Team AUM Volume',
         farsiName: 'حجم سرمایه تیم (AUM)',
-        current,
+        current: teamAum,
         required,
         percent,
-        achieved: current >= required,
+        achieved: teamAum >= required,
         format: 'currency'
       });
       totalPercents += percent;
@@ -359,9 +496,12 @@ class RankService {
     }
     
     if (targetRank.maxLegVolumePercent !== undefined) {
-      const current = 0; // Mock calculation
+      // ماده ۱۱ (مدیر ارشد+): the largest single line must not exceed X% of team volume.
+      const { maxLegVolumePercent } = computeLegVolumes(roster, user.id);
+      const current = maxLegVolumePercent;
       const required = targetRank.maxLegVolumePercent;
-      const percent = 100; // It's a max limit
+      const achieved = current <= required;
+      const percent = achieved ? 100 : Math.max(0, Math.min(99, Math.round((required / current) * 100)));
       metrics.push({
         id: 'max_leg_vol',
         name: `Max ${required}% per leg`,
@@ -369,7 +509,7 @@ class RankService {
         current,
         required,
         percent,
-        achieved: current <= required,
+        achieved,
         format: 'percent'
       });
       totalPercents += percent;
@@ -377,7 +517,7 @@ class RankService {
     }
     
     if (targetRank.requiresManagementApproval) {
-      const achieved = false;
+      const achieved = this.isManagementApproved(user, targetRank.id);
       metrics.push({
         id: 'management_approval',
         name: 'تایید مدیریت',
@@ -452,16 +592,16 @@ class RankService {
     const rankTitle = targetRank.name;
     const rankFarsiTitle = targetRank.farsiName;
 
-    // 1. Persist to localStorage keys
+    // 1. Persist rank override to SQL (`user_rank_overrides`)
     try {
       if (user.id) {
-        localStorage.setItem(`tgex_user_rank_${user.id}`, targetRank.id);
+        setStoredRankOverride(user.id, targetRank.id);
       }
       if (user.email) {
-        localStorage.setItem(`tgex_user_rank_${user.email.toLowerCase()}`, targetRank.id);
+        setStoredRankOverride(user.email, targetRank.id);
       }
     } catch (e) {
-      console.error('Failed to write rank to localStorage', e);
+      console.error('Failed to persist rank override', e);
     }
 
     // 2. Build updated user object
@@ -471,19 +611,16 @@ class RankService {
       rankTier: targetRank.id
     };
 
-    // 3. Update active session in localStorage
+    // 3. Update active session in SQL document store
     try {
-      const rawSession = localStorage.getItem('tgex_auth_session');
-      if (rawSession) {
-        const parsed = JSON.parse(rawSession);
-        if (parsed && parsed.user) {
-          parsed.user = {
-            ...parsed.user,
-            rankName: updatedUser.rankName,
-            rankTier: updatedUser.rankTier
-          };
-          localStorage.setItem('tgex_auth_session', JSON.stringify(parsed));
-        }
+      const parsed = getDoc<any>(getSessionDocKey(), null);
+      if (parsed && parsed.user) {
+        parsed.user = {
+          ...parsed.user,
+          rankName: updatedUser.rankName,
+          rankTier: updatedUser.rankTier
+        };
+        setDoc(getSessionDocKey(), parsed);
       }
     } catch (e) {
       console.error('Failed to update auth session for rank upgrade', e);
@@ -491,20 +628,18 @@ class RankService {
 
     // 4. Update Database Entity if exists
     try {
-      const rawDb = localStorage.getItem('tgex_unified_users_db');
-      if (rawDb) {
-        const usersList = JSON.parse(rawDb);
-        if (Array.isArray(usersList)) {
-          const idx = usersList.findIndex((u: any) => 
-            u.id === user.id || 
-            u.email?.toLowerCase() === user.email?.toLowerCase() ||
-            u.id?.replace('DX-', '').replace('usr_', '') === user.id?.replace('DX-', '').replace('usr_', '')
-          );
-          if (idx >= 0) {
-            usersList[idx].rank = targetRank.name; usersList[idx].rankName = targetRank.name; usersList[idx].rankTier = targetRank.id;
-            localStorage.setItem('tgex_unified_users_db', JSON.stringify(usersList));
-          }
-        }
+      const usersList = databaseService.getUsers();
+      const idx = usersList.findIndex((u: any) =>
+        u.id === user.id ||
+        u.email?.toLowerCase() === user.email?.toLowerCase() ||
+        u.id?.replace('DX-', '').replace('usr_', '') === user.id?.replace('DX-', '').replace('usr_', '')
+      );
+      if (idx >= 0) {
+        const target = usersList[idx] as any;
+        target.rank = targetRank.name;
+        target.rankName = targetRank.name;
+        target.rankTier = targetRank.id;
+        databaseService.saveUsers(usersList);
       }
     } catch (e) {
       console.error('Failed to update DB entity for rank upgrade', e);
@@ -532,10 +667,8 @@ class RankService {
    */
   async resetUserRank(user: User, targetRankId = 'rank_advisor'): Promise<User> {
     try {
-      if (user.id) localStorage.removeItem(`tgex_user_rank_${user.id}`);
-      if (user.email) localStorage.removeItem(`tgex_user_rank_${user.email.toLowerCase()}`);
-      if (user.id) localStorage.setItem(`tgex_user_rank_${user.id}`, targetRankId);
-      if (user.email) localStorage.setItem(`tgex_user_rank_${user.email.toLowerCase()}`, targetRankId);
+      if (user.id) setStoredRankOverride(user.id, targetRankId);
+      if (user.email) setStoredRankOverride(user.email, targetRankId);
     } catch {
       // ignore
     }
@@ -548,14 +681,11 @@ class RankService {
     };
 
     try {
-      const rawSession = localStorage.getItem('tgex_auth_session');
-      if (rawSession) {
-        const parsed = JSON.parse(rawSession);
-        if (parsed && parsed.user) {
-          parsed.user.rankName = updatedUser.rankName;
-          parsed.user.rankTier = updatedUser.rankTier;
-          localStorage.setItem('tgex_auth_session', JSON.stringify(parsed));
-        }
+      const parsed = getDoc<any>(getSessionDocKey(), null);
+      if (parsed && parsed.user) {
+        parsed.user.rankName = updatedUser.rankName;
+        parsed.user.rankTier = updatedUser.rankTier;
+        setDoc(getSessionDocKey(), parsed);
       }
     } catch {
       // ignore

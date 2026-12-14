@@ -95,6 +95,40 @@ PassengerAppEnv production
     RewriteCond %{HTTPS} !=on
     RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
     RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Prefer build-time Brotli/Gzip siblings (npm run build writes .br and .gz)
+    RewriteCond %{HTTP:Accept-Encoding} \\bbr\\b
+    RewriteCond %{REQUEST_FILENAME} \\.(js|css|svg|json|html|xml|txt)$
+    RewriteCond %{REQUEST_FILENAME}.br -f
+    RewriteRule ^ %{REQUEST_URI}.br [L]
+
+    RewriteCond %{HTTP:Accept-Encoding} gzip
+    RewriteCond %{REQUEST_FILENAME} \\.(js|css|svg|json|html|xml|txt)$
+    RewriteCond %{REQUEST_FILENAME}.gz -f
+    RewriteRule ^ %{REQUEST_URI}.gz [L]
+</IfModule>
+
+<IfModule mod_headers.c>
+    <FilesMatch "\\.js\\.br$">
+        Header set Content-Encoding br
+        Header set Content-Type "application/javascript"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+    <FilesMatch "\\.css\\.br$">
+        Header set Content-Encoding br
+        Header set Content-Type "text/css"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+    <FilesMatch "\\.js\\.gz$">
+        Header set Content-Encoding gzip
+        Header set Content-Type "application/javascript"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+    <FilesMatch "\\.css\\.gz$">
+        Header set Content-Encoding gzip
+        Header set Content-Type "text/css"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
 </IfModule>
 
 # Gzip Compression

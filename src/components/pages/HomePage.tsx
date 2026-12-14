@@ -1,16 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { 
-  ResponsiveContainer, 
-  BarChart, 
-  Bar, 
-  AreaChart, 
-  Area, 
-  XAxis, 
-  YAxis, 
-  Tooltip, 
-  CartesianGrid 
-} from 'recharts';
 import { PageId, BlogPost } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { blogService } from '../../services/blogService';
@@ -73,6 +62,10 @@ import {
   GitBranch
 } from 'lucide-react';
 
+const HomeEarningsChart = lazy(() =>
+  import('./HomeEarningsChart').then((m) => ({ default: m.HomeEarningsChart }))
+);
+
 interface HomePageProps {
   onNavigate: (page: PageId) => void;
 }
@@ -97,6 +90,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const [chartStrategy, setChartStrategy] = useState<'conservative' | 'balanced' | 'exponential'>('balanced');
   const [chartMonths, setChartMonths] = useState<6 | 12>(12);
   const [chartViewType, setChartViewType] = useState<'bar' | 'area'>('bar');
+  const [chartReady, setChartReady] = useState(false);
+  const chartSlotRef = useRef<HTMLDivElement>(null);
   const [selectedRankTab, setSelectedRankTab] = useState<number>(2);
   const [activeProfitSlice, setActiveProfitSlice] = useState<'investor' | 'trader' | 'network'>('network');
   const [selectedHeroBranch, setSelectedHeroBranch] = useState<'branchA' | 'branchB' | 'branchC'>('branchB');
@@ -110,7 +105,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۱' : 'Tier 1',
       volume: '$50',
       bonus: '$0',
-      royalty: '0%',
+      royalty: '0',
       color: 'from-slate-400 via-slate-500 to-slate-600',
       borderClass: 'border-slate-500/40 hover:border-slate-400/70',
       badgeClass: 'bg-slate-900/60 text-slate-300 border-slate-500/30',
@@ -127,7 +122,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۲' : 'Tier 2',
       volume: 'Active',
       bonus: '0',
-      royalty: '0%',
+      royalty: '0',
       color: 'from-blue-400 via-blue-500 to-blue-600',
       borderClass: 'border-blue-500/40 hover:border-blue-400/70',
       badgeClass: 'bg-blue-900/60 text-blue-300 border-blue-500/30',
@@ -144,7 +139,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۳' : 'Tier 3',
       volume: 'Active',
       bonus: '$0',
-      royalty: '0%',
+      royalty: '0',
       color: 'from-cyan-400 via-cyan-500 to-cyan-600',
       borderClass: 'border-cyan-500/40 hover:border-cyan-400/70',
       badgeClass: 'bg-cyan-900/60 text-cyan-300 border-cyan-500/30',
@@ -161,7 +156,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۴' : 'Tier 4',
       volume: 'Active',
       bonus: '$0',
-      royalty: '0%',
+      royalty: '0',
       color: 'from-teal-400 via-teal-500 to-teal-600',
       borderClass: 'border-teal-500/40 hover:border-teal-400/70',
       badgeClass: 'bg-teal-900/60 text-teal-300 border-teal-500/30',
@@ -178,7 +173,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۵' : 'Tier 5',
       volume: '$100K',
       bonus: 'Active',
-      royalty: '0%',
+      royalty: '0',
       color: 'from-emerald-400 via-emerald-500 to-emerald-600',
       borderClass: 'border-emerald-500/40 hover:border-emerald-400/70',
       badgeClass: 'bg-emerald-900/60 text-emerald-300 border-emerald-500/30',
@@ -195,7 +190,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۶' : 'Tier 6',
       volume: '$500K',
       bonus: 'Pool',
-      royalty: '0.5%',
+      royalty: '10',
       color: 'from-amber-400 via-amber-500 to-amber-600',
       borderClass: 'border-amber-500/40 hover:border-amber-400/70',
       badgeClass: 'bg-amber-900/60 text-amber-300 border-amber-500/30',
@@ -203,8 +198,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       icon: Trophy,
       members: '0',
       perks: language === 'fa' 
-        ? ['ورود به استخر جهانی', '0.5% سهم رهبری', '$500K حجم شبکه']
-        : ['Global Pool Access', '0.5% Leadership Share', '$500K Team AUM']
+        ? ['ورود به استخر جهانی', '۱۰ امتیاز استخر', '$500K حجم شبکه']
+        : ['Global Pool Access', '10 Pool Points', '$500K Team AUM']
     },
     {
       id: 'senior_manager',
@@ -212,7 +207,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۷' : 'Tier 7',
       volume: '$2M',
       bonus: 'Pool',
-      royalty: '1%',
+      royalty: '20',
       color: 'from-red-400 via-red-500 to-red-600',
       borderClass: 'border-red-500/40 hover:border-red-400/70',
       badgeClass: 'bg-red-900/60 text-red-300 border-red-500/30',
@@ -220,8 +215,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       icon: Trophy,
       members: '0',
       perks: language === 'fa' 
-        ? ['1% سهم رهبری جهانی', 'محدودیت ۶۰٪ هر خط', '۲ عضو مدیر']
-        : ['1% Global Share', '60% Max Leg Volume', '2 Manager Legs']
+        ? ['۲۰ امتیاز استخر', 'محدودیت ۶۰٪ هر خط', '۲ عضو مدیر']
+        : ['20 Pool Points', '60% Max Leg Volume', '2 Manager Legs']
     },
     {
       id: 'leader',
@@ -229,7 +224,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۸' : 'Tier 8',
       volume: '$10M',
       bonus: 'Pool',
-      royalty: '2.5%',
+      royalty: '30',
       color: 'from-purple-400 via-purple-500 to-purple-600',
       borderClass: 'border-purple-500/40 hover:border-purple-400/70',
       badgeClass: 'bg-purple-900/60 text-purple-300 border-purple-500/30',
@@ -237,8 +232,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       icon: Crown,
       members: '0',
       perks: language === 'fa' 
-        ? ['تاییدیه مدیریت', 'محدودیت ۵۰٪ خطوط', '2.5% استخر جهانی']
-        : ['Management Approval', '50% Max Leg Volume', '2.5% Global Pool']
+        ? ['تاییدیه مدیریت', 'محدودیت ۵۰٪ خطوط', '۳۰ امتیاز استخر']
+        : ['Management Approval', '50% Max Leg Volume', '30 Pool Points']
     },
     {
       id: 'senior_leader',
@@ -246,7 +241,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       tier: language === 'fa' ? 'رتبه ۹' : 'Tier 9',
       volume: '$50M',
       bonus: 'Pool',
-      royalty: '5%',
+      royalty: '40',
       color: 'from-pink-400 via-pink-500 to-pink-600',
       borderClass: 'border-pink-500/40 hover:border-pink-400/70',
       badgeClass: 'bg-pink-900/60 text-pink-300 border-pink-500/30',
@@ -255,8 +250,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       members: '0',
       isApex: true,
       perks: language === 'fa' 
-        ? ['بالاترین رتبه سیستم', '5% حق‌امتیاز دائمی', 'محدودیت ۴۰٪ خطوط']
-        : ['System Apex Rank', '5% Permanent Royalty', '40% Max Leg Volume']
+        ? ['بالاترین رتبه سیستم', '۴۰ امتیاز استخر', 'محدودیت ۴۰٪ خطوط']
+        : ['System Apex Rank', '40 Pool Points', '40% Max Leg Volume']
     }
   ];
 
@@ -298,6 +293,25 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     });
     return total;
   };
+
+  useEffect(() => {
+    const el = chartSlotRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') {
+      setChartReady(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setChartReady(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '480px 0px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const syncLiveStats = () => {
@@ -1531,151 +1545,19 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               );
             })()}
 
-            {/* Interactive Chart Container */}
-            <div className="relative z-10 w-full h-72 sm:h-80 md:h-96 lg:h-[420px] pt-4">
-              <ResponsiveContainer width="100%" height="100%">
-                {chartViewType === 'bar' ? (
-                  <BarChart
+            {/* Chart loads only as it nears the viewport so Recharts stays off the first paint. */}
+            <div ref={chartSlotRef} className="relative z-10 w-full h-72 sm:h-80 md:h-96 lg:h-[420px] pt-4">
+              {chartReady ? (
+                <Suspense fallback={<div className="h-full rounded-2xl bg-white/[0.03] border border-white/5 animate-pulse" />}>
+                  <HomeEarningsChart
                     data={earningsDataSets[chartStrategy].slice(0, chartMonths)}
-                    margin={{ top: 10, right: 10, left: -20, bottom: 15 }}
-                  >
-                    <defs>
-                      <linearGradient id="barMatrix" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#10b981" stopOpacity={0.9} />
-                        <stop offset="100%" stopColor="#047857" stopOpacity={0.6} />
-                      </linearGradient>
-                      <linearGradient id="barLeadership" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.9} />
-                        <stop offset="100%" stopColor="#b45309" stopOpacity={0.6} />
-                      </linearGradient>
-                      <linearGradient id="barCopy" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor="#3b82f6" stopOpacity={0.9} />
-                        <stop offset="100%" stopColor="#1d4ed8" stopOpacity={0.6} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                    <XAxis 
-                      dataKey="month" 
-                      stroke="#94a3b8" 
-                      fontSize={11} 
-                      tickLine={false}
-                      axisLine={{ stroke: '#ffffff15' }}
-                    />
-                    <YAxis 
-                      stroke="#94a3b8" 
-                      fontSize={11} 
-                      tickLine={false}
-                      axisLine={{ stroke: '#ffffff15' }}
-                      tickFormatter={(val) => val >= 1000000 ? `$${(val / 1000000).toFixed(1)}M` : val >= 1000 ? `$${(val / 1000).toFixed(0)}k` : `$${val}`}
-                    />
-                    <Tooltip
-                      cursor={{ fill: 'rgba(255, 255, 255, 0.05)' }}
-                      content={({ active, payload, label }) => {
-                        if (active && payload && payload.length) {
-                          const data = payload[0].payload;
-                          return (
-                            <div className="p-4 rounded-2xl bg-slate-950/95 border border-white/20 shadow-2xl backdrop-blur-xl text-right space-y-2 min-w-[220px]">
-                              <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                                <span className="text-xs font-black text-white">{label}</span>
-                                <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-mono">
-                                  {data.users.toLocaleString()} {language === 'fa' ? 'عضو' : 'Users'}
-                                </span>
-                              </div>
-                              <div className="space-y-1 text-xs">
-                                <div className="flex items-center justify-between text-emerald-400">
-                                  <span className="flex items-center gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                                    {language === 'fa' ? 'پاداش ۲۰ لایه شبکه:' : '20-Layer Commissions:'}
-                                  </span>
-                                  <span className="font-mono font-bold">${data.matrixCommissions.toLocaleString()}</span>
-                                </div>
-                                <div className="flex items-center justify-between text-amber-400">
-                                  <span className="flex items-center gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                                    {language === 'fa' ? 'استخر پاداش لیدرشیپ:' : 'Leadership Pool:'}
-                                  </span>
-                                  <span className="font-mono font-bold">${data.leadershipPool.toLocaleString()}</span>
-                                </div>
-                                <div className="flex items-center justify-between text-blue-400">
-                                  <span className="flex items-center gap-1.5">
-                                    <span className="w-2 h-2 rounded-full bg-blue-400"></span>
-                                    {language === 'fa' ? 'سود کپی‌تریدینگ:' : 'Copy-Trade Yield:'}
-                                  </span>
-                                  <span className="font-mono font-bold">${data.copyTrade.toLocaleString()}</span>
-                                </div>
-                              </div>
-                              <div className="pt-2 border-t border-white/10 flex items-center justify-between font-black text-sm text-white">
-                                <span>{language === 'fa' ? 'مجموع درآمد ماه:' : 'Total Month:'}</span>
-                                <span className="text-emerald-400 font-mono">${data.total.toLocaleString()}</span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
-                    <Bar dataKey="copyTrade" name={language === 'fa' ? 'سود کپی‌ترید' : 'Copy-Trading'} stackId="a" fill="url(#barCopy)" radius={[0, 0, 0, 0]} />
-                    <Bar dataKey="matrixCommissions" name={language === 'fa' ? 'پاداش شبکه ۲۰ سطحی' : '20-Level Network'} stackId="a" fill="url(#barMatrix)" radius={[0, 0, 0, 0]} />
-                    <Bar dataKey="leadershipPool" name={language === 'fa' ? 'استخر پاداش لیدری' : 'Leadership Royalty'} stackId="a" fill="url(#barLeadership)" radius={[6, 6, 0, 0]} />
-                  </BarChart>
-                ) : (
-                  <AreaChart
-                    data={earningsDataSets[chartStrategy].slice(0, chartMonths)}
-                    margin={{ top: 10, right: 10, left: -20, bottom: 15 }}
-                  >
-                    <defs>
-                      <linearGradient id="areaTotal" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.6} />
-                        <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0.0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                    <XAxis 
-                      dataKey="month" 
-                      stroke="#94a3b8" 
-                      fontSize={11} 
-                      tickLine={false}
-                      axisLine={{ stroke: '#ffffff15' }}
-                    />
-                    <YAxis 
-                      stroke="#94a3b8" 
-                      fontSize={11} 
-                      tickLine={false}
-                      axisLine={{ stroke: '#ffffff15' }}
-                      tickFormatter={(val) => val >= 1000000 ? `$${(val / 1000000).toFixed(1)}M` : val >= 1000 ? `$${(val / 1000).toFixed(0)}k` : `$${val}`}
-                    />
-                    <Tooltip
-                      content={({ active, payload, label }) => {
-                        if (active && payload && payload.length) {
-                          const data = payload[0].payload;
-                          return (
-                            <div className="p-4 rounded-2xl bg-slate-950/95 border border-purple-500/30 shadow-2xl backdrop-blur-xl text-right space-y-2 min-w-[200px]">
-                              <div className="text-xs font-black text-purple-300 border-b border-white/10 pb-1">{label}</div>
-                              <div className="flex items-center justify-between text-xs text-slate-300">
-                                <span>{language === 'fa' ? 'درآمد ماهانه:' : 'Monthly Income:'}</span>
-                                <span className="text-emerald-400 font-mono font-bold">${data.total.toLocaleString()}</span>
-                              </div>
-                              <div className="flex items-center justify-between text-xs text-slate-300">
-                                <span>{language === 'fa' ? 'سود تجمعی:' : 'Cumulative Yield:'}</span>
-                                <span className="text-purple-400 font-mono font-bold">${data.cumulative.toLocaleString()}</span>
-                              </div>
-                            </div>
-                          );
-                        }
-                        return null;
-                      }}
-                    />
-                    <Area 
-                      type="monotone" 
-                      dataKey="cumulative" 
-                      stroke="#a855f7" 
-                      strokeWidth={3} 
-                      fillOpacity={1} 
-                      fill="url(#areaTotal)" 
-                    />
-                  </AreaChart>
-                )}
-              </ResponsiveContainer>
+                    view={chartViewType}
+                    language={language}
+                  />
+                </Suspense>
+              ) : (
+                <div className="h-full rounded-2xl bg-white/[0.03] border border-white/5" />
+              )}
             </div>
 
             {/* Legend & Privacy Guarantee Footer */}
@@ -1826,7 +1708,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                           <span className="font-mono font-black text-emerald-400 text-base">{rank.bonus}</span>
                         </div>
                         <div className="flex items-center justify-between text-xs">
-                          <span className="text-slate-400">{language === 'fa' ? 'سهم از استخر:' : 'Pool Royalty:'}</span>
+                          <span className="text-slate-400">{language === 'fa' ? 'امتیاز استخر:' : 'Pool Points:'}</span>
                           <span className="font-mono font-bold text-amber-400">{rank.royalty}</span>
                         </div>
                       </div>
@@ -2029,7 +1911,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   
                   {/* Featured image */}
                   <div className="relative h-48 shrink-0 overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900">
-                    <img src={post.coverImage} alt={post.title} className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90" />
+                    <img loading="lazy" src={post.coverImage} alt={post.title} className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90" />
                     <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent"></div>
 
                     {/* Category badge */}
@@ -2059,7 +1941,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                       {/* Author & Date */}
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2 min-w-0">
-                          <img src={post.author?.avatar} alt={post.author?.name} className="w-6 h-6 rounded-full object-cover border border-white/20 shrink-0" />
+                          <img loading="lazy" src={post.author?.avatar} alt={post.author?.name} className="w-6 h-6 rounded-full object-cover border border-white/20 shrink-0" />
                           <span className="text-[10px] text-slate-300 font-medium truncate">{post.author?.name}</span>
                         </div>
                         <div className="flex items-center gap-1 text-[10px] text-slate-500 font-mono shrink-0">
@@ -2197,6 +2079,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             src={ctaBgImg}
             alt={language === 'fa' ? 'معماری شبکه‌ای تیجکس' : 'TGEX Architectural Fintech Background'}
             referrerPolicy="no-referrer"
+            decoding="async"
+            loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-70 scale-105"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/75 to-slate-950/50" />

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { BlogPost, BlogSeo, BlogAuthor } from '../../types';
 import { blogService } from '../../services/blogService';
 import blogCoverMatrix from '../../assets/images/blog_cover_matrix.jpg';
@@ -46,7 +46,9 @@ import {
   Palette,
   Type,
   Check,
-  ChevronDown
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 export const AdminBlogPage: React.FC = () => {
@@ -65,6 +67,10 @@ export const AdminBlogPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('همه');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  // Pagination (10 items per page)
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 10;
+
   // Active Editor State
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
@@ -75,7 +81,7 @@ export const AdminBlogPage: React.FC = () => {
   const [coverImage, setCoverImage] = useState('');
   const [category, setCategory] = useState('آموزش کپی تریدینگ');
   const [tagsInput, setTagsInput] = useState('');
-  const [status, setStatus] = useState<'published' | 'draft'>('published');
+  const [status, setStatus] = useState<'published' | 'draft' | 'archived'>('published');
   const [authorName, setAuthorName] = useState('مهندس آریا شایان');
   const [authorRole, setAuthorRole] = useState('معمار ارشد سیستم‌های مالی');
   const [authorAvatar, setAuthorAvatar] = useState(authorAria);
@@ -289,7 +295,7 @@ export const AdminBlogPage: React.FC = () => {
 
     const imageHtml = `
 <div style="text-align: ${imgAlign}; margin: 28px 0; clear: both;">
-  <img src="${imgUrl}" alt="${imgAlt || title}" style="width: ${imgWidthPercent}%; ${alignmentStyle} border-radius: 14px; border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);" />
+  <img loading="lazy" src="${imgUrl}" alt="${imgAlt || title}" style="width: ${imgWidthPercent}%; ${alignmentStyle} border-radius: 14px; border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.4);" />
   ${imgCaption ? `<p style="font-size: 12px; color: #64748b; margin-top: 8px; text-align: ${imgAlign};">${imgCaption}</p>` : ''}
 </div>`;
 
@@ -335,11 +341,19 @@ export const AdminBlogPage: React.FC = () => {
   };
 
   // Filtered post list
-  const filteredPosts = posts.filter(p => {
+  const filteredPosts = useMemo(() => posts.filter(p => {
     const matchesSearch = p.title.toLowerCase().includes(searchTerm.toLowerCase()) || p.category.toLowerCase().includes(searchTerm.toLowerCase());
     const matchesCategory = selectedCategory === 'همه' || p.category === selectedCategory;
     return matchesSearch && matchesCategory;
-  });
+  }), [posts, searchTerm, selectedCategory]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, selectedCategory]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredPosts.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedPosts = filteredPosts.slice((safeCurrentPage - 1) * PAGE_SIZE, safeCurrentPage * PAGE_SIZE);
 
   return (
     <div className="space-y-6" dir="rtl">
@@ -448,11 +462,11 @@ export const AdminBlogPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5 text-slate-300">
-                {filteredPosts.map(post => (
+                {paginatedPosts.map(post => (
                   <tr key={post.id} className="hover:bg-white/[0.02] transition">
                     <td className="p-4">
                       <div className="flex items-center gap-3">
-                        <img src={post.coverImage} alt={post.title} className="w-14 h-10 rounded-lg object-cover border border-white/10 shrink-0" />
+                        <img loading="lazy" src={post.coverImage} alt={post.title} className="w-14 h-10 rounded-lg object-cover border border-white/10 shrink-0" />
                         <div>
                           <div className="font-bold text-white text-sm line-clamp-1">{post.title}</div>
                           <div className="text-[11px] text-cyan-400 font-mono mt-0.5">{post.category}</div>
@@ -516,6 +530,49 @@ export const AdminBlogPage: React.FC = () => {
               </tbody>
             </table>
           </div>
+
+          {/* Pagination Bar (10 items per page) */}
+          {filteredPosts.length > 0 && (
+            <div className="rounded-2xl bg-slate-900/80 border border-white/10 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+              <div>
+                نمایش {(safeCurrentPage - 1) * PAGE_SIZE + 1} تا {Math.min(safeCurrentPage * PAGE_SIZE, filteredPosts.length)} از {filteredPosts.length} مقاله
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeCurrentPage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                  <span>قبلی</span>
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setCurrentPage(pageNum)}
+                    className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${
+                      pageNum === safeCurrentPage
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-950 border border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={safeCurrentPage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+                >
+                  <span>بعدی</span>
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
         </div>
       )}

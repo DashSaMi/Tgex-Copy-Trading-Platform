@@ -6,11 +6,12 @@ import blogChartInline from '../assets/images/blog_chart_inline.jpg';
 import authorAria from '../assets/images/author_aria.jpg';
 import authorSara from '../assets/images/author_sara.jpg';
 import authorBehzad from '../assets/images/author_behzad.jpg';
+import { getDoc, setDoc } from './db/docStore';
 
-const BLOG_STORAGE_KEY = 'tgex_blog_posts_v1';
-const BLOG_VISITOR_KEY = 'tgex_blog_visitor_id_v1';
-const BLOG_LIKED_KEY = 'tgex_blog_liked_slugs_v1';
-const BLOG_VIEWED_KEY = 'tgex_blog_viewed_slugs_v1';
+const DOC_BLOG_POSTS = 'blog_posts';
+const DOC_BLOG_VISITOR = 'blog_visitor_id';
+const DOC_BLOG_LIKED = 'blog_liked_slugs';
+const DOC_BLOG_VIEWED = 'blog_viewed_slugs';
 
 const LEGACY_FAKE_COUNTS: Record<string, { views: number; likes: number }> = {
   'post-1': { views: 3420, likes: 284 },
@@ -159,7 +160,7 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
       </p>
 
       <div style="text-align: center; margin: 32px 0;">
-        <img src="${blogChartInline}" alt="تحلیل عملکرد کپی تریدینگ و درآمد ماتریس" style="width: 85%; border-radius: 16px; border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);" />
+        <img loading="lazy" src="${blogChartInline}" alt="تحلیل عملکرد کپی تریدینگ و درآمد ماتریس" style="width: 85%; border-radius: 16px; border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);" />
         <p style="font-size: 13px; color: #64748b; margin-top: 10px;">نمودار رشد درآمدی شبکه و شبیه‌سازی سود محقق‌شده</p>
       </div>
 
@@ -249,7 +250,7 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
       </p>
 
       <div style="text-align: center; margin: 32px 0;">
-        <img src="${blogChartInline}" alt="Copy trading performance analysis and matrix revenue" style="width: 85%; border-radius: 16px; border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);" />
+        <img loading="lazy" src="${blogChartInline}" alt="Copy trading performance analysis and matrix revenue" style="width: 85%; border-radius: 16px; border: 1px solid rgba(255,255,255,0.15); box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);" />
         <p style="font-size: 13px; color: #64748b; margin-top: 10px;">Network revenue growth trajectory & simulated realized profit</p>
       </div>
 
@@ -386,11 +387,18 @@ class BlogService {
   constructor() {
     this.loadEngagementSets();
     this.loadPosts();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('tgex_documents_hydrated', () => {
+        this.loadEngagementSets();
+        this.loadPosts();
+        this.notify();
+      });
+    }
   }
 
   private getOrCreateVisitorId(): string {
     try {
-      const existing = localStorage.getItem(BLOG_VISITOR_KEY);
+      const existing = getDoc<string | null>(DOC_BLOG_VISITOR, null);
       if (existing && /^[a-zA-Z0-9_-]{6,80}$/.test(existing)) {
         return existing;
       }
@@ -398,7 +406,7 @@ class BlogService {
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? `vis_${crypto.randomUUID().replace(/-/g, '')}`
           : `vis_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-      localStorage.setItem(BLOG_VISITOR_KEY, generated);
+      setDoc(DOC_BLOG_VISITOR, generated);
       return generated;
     } catch {
       return `vis_${Date.now().toString(36)}`;
@@ -407,19 +415,13 @@ class BlogService {
 
   private loadEngagementSets() {
     try {
-      const likedRaw = localStorage.getItem(BLOG_LIKED_KEY);
-      if (likedRaw) {
-        const parsed = JSON.parse(likedRaw);
-        if (Array.isArray(parsed)) {
-          this.likedSlugs = new Set(parsed.filter((s): s is string => typeof s === 'string'));
-        }
+      const liked = getDoc<string[] | null>(DOC_BLOG_LIKED, null);
+      if (Array.isArray(liked)) {
+        this.likedSlugs = new Set(liked.filter((s): s is string => typeof s === 'string'));
       }
-      const viewedRaw = localStorage.getItem(BLOG_VIEWED_KEY);
-      if (viewedRaw) {
-        const parsed = JSON.parse(viewedRaw);
-        if (Array.isArray(parsed)) {
-          this.viewedSlugs = new Set(parsed.filter((s): s is string => typeof s === 'string'));
-        }
+      const viewed = getDoc<string[] | null>(DOC_BLOG_VIEWED, null);
+      if (Array.isArray(viewed)) {
+        this.viewedSlugs = new Set(viewed.filter((s): s is string => typeof s === 'string'));
       }
     } catch {
       this.likedSlugs = new Set();
@@ -429,8 +431,8 @@ class BlogService {
 
   private saveEngagementSets() {
     try {
-      localStorage.setItem(BLOG_LIKED_KEY, JSON.stringify(Array.from(this.likedSlugs)));
-      localStorage.setItem(BLOG_VIEWED_KEY, JSON.stringify(Array.from(this.viewedSlugs)));
+      setDoc(DOC_BLOG_LIKED, Array.from(this.likedSlugs));
+      setDoc(DOC_BLOG_VIEWED, Array.from(this.viewedSlugs));
     } catch {
       // Ignore storage quota errors
     }
@@ -458,9 +460,9 @@ class BlogService {
 
   private loadPosts() {
     try {
-      const stored = localStorage.getItem(BLOG_STORAGE_KEY);
-      if (stored) {
-        const parsed: BlogPost[] = JSON.parse(stored);
+      const stored = getDoc<BlogPost[] | null>(DOC_BLOG_POSTS, null);
+      if (Array.isArray(stored) && stored.length) {
+        const parsed: BlogPost[] = stored;
         let needsSave = false;
         this.posts = parsed.map((p) => {
           const fake = LEGACY_FAKE_COUNTS[p.id];
@@ -498,7 +500,7 @@ class BlogService {
 
   private savePosts() {
     try {
-      localStorage.setItem(BLOG_STORAGE_KEY, JSON.stringify(this.posts));
+      setDoc(DOC_BLOG_POSTS, this.posts);
     } catch (err) {
       console.error('Failed to persist blog posts:', err);
     }

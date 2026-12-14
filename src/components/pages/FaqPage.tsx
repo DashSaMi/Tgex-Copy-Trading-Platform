@@ -118,10 +118,11 @@ export const FaqPage: React.FC<FaqPageProps> = ({ onNavigate }) => {
     }
   ];
 
+  // The Persian FAQ is fully driven by the admin-managed CMS store so that
+  // add/edit/delete (including clearing all items) is reflected on the public page.
+  const cmsItems = cms?.faq?.items;
   const faqs = isFa
-    ? cms?.faq?.items && cms.faq.items.length > 0
-      ? cms.faq.items
-      : defaultFaFaqs
+    ? (Array.isArray(cmsItems) ? cmsItems : defaultFaFaqs)
     : defaultEnFaqs;
 
   const categories = [

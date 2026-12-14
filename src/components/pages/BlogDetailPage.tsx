@@ -188,6 +188,7 @@ export const BlogDetailPage: React.FC<BlogDetailPageProps> = ({ slug, onNavigate
                 src={post.author.avatar}
                 alt={post.author.name}
                 referrerPolicy="no-referrer"
+                loading="lazy"
                 className="w-11 h-11 rounded-xl object-cover border border-white/10"
               />
               <div>
@@ -227,6 +228,7 @@ export const BlogDetailPage: React.FC<BlogDetailPageProps> = ({ slug, onNavigate
               src={post.coverImage}
               alt={getPostTitle(post)}
               referrerPolicy="no-referrer"
+              loading="lazy"
               className="w-full h-full object-cover"
             />
           </div>
@@ -319,6 +321,7 @@ export const BlogDetailPage: React.FC<BlogDetailPageProps> = ({ slug, onNavigate
                       src={rPost.coverImage}
                       alt={getPostTitle(rPost)}
                       referrerPolicy="no-referrer"
+                      loading="lazy"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                     />
                   </div>

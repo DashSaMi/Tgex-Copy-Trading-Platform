@@ -1,5 +1,6 @@
 # ==============================================================================
 # TGEX Apache + Phusion Passenger .htaccess (cPanel / Shared / Managed Apache)
+# Optimized for production: compression, caching, ETag, security.
 # ==============================================================================
 
 Options -Indexes +FollowSymLinks
@@ -25,12 +26,62 @@ PassengerAppEnv production
     RewriteCond %{HTTPS} !=on
     RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
     RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+
+    # Prefer build-time Brotli/Gzip siblings produced by scripts/precompress-assets.mjs
+    RewriteCond %{HTTP:Accept-Encoding} \bbr\b
+    RewriteCond %{REQUEST_FILENAME} \.(js|css|svg|json|html|xml|txt)$
+    RewriteCond %{REQUEST_FILENAME}.br -f
+    RewriteRule ^ %{REQUEST_URI}.br [L]
+
+    RewriteCond %{HTTP:Accept-Encoding} gzip
+    RewriteCond %{REQUEST_FILENAME} \.(js|css|svg|json|html|xml|txt)$
+    RewriteCond %{REQUEST_FILENAME}.gz -f
+    RewriteRule ^ %{REQUEST_URI}.gz [L]
 </IfModule>
 
-# Gzip Compression
+<IfModule mod_headers.c>
+    <FilesMatch "\.js\.br$">
+        Header set Content-Encoding br
+        Header set Content-Type "application/javascript"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+    <FilesMatch "\.css\.br$">
+        Header set Content-Encoding br
+        Header set Content-Type "text/css"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+    <FilesMatch "\.svg\.br$">
+        Header set Content-Encoding br
+        Header set Content-Type "image/svg+xml"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+    <FilesMatch "\.js\.gz$">
+        Header set Content-Encoding gzip
+        Header set Content-Type "application/javascript"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+    <FilesMatch "\.css\.gz$">
+        Header set Content-Encoding gzip
+        Header set Content-Type "text/css"
+        Header append Vary Accept-Encoding
+    </FilesMatch>
+</IfModule>
+
+# Enable Keep-Alive for persistent connections
+<IfModule mod_headers.c>
+    Header set Connection "keep-alive"
+</IfModule>
+
+# Brotli + Gzip Compression
+<IfModule mod_brotli.c>
+    AddOutputFilterByType BROTLI_COMPRESS text/html text/plain text/css text/xml application/xml application/json application/javascript application/x-javascript image/svg+xml font/woff2
+</IfModule>
 <IfModule mod_deflate.c>
     AddOutputFilterByType DEFLATE text/html text/plain text/css text/xml application/xml application/json application/javascript application/x-javascript image/svg+xml
 </IfModule>
+
+# ETag generation based on file size + mtime (remove inode to keep consistent across servers)
+FileETag MTime Size
 
 # Browser Caching & Expires
 <IfModule mod_expires.c>
@@ -41,15 +92,29 @@ PassengerAppEnv production
     ExpiresByType image/png "access plus 1 year"
     ExpiresByType image/webp "access plus 1 year"
     ExpiresByType image/svg+xml "access plus 1 year"
+    ExpiresByType image/gif "access plus 1 year"
     ExpiresByType font/woff2 "access plus 1 year"
     ExpiresByType application/xml "access plus 5 minutes"
     ExpiresByType text/plain "access plus 5 minutes"
     ExpiresByType text/html "access plus 0 seconds"
 </IfModule>
 
+# Long-lived immutable cache for hashed build assets (/assets/*)
+<IfModule mod_headers.c>
+    <LocationMatch "^/assets/.*\.(js|css|woff2|jpg|jpeg|png|webp|svg|gif|ico)$">
+        Header set Cache-Control "public, max-age=31536000, immutable"
+    </LocationMatch>
+    # Cache uploaded user content for 30 days
+    <LocationMatch "^/uploads/.*\.(jpg|jpeg|png|webp|gif|svg|pdf|ico)$">
+        Header set Cache-Control "public, max-age=2592000"
+    </LocationMatch>
+    # No-cache for HTML shell and dynamic SEO endpoints
+    <LocationMatch "^/(index\.html|sitemap\.xml|robots\.txt)?$">
+        Header set Cache-Control "no-cache, must-revalidate"
+    </LocationMatch>
+</IfModule>
+
 # Server / Technology Signature Headers
-# These make scanners such as Wappalyzer detect the hosting stack.
-# "Header set" replaces any existing header with the same name (no duplicates).
 <IfModule mod_headers.c>
     Header set Server "Apache"
     Header set X-Powered-By "Phusion Passenger"
@@ -57,7 +122,9 @@ PassengerAppEnv production
 
 # Security Headers
 <IfModule mod_headers.c>
-    Header set X-Content-Type-Options "nosniff"
-    Header set X-Frame-Options "SAMEORIGIN"
-    Header set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "SAMEORIGIN"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "geolocation=(), microphone=(), camera=()"
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
 </IfModule>

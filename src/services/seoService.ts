@@ -1,6 +1,7 @@
 import { PageId } from '../types';
 import { blogService } from './blogService';
 import { adminAuthService } from './adminAuthService';
+import { getDoc, setDoc } from './db/docStore';
 
 export type SeoPageCategory = 'public' | 'blog' | 'non_index';
 export type SeoChangeFreq = 'always' | 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'never';
@@ -100,13 +101,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'تیجکس, TGEX, کپی تریدینگ, ماتریس ۲۰ سطحی, درآمد دلاری, صرافی ارز دیجیتال, مدیریت سرمایه',
     ogTitle: 'TGEX — پلتفرم یکپارچه کپی تریدینگ و ساختار شبکه‌ای ۲۰ سطحی',
     ogDescription: 'کپی تریدینگ غیرحضانتی، همگام‌سازی لحظه‌ای معاملات و پاداش شفاف بر اساس سود واقعی (Realized Profit).',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'نمایی از پلتفرم کپی تریدینگ و ماتریس تیجکس TGEX',
     ogType: 'website',
     twitterCard: 'summary_large_image',
     twitterTitle: 'TGEX — کپی تریدینگ و شبکه ۲۰ سطحی',
     twitterDescription: 'تجربه معاملات خودکار غیرحضانتی و ساختار پاداش بر پایه سود واقعی.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/',
     schemaType: 'WebApplication',
     changefreq: 'daily',
@@ -126,13 +127,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'درباره تیجکس, معماری TGEX, کپی تریدینگ غیرحضانتی, امنیت API',
     ogTitle: 'درباره پلتفرم تیجکس (TGEX)',
     ogDescription: 'زیرساخت شفاف و غیرحضانتی کپی تریدینگ با همگام‌سازی سریع.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'معماری امنیتی و زیرساخت تیجکس',
     ogType: 'website',
     twitterCard: 'summary_large_image',
     twitterTitle: 'درباره تیجکس (TGEX)',
     twitterDescription: 'آشنایی با ماموریت و معماری فنی پلتفرم تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/about',
     schemaType: 'Organization',
     changefreq: 'weekly',
@@ -152,13 +153,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'سطوح ۲۰ گانه, ماتریس A تا T, پورسانت شبکه, طرح درآمدی TGEX',
     ogTitle: 'ماتریس درآمدی ۲۰ سطحی تیجکس',
     ogDescription: 'توزیع عادلانه ۱۴٪ سود واقعی در ۲۰ لایه ساختار شبکه‌ای.',
-    ogImage: '/og-tgex-levels.jpg',
+    ogImage: '',
     ogImageAlt: 'ساختار سطوح ۲۰ لایه‌ای تیجکس',
     ogType: 'website',
     twitterCard: 'summary_large_image',
     twitterTitle: 'سطوح ۲۰ گانه ماتریس تیجکس',
     twitterDescription: 'جزئیات کامل لول‌های A تا T و درصدهای سود محقق‌شده.',
-    twitterImage: '/og-tgex-levels.jpg',
+    twitterImage: '',
     canonicalPath: '/levels',
     schemaType: 'WebPage',
     changefreq: 'weekly',
@@ -178,13 +179,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'رتبه‌های تیجکس, استخر رهبری, Starter, Manager, Ambassador',
     ogTitle: 'جدول رتبه‌های راهبری تیجکس',
     ogDescription: 'مسیر پیشرفت رتبه‌ها، شرایط AUM و پاداش استخر رهبری.',
-    ogImage: '/og-tgex-ranks.jpg',
+    ogImage: '',
     ogImageAlt: 'سیستم رتبه‌بندی و پاداش راهبران تیجکس',
     ogType: 'website',
     twitterCard: 'summary_large_image',
     twitterTitle: 'رتبه‌های راهبری تیجکس',
     twitterDescription: 'شرایط احراز رتبه‌ها و مزایای استخر ۳٪ رهبری.',
-    twitterImage: '/og-tgex-ranks.jpg',
+    twitterImage: '',
     canonicalPath: '/ranks',
     schemaType: 'WebPage',
     changefreq: 'weekly',
@@ -204,13 +205,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'بلاگ تیجکس, ولاگ تریدینگ, آموزش کپی تریدینگ, تحلیل بازار رمزارز',
     ogTitle: 'بلاگ و مرکز دانش تیجکس (TGEX)',
     ogDescription: 'جدیدترین آموزش‌ها و مقالات تخصصی فین‌تک، کپی تریدینگ و مدیریت ریسک.',
-    ogImage: '/og-tgex-blog.jpg',
+    ogImage: '',
     ogImageAlt: 'مجله تخصصی و بلاگ تیجکس',
     ogType: 'website',
     twitterCard: 'summary_large_image',
     twitterTitle: 'بلاگ تخصصی تیجکس',
     twitterDescription: 'مقالات و ویدئوهای آموزشی کپی تریدینگ و مدیریت سرمایه.',
-    twitterImage: '/og-tgex-blog.jpg',
+    twitterImage: '',
     canonicalPath: '/blog',
     schemaType: 'WebPage',
     changefreq: 'daily',
@@ -230,13 +231,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'سوالات متداول تیجکس, راهنمای ثبت نام TGEX, برداشت تتر, امنیت API',
     ogTitle: 'پرسش‌های متداول تیجکس (FAQ)',
     ogDescription: 'هر آنچه باید درباره ثبت‌نام، اتصال امن و محاسبه پاداش بدانید.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'سوالات متداول پلتفرم تیجکس',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'سوالات متداول تیجکس',
     twitterDescription: 'پاسخ به سوالات رایج کاربران و تریدرها.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/faq',
     schemaType: 'FAQPage',
     changefreq: 'weekly',
@@ -256,13 +257,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'قوانین تیجکس, شرایط استفاده, آیین‌نامه TGEX',
     ogTitle: 'شرایط و قوانین استفاده — تیجکس',
     ogDescription: 'آیین‌نامه قانونی و مقررات فعالیت در پلتفرم تیجکس.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'قوانین و مقررات تیجکس',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'قوانین و شرایط استفاده — تیجکس',
     twitterDescription: 'ضوابط فعالیت و حقوق کاربران در تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/terms',
     schemaType: 'WebPage',
     changefreq: 'monthly',
@@ -282,13 +283,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'حریم خصوصی تیجکس, امنیت اطلاعات, رمزنگاری داده',
     ogTitle: 'حریم خصوصی — تیجکس',
     ogDescription: 'سیاست‌های حفاظت از داده و استانداردهای امنیتی تیجکس.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'حریم خصوصی و امنیت داده‌ها در تیجکس',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'حریم خصوصی — تیجکس',
     twitterDescription: 'حفاظت از داده‌ها و حریم شخصی کاربران.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/privacy',
     schemaType: 'WebPage',
     changefreq: 'monthly',
@@ -308,13 +309,13 @@ export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
     keywords: 'افشای ریسک, مدیریت ریسک رمزارز, کپی تریدینگ',
     ogTitle: 'افشای ریسک — تیجکس',
     ogDescription: 'شناخت ریسک‌های ذاتی بازارهای مالی پیش از شروع کپی تریدینگ.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'بیانیه افشای ریسک تیجکس',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'بیانیه افشای ریسک — تیجکس',
     twitterDescription: 'شفافیت کامل در مورد ریسک‌های معاملاتی.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/risk',
     schemaType: 'WebPage',
     changefreq: 'monthly',
@@ -337,13 +338,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'ورود تیجکس, login',
     ogTitle: 'ورود به تیجکس',
     ogDescription: 'دسترسی امن به حساب کاربری تیجکس.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'ورود به تیجکس',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'ورود به تیجکس',
     twitterDescription: 'ورود به پنل کاربری تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/login',
     schemaType: 'WebPage',
     changefreq: 'monthly',
@@ -363,13 +364,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'ثبت نام تیجکس, signup',
     ogTitle: 'ثبت‌نام در تیجکس',
     ogDescription: 'ساخت حساب کاربری جدید در پلتفرم تیجکس.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'ثبت‌نام در تیجکس',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'ثبت‌نام در تیجکس',
     twitterDescription: 'عضویت در اکوسیستم کپی تریدینگ تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/signup',
     schemaType: 'WebPage',
     changefreq: 'monthly',
@@ -389,13 +390,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'بازیابی رمز عبور, forgot password',
     ogTitle: 'بازیابی رمز عبور — تیجکس',
     ogDescription: 'بازیابی امن دسترسی به حساب کاربری.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'بازیابی رمز عبور',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'بازیابی رمز عبور — تیجکس',
     twitterDescription: 'بازیابی رمز عبور حساب تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/forgot-password',
     schemaType: 'WebPage',
     changefreq: 'yearly',
@@ -415,13 +416,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'تغییر رمز, reset password',
     ogTitle: 'تنظیم رمز جدید — تیجکس',
     ogDescription: 'ثبت رمز عبور جدید.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'تنظیم رمز جدید',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'تنظیم رمز جدید — تیجکس',
     twitterDescription: 'به‌روزرسانی رمز عبور.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/reset-password',
     schemaType: 'WebPage',
     changefreq: 'yearly',
@@ -441,13 +442,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'تایید ایمیل, OTP',
     ogTitle: 'تایید ایمیل — تیجکس',
     ogDescription: 'تکمیل احراز هویت ایمیل.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'تایید ایمیل',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'تایید ایمیل — تیجکس',
     twitterDescription: 'تایید ایمیل کاربری.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/verify-email',
     schemaType: 'WebPage',
     changefreq: 'yearly',
@@ -467,13 +468,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'auth architecture',
     ogTitle: 'معماری احراز هویت — تیجکس',
     ogDescription: 'ساختار فنی امنیت حساب‌ها.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'معماری احراز هویت',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'معماری احراز هویت — تیجکس',
     twitterDescription: 'فلوچارت امنیتی تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/auth-architecture',
     schemaType: 'WebPage',
     changefreq: 'yearly',
@@ -493,40 +494,14 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'داشبورد تیجکس, پنل کاربری',
     ogTitle: 'داشبورد کاربری — تیجکس',
     ogDescription: 'مدیریت حساب، درآمدها و ساختار شبکه.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'داشبورد کاربری تیجکس',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'داشبورد کاربری — تیجکس',
     twitterDescription: 'پنل مدیریت کاربران تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/dashboard',
-    schemaType: 'WebPage',
-    changefreq: 'never',
-    priority: '0.1',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-kyc',
-    routeKey: 'kyc',
-    path: '/kyc',
-    labelFa: 'احراز هویت کاربران (KYC)',
-    labelEn: 'User KYC Portal',
-    category: 'non_index',
-    noindex: true,
-    title: 'تکمیل احراز هویت هویتی (KYC) | تیجکس',
-    description: 'ارسال مدارک شناسایی جهت فعال‌سازی برداشت و سقف‌های بالاتر حساب.',
-    keywords: 'احراز هویت, KYC',
-    ogTitle: 'احراز هویت KYC — تیجکس',
-    ogDescription: 'فرآیند تطبیق هویت کاربران.',
-    ogImage: '/og-tgex-cover.jpg',
-    ogImageAlt: 'احراز هویت KYC',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'احراز هویت KYC — تیجکس',
-    twitterDescription: 'بخش احراز هویت تیجکس.',
-    twitterImage: '/og-tgex-cover.jpg',
-    canonicalPath: '/kyc',
     schemaType: 'WebPage',
     changefreq: 'never',
     priority: '0.1',
@@ -545,13 +520,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'admin console',
     ogTitle: 'Admin Console — TGEX',
     ogDescription: 'Restricted administrative interface.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'Admin Console',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'Admin Console — TGEX',
     twitterDescription: 'Restricted administrative interface.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/admin',
     schemaType: 'WebPage',
     changefreq: 'never',
@@ -571,13 +546,13 @@ export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
     keywords: 'admin login',
     ogTitle: 'Restricted Admin Access',
     ogDescription: 'Authorized administrators only.',
-    ogImage: '/og-tgex-cover.jpg',
+    ogImage: '',
     ogImageAlt: 'Admin Access',
     ogType: 'website',
     twitterCard: 'summary',
     twitterTitle: 'Restricted Admin Access',
     twitterDescription: 'Authorized administrators only.',
-    twitterImage: '/og-tgex-cover.jpg',
+    twitterImage: '',
     canonicalPath: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login',
     schemaType: 'WebPage',
     changefreq: 'never',
@@ -605,17 +580,29 @@ function getDefaultBaseUrl(): string {
 class SeoService {
   private state: SeoStoreState;
   private listeners: Array<(state: SeoStoreState) => void> = [];
+  // Guards against re-entrant persist() calls. persist() dispatches
+  // `tgex_seo_updated`, and a listener re-applies SEO (which would otherwise
+  // call persist() again), causing a "Maximum call stack size exceeded" loop.
+  private persisting = false;
 
   constructor() {
     this.state = this.loadInitialState();
     this.syncBlogEntries();
+    // Re-read once the SQL snapshot has been hydrated (docs load after import).
+    if (typeof window !== 'undefined') {
+      window.addEventListener('tgex_documents_hydrated', () => {
+        this.state = this.loadInitialState();
+        this.syncBlogEntries();
+        this.listeners.forEach((cb) => cb(this.state));
+      });
+    }
   }
 
   private loadInitialState(): SeoStoreState {
     const baseDefaults: SeoStoreState = {
       siteName: 'تیجکس (TGEX)',
       baseUrl: getDefaultBaseUrl(),
-      defaultOgImage: '/og-tgex-cover.jpg',
+      defaultOgImage: '',
       pages: [...DEFAULT_PUBLIC_PAGES, ...DEFAULT_NON_INDEX_PAGES],
       robots: {
         userAgent: '*',
@@ -628,9 +615,8 @@ class SeoService {
     };
 
     try {
-      const raw = localStorage.getItem(SEO_STORAGE_KEY);
-      if (!raw) return baseDefaults;
-      const parsed = JSON.parse(raw) as Partial<SeoStoreState>;
+      const parsed = getDoc<Partial<SeoStoreState> | null>(SEO_STORAGE_KEY, null);
+      if (!parsed) return baseDefaults;
       const storedPages = Array.isArray(parsed.pages) ? parsed.pages : [];
       const mergedMap = new Map<string, SeoPageEntry>();
 
@@ -643,8 +629,8 @@ class SeoService {
             ...p,
             path: sanitizeCanonicalPath(p.path),
             canonicalPath: sanitizeCanonicalPath(p.canonicalPath || p.path),
-            ogImage: sanitizeSafeUrl(p.ogImage, '/og-tgex-cover.jpg'),
-            twitterImage: sanitizeSafeUrl(p.twitterImage || p.ogImage, '/og-tgex-cover.jpg')
+            ogImage: sanitizeSafeUrl(p.ogImage, ''),
+            twitterImage: sanitizeSafeUrl(p.twitterImage || p.ogImage, '')
           });
         }
       });
@@ -652,7 +638,7 @@ class SeoService {
       return {
         siteName: parsed.siteName || baseDefaults.siteName,
         baseUrl: sanitizeSafeUrl(parsed.baseUrl || '', baseDefaults.baseUrl) || baseDefaults.baseUrl,
-        defaultOgImage: sanitizeSafeUrl(parsed.defaultOgImage || '', '/og-tgex-cover.jpg') || '/og-tgex-cover.jpg',
+        defaultOgImage: sanitizeSafeUrl(parsed.defaultOgImage || '', '') || '',
         pages: Array.from(mergedMap.values()),
         robots: {
           ...baseDefaults.robots,
@@ -665,7 +651,7 @@ class SeoService {
     }
   }
 
-  public syncBlogEntries(): SeoPageEntry[] {
+  public syncBlogEntries(persist = true): SeoPageEntry[] {
     const posts = blogService.getAllPosts();
     const existingById = new Map(this.state.pages.map((p) => [p.id, p]));
     const staticPages = this.state.pages.filter((p) => p.category !== 'blog');
@@ -676,7 +662,7 @@ class SeoService {
       const slugPath = `/blog/${post.slug}`;
       const ogImage = sanitizeSafeUrl(
         post.seo?.ogImage || existing?.ogImage || post.coverImage,
-        post.coverImage || '/og-tgex-blog.jpg'
+        post.coverImage || ''
       );
       const title = post.seo?.metaTitle || existing?.title || post.title;
       const description = post.seo?.metaDescription || existing?.description || post.summary;
@@ -719,16 +705,23 @@ class SeoService {
       ...this.state,
       pages: [...staticPages, ...blogPages]
     };
-    this.persist();
+    if (persist) this.persist();
     return this.state.pages;
   }
 
   private persist() {
+    // Re-entrancy guard: a dispatched `tgex_seo_updated` listener may re-apply
+    // SEO (applyPageSeoToDocument -> syncBlogEntries -> persist). Without this
+    // guard that cycle recurses until the call stack overflows.
+    if (this.persisting) return;
+    this.persisting = true;
     try {
-      localStorage.setItem(SEO_STORAGE_KEY, JSON.stringify(this.state));
+      setDoc(SEO_STORAGE_KEY, this.state);
       window.dispatchEvent(new CustomEvent('tgex_seo_updated', { detail: this.state }));
     } catch {
-      // Ignore storage quota errors
+      // Ignore storage errors
+    } finally {
+      this.persisting = false;
     }
     this.listeners.forEach((cb) => cb(this.state));
   }
@@ -756,8 +749,8 @@ class SeoService {
         ...patch,
         path: sanitizeCanonicalPath(patch.path ?? entry.path),
         canonicalPath: sanitizeCanonicalPath(patch.canonicalPath ?? entry.canonicalPath),
-        ogImage: sanitizeSafeUrl(patch.ogImage ?? entry.ogImage, entry.ogImage || '/og-tgex-cover.jpg'),
-        twitterImage: sanitizeSafeUrl(patch.twitterImage ?? patch.ogImage ?? entry.twitterImage, entry.twitterImage || '/og-tgex-cover.jpg'),
+        ogImage: sanitizeSafeUrl(patch.ogImage ?? entry.ogImage, entry.ogImage || ''),
+        twitterImage: sanitizeSafeUrl(patch.twitterImage ?? patch.ogImage ?? entry.twitterImage, entry.twitterImage || ''),
         lastmod: new Date().toISOString().split('T')[0]
       };
 
@@ -807,7 +800,7 @@ class SeoService {
       ...this.state,
       siteName: patch.siteName !== undefined ? patch.siteName : this.state.siteName,
       baseUrl: patch.baseUrl !== undefined ? (sanitizeSafeUrl(patch.baseUrl, getDefaultBaseUrl()) || getDefaultBaseUrl()) : this.state.baseUrl,
-      defaultOgImage: patch.defaultOgImage !== undefined ? (sanitizeSafeUrl(patch.defaultOgImage, '/og-tgex-cover.jpg') || '/og-tgex-cover.jpg') : this.state.defaultOgImage,
+      defaultOgImage: patch.defaultOgImage !== undefined ? (sanitizeSafeUrl(patch.defaultOgImage, '') || '') : this.state.defaultOgImage,
       updatedAt: new Date().toISOString()
     };
     this.persist();
@@ -828,7 +821,7 @@ class SeoService {
   }
 
   public resetDefaults(): SeoStoreState {
-    localStorage.removeItem(SEO_STORAGE_KEY);
+    setDoc(SEO_STORAGE_KEY, null);
     this.state = this.loadInitialState();
     this.syncBlogEntries();
     return this.getState();
@@ -963,9 +956,11 @@ ${urlNodes.join('\n')}
   public applyPageSeoToDocument(currentPage: PageId, blogSlug?: string, language: 'fa' | 'en' = 'fa') {
     if (typeof document === 'undefined') return;
 
-    this.syncBlogEntries();
-    let entry: SeoPageEntry | undefined;
+    // Read-only sync into in-memory state for accurate meta tags; do NOT persist
+    // here, otherwise it re-dispatches `tgex_seo_updated` and recurses.
+    this.syncBlogEntries(false);
 
+    let entry: SeoPageEntry | undefined;
     if (currentPage === 'blog-detail' && blogSlug) {
       entry = this.state.pages.find((p) => p.path === `/blog/${blogSlug}` || p.routeKey === `blog:${blogSlug}`);
     }
@@ -982,7 +977,7 @@ ${urlNodes.join('\n')}
     const canonicalHref = `${base}${entry.canonicalPath === '/' ? '/' : entry.canonicalPath}`;
     const absoluteOgImage = entry.ogImage
       ? (entry.ogImage.startsWith('http') ? entry.ogImage : `${base}${entry.ogImage.startsWith('/') ? entry.ogImage : `/${entry.ogImage}`}`)
-      : `${base}/og-tgex-cover.jpg`;
+      : '';
 
     document.title = entry.title;
 
@@ -996,6 +991,12 @@ ${urlNodes.join('\n')}
       el.setAttribute('content', content);
     };
 
+    // Removes a meta tag entirely (used when no image is configured so we never
+    // emit a broken og:image / twitter:image reference).
+    const removeMeta = (attrName: 'name' | 'property', attrVal: string) => {
+      document.querySelectorAll(`meta[${attrName}="${attrVal}"]`).forEach((el) => el.remove());
+    };
+
     upsertMeta('name', 'description', entry.description);
     upsertMeta('name', 'keywords', entry.keywords);
     upsertMeta('name', 'robots', entry.noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large');
@@ -1005,14 +1006,24 @@ ${urlNodes.join('\n')}
     upsertMeta('property', 'og:description', entry.ogDescription || entry.description);
     upsertMeta('property', 'og:type', entry.ogType || 'website');
     upsertMeta('property', 'og:url', canonicalHref);
-    upsertMeta('property', 'og:image', absoluteOgImage);
-    upsertMeta('property', 'og:image:alt', entry.ogImageAlt || entry.title);
+    if (absoluteOgImage) {
+      upsertMeta('property', 'og:image', absoluteOgImage);
+      upsertMeta('property', 'og:image:alt', entry.ogImageAlt || entry.title);
+    } else {
+      removeMeta('property', 'og:image');
+      removeMeta('property', 'og:image:alt');
+    }
     upsertMeta('property', 'og:locale', language === 'fa' ? 'fa_IR' : 'en_US');
 
-    upsertMeta('name', 'twitter:card', entry.twitterCard || 'summary_large_image');
+    upsertMeta('name', 'twitter:card', absoluteOgImage ? (entry.twitterCard || 'summary_large_image') : 'summary');
     upsertMeta('name', 'twitter:title', entry.twitterTitle || entry.ogTitle || entry.title);
     upsertMeta('name', 'twitter:description', entry.twitterDescription || entry.ogDescription || entry.description);
-    upsertMeta('name', 'twitter:image', entry.twitterImage?.startsWith('http') ? entry.twitterImage : absoluteOgImage);
+    const absoluteTwitterImage = entry.twitterImage?.startsWith('http') ? entry.twitterImage : absoluteOgImage;
+    if (absoluteTwitterImage) {
+      upsertMeta('name', 'twitter:image', absoluteTwitterImage);
+    } else {
+      removeMeta('name', 'twitter:image');
+    }
 
     let canonicalEl = document.querySelector('link[rel="canonical"]');
     if (!canonicalEl) {
@@ -1030,7 +1041,7 @@ ${urlNodes.join('\n')}
       description: entry.description,
       url: canonicalHref,
       inLanguage: language === 'fa' ? 'fa-IR' : 'en-US',
-      image: absoluteOgImage,
+      ...(absoluteOgImage ? { image: absoluteOgImage } : {}),
       publisher: {
         '@type': 'Organization',
         name: this.state.siteName,

@@ -1,12 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { User, PageId, NetworkTreeNode } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
-import { 
-  MOCK_SPONSOR_INFO, 
-  MOCK_PLACEMENT_INFO,
-  getUserNetworkTree 
-} from '../../data/mockData';
-import { databaseService, formatReferralCode } from '../../services/db/databaseService';
+import { databaseService, formatReferralCode, resolveGlobalPositionNumber, globalPositionLetterFromNumber } from '../../services/db/databaseService';
 import { 
   Users, 
   UserCheck, 
@@ -126,8 +121,16 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     networkVolumeUsdt: relationalData ? relationalData.networkVolumeUsdt : (user.networkVolumeUsdt ?? 0),
     rankName: relationalData?.user?.rank || user.rankName || (isRtl ? 'عضو جدید (New Member)' : 'New Member'),
     networkLevel: relationalData?.user?.level || user.networkLevel || (isRtl ? 'سطح ۱ (Level A)' : 'Level A'),
-    sponsorName: relationalData?.sponsorUser?.fullName || relationalData?.user?.sponsorName || user.sponsorName || (isRtl ? 'سامان کریمیان' : 'Saman Karimian'),
+    sponsorName: relationalData?.sponsorUser?.fullName || relationalData?.user?.sponsorName || user.sponsorName || '—',
   };
+
+  // GLOBAL POSITION of the viewer (their seat in the whole TGEX Hybrid System),
+  // surfaced SEPARATELY from any Local Network depth.
+  const myGlobalPosNumber = resolveGlobalPositionNumber({
+    globalPosition: (relationalData?.user as any)?.globalPosition || (user as any).globalPosition,
+    level: relationalData?.user?.level || user.networkLevel
+  } as any);
+  const myGlobalPosLetter = myGlobalPosNumber > 0 ? globalPositionLetterFromNumber(myGlobalPosNumber) : '';
 
   const sponsorDisplay = useMemo(() => {
     if (relationalData?.sponsorUser) {
@@ -136,17 +139,53 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         username: relationalData.sponsorUser.username,
         rank: relationalData.sponsorUser.rank,
         level: relationalData.sponsorUser.level,
-        id: relationalData.sponsorUser.id
+        id: relationalData.sponsorUser.id,
+        globalPosition: (relationalData.sponsorUser as any).globalPosition as string | undefined
       };
     }
     return {
-      name: user.sponsorName || MOCK_SPONSOR_INFO.name,
-      username: 'saman_karimian',
-      rank: 'رتبه طلایی (Gold)',
-      level: 'سطح ۸ (Level H)',
-      id: user.sponsorId || 'DX-482917'
+      name: user.sponsorName || '—',
+      username: '—',
+      rank: '—',
+      level: '—',
+      id: user.sponsorId || '—',
+      globalPosition: undefined as string | undefined
     };
   }, [relationalData, user.sponsorName, user.sponsorId]);
+
+  // The sponsor above the viewer is NOT part of the viewer's Local Network.
+  // We surface their GLOBAL POSITION (their seat in the whole TGEX Hybrid
+  // System) — a concept fully separate from the viewer's Local Network depths.
+  const topUplineNode = useMemo<NetworkTreeNode | null>(() => {
+    const sid = sponsorDisplay.id;
+    if (!sid || sid === '—' || sid === activeUser.id) return null;
+    const globalPosNumber = resolveGlobalPositionNumber({
+      globalPosition: sponsorDisplay.globalPosition,
+      level: sponsorDisplay.level
+    } as any);
+    const globalPosLetter = globalPosNumber > 0 ? globalPositionLetterFromNumber(globalPosNumber) : '';
+    return {
+      id: sid,
+      name: sponsorDisplay.name,
+      username: sponsorDisplay.username,
+      rank: sponsorDisplay.rank,
+      levelLetter: globalPosLetter || 'A',
+      levelNumber: globalPosNumber,
+      globalPosition: globalPosLetter || undefined,
+      globalPositionNumber: globalPosNumber > 0 ? globalPosNumber : undefined,
+      status: 'active',
+      networkSize: 0,
+      directCount: 0,
+      networkVolumeUsdt: 0,
+      networkProfitUsdt: 0,
+      sponsorName: '—',
+      sponsorId: '—',
+      placementId: '—',
+      placementSide: 'left',
+      joinedDate: '',
+      children: []
+    };
+  }, [sponsorDisplay, activeUser.id]);
 
   const placementDisplay = useMemo(() => {
     if (relationalData?.placementUser) {
@@ -162,10 +201,14 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
       };
     }
     return {
-      matrixNodeCode: user.placementParentId || 'TX-NODE-1001',
-      parentName: 'سامان کریمیان',
-      parentUsername: 'saman_karimian',
-      side: 'شاخه راست (Right Branch)',
+      matrixNodeCode: user.placementParentId || '—',
+      parentName: '—',
+      parentUsername: '—',
+      side: relationalData?.user?.placementSide === 'left'
+        ? (isRtl ? 'شاخه چپ (Left Branch)' : 'Left Branch')
+        : relationalData?.user?.placementSide === 'right'
+          ? (isRtl ? 'شاخه راست (Right Branch)' : 'Right Branch')
+          : '—',
       treeDepth: 1,
       description: isRtl 
         ? 'حساب کاربری شما مستقیماً در ساختار درختی شبکه تیجکس متصل و تثبیت شده است.' 
@@ -197,9 +240,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     if (
       node.sponsorId === 'usr_root' ||
       node.sponsorId === activeUser.id ||
-      node.sponsorName === 'سامان کریمیان' ||
-      node.sponsorName === activeUser.fullName ||
-      ['usr_c1', 'usr_c2', 'usr_c3', 'usr_c4', 'usr_c5'].includes(node.id)
+      (!!node.sponsorName && node.sponsorName === activeUser.fullName)
     ) {
       return 'direct';
     }
@@ -264,6 +305,33 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     });
   }, [allNetworkNodes, searchQuery, selectedLevelFilter, selectedRankFilter, selectedStatusFilter]);
 
+  // Render the sponsor (upline) as the TOP node of the live network graph
+  const renderUplineNode = (node: NetworkTreeNode) => (
+    <div className="flex flex-col items-center flex-shrink-0">
+      <div className="relative p-3.5 sm:p-4 rounded-2xl border border-amber-500/40 bg-gradient-to-br from-amber-950/60 to-slate-950 shadow-xl w-64 sm:w-72 text-right backdrop-blur-md">
+        <div className="flex items-center justify-between pb-2 border-b border-white/10">
+          <span className="px-2 py-0.5 rounded-lg bg-amber-500/25 text-amber-300 font-mono text-[10px] font-bold">
+            {node.globalPosition
+              ? (isRtl ? `جایگاه سراسری ${node.globalPosition}` : `Global Pos ${node.globalPosition}`)
+              : (isRtl ? 'ریشه (Root)' : 'Root')}
+          </span>
+          <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-amber-500/20 text-amber-200 border border-amber-500/30">
+            {isRtl ? 'بالادستی شما (Top)' : 'Your Upline (Top)'}
+          </span>
+        </div>
+        <div className="py-2.5 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-black text-white text-xs sm:text-sm truncate">{node.name}</span>
+            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30 truncate max-w-[110px]">
+              {node.rank}
+            </span>
+          </div>
+          <div className="text-[10px] text-amber-300/80 font-mono">@{node.username}</div>
+        </div>
+      </div>
+    </div>
+  );
+
   // Render a single tree node recursively
   const renderTreeNode = (node: NetworkTreeNode, depth = 0) => {
     const isExpanded = expandedNodeIds.has(node.id);
@@ -287,9 +355,20 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
           {/* Top Row: Level Pill & Direct / Indirect Badge */}
           <div className="flex items-center justify-between pb-2 border-b border-white/10">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="px-2 py-0.5 rounded-lg bg-blue-500/25 text-blue-300 font-mono text-[10px] font-bold">
-                L{node.levelNumber} ({node.levelLetter})
+              <span
+                className="px-2 py-0.5 rounded-lg bg-blue-500/25 text-blue-300 font-mono text-[10px] font-bold"
+                title={isRtl ? 'سطح شبکه محلی (نسبی به شما)' : 'Local Network Level (relative to you)'}
+              >
+                {isRtl ? `سطح محلی ${node.levelNumber}` : `Local L${node.levelNumber}`}
               </span>
+              {node.globalPosition && (
+                <span
+                  className="px-2 py-0.5 rounded-lg bg-slate-700/40 text-slate-300 font-mono text-[10px] font-bold"
+                  title={isRtl ? 'جایگاه سراسری در کل سیستم' : 'Global Position in the whole system'}
+                >
+                  {isRtl ? `جایگاه ${node.globalPosition}` : `Global ${node.globalPosition}`}
+                </span>
+              )}
               {relationship === 'root' ? (
                 <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
                   {t('dash.network.rel_root')}
@@ -576,8 +655,12 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               <span className="font-bold text-cyan-300 font-mono">{activeUser.directReferralsCount} {isRtl ? 'نفر' : 'Users'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">{isRtl ? 'سطح سازمانی شبکه:' : 'Your Network Tier:'}</span>
-              <span className="font-mono text-white font-bold">{activeUser.networkLevel}</span>
+              <span className="text-slate-400">{isRtl ? 'جایگاه سراسری شما در کل سیستم:' : 'Your Global Position:'}</span>
+              <span className="font-mono text-white font-bold">
+                {myGlobalPosLetter
+                  ? (isRtl ? `جایگاه ${myGlobalPosLetter} (${myGlobalPosNumber})` : `${myGlobalPosLetter} (${myGlobalPosNumber})`)
+                  : '—'}
+              </span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed pt-2 border-t border-white/5">
               {isRtl 
@@ -750,7 +833,15 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               transition: 'transform 0.15s ease-out'
             }}
           >
-            {renderTreeNode(networkTreeRoot)}
+            {topUplineNode ? (
+              <div className="flex flex-col items-center">
+                {renderUplineNode(topUplineNode)}
+                <div className="w-0.5 h-6 bg-amber-500/50"></div>
+                {renderTreeNode(networkTreeRoot)}
+              </div>
+            ) : (
+              renderTreeNode(networkTreeRoot)
+            )}
           </div>
         </div>
 
@@ -824,8 +915,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
 
                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/5 text-[10px]">
                   <div>
-                    <span className="text-slate-500 block">سطح:</span>
-                    <span className="font-bold text-blue-400 font-mono">Level {member.levelLetter}</span>
+                    <span className="text-slate-500 block">سطح شبکه محلی:</span>
+                    <span className="font-bold text-blue-400 font-mono">L{member.levelNumber}</span>
                   </div>
                   <div>
                     <span className="text-slate-500 block">رتبه:</span>
@@ -861,8 +952,15 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-base font-black text-white">{selectedNode.name}</h3>
                     <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 text-[10px] font-mono font-bold">
-                      {isRtl ? `Level ${selectedNode.levelLetter} (لایه ${selectedNode.levelNumber})` : `Level ${selectedNode.levelLetter} (Layer ${selectedNode.levelNumber})`}
+                      {isRtl
+                        ? `سطح شبکه محلی ${selectedNode.levelNumber} (نسبی به شما)`
+                        : `Local Network Level ${selectedNode.levelNumber} (relative to you)`}
                     </span>
+                    {selectedNode.globalPosition && (
+                      <span className="px-2 py-0.5 rounded bg-slate-700/40 text-slate-300 text-[10px] font-mono font-bold">
+                        {isRtl ? `جایگاه سراسری ${selectedNode.globalPosition}` : `Global Position ${selectedNode.globalPosition}`}
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold border border-amber-500/30">
                       {selectedNode.rank}
                     </span>
@@ -922,8 +1020,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
             {selectedRel === 'indirect' ? (
               <div className="p-3.5 rounded-xl bg-purple-950/40 border border-purple-500/30 text-[11px] text-purple-200 leading-relaxed">
                 <strong>{isRtl ? 'توجه ساختاری:' : 'Structural Note:'}</strong> {isRtl 
-                  ? `این کاربر توسط «${selectedNode.sponsorName}» به شبکه دعوت شده است و توسط شما دعوت نشده؛ با این حال به عنوان زیرمجموعه لایه ${selectedNode.levelLetter} (سطح ${selectedNode.levelNumber}) در ساختار ماتریسی شما قرار دارد و پورسانت لایه‌ای معاملات تیمی آن به حساب شما منظور می‌گردد.`
-                  : `This user was invited by "${selectedNode.sponsorName}" and not directly by you; however, they are positioned as a Layer ${selectedNode.levelLetter} (Level ${selectedNode.levelNumber}) sub-member in your matrix structure, and their team trading commissions accrue to your account.`}
+                  ? `این کاربر توسط «${selectedNode.sponsorName}» به شبکه دعوت شده است و توسط شما دعوت نشده؛ با این حال در شبکه شخصی شما در سطح محلی ${selectedNode.levelNumber} قرار دارد و پورسانت لایه‌ای معاملات تیمی آن (بر اساس همین عمق محلی، مستقل از جایگاه سراسری) به حساب شما منظور می‌گردد.`
+                  : `This user was invited by "${selectedNode.sponsorName}" and not directly by you; however, they sit at Local Network Level ${selectedNode.levelNumber} in your personal network, and their team trading commissions (based on that local depth, independent of Global Position) accrue to your account.`}
               </div>
             ) : selectedRel === 'direct' ? (
               <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-[11px] text-emerald-200 leading-relaxed">

@@ -7,9 +7,16 @@ import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
 import compression from 'compression';
+import { initDatabase } from './server/db/database';
+import { createDbRouter } from './server/db/router';
+import { getRankApprovalRecords, recordRankApproval, applyCallexSummary, recalculateAllNetworkEarnings } from './server/db/repository';
 
-// Load environment variables
-dotenv.config();
+// Load environment variables.
+// `override: false` (the default) means real host environment variables always
+// win and a local `.env` file only fills in the gaps. Local dev uses `.env`;
+// production hosting (e.g. Hostinger) sets the same keys as real env vars and
+// needs no `.env` file at all.
+dotenv.config({ override: false });
 
 // Define __dirname for CJS/ESM compatibility when bundled
 const __dirname = path.resolve();
@@ -27,6 +34,64 @@ const mailTransporter = smtpUser && smtpPass
     })
   : null;
 
+const PRECOMPRESSED_TYPES: Record<string, string> = {
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.xml': 'application/xml; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function countPrecompressedAssets(): number {
+  const assetsDir = path.join(process.cwd(), 'dist', 'assets');
+  if (!fs.existsSync(assetsDir)) return 0;
+  let count = 0;
+  const stack = [assetsDir];
+  while (stack.length) {
+    const dir = stack.pop() as string;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) stack.push(full);
+      else if (entry.name.endsWith('.br')) count += 1;
+    }
+  }
+  return count;
+}
+
+function precompressedStatic(distPath: string) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    if (!req.path.startsWith('/assets/')) return next();
+    if (req.path.includes('..')) return next();
+
+    const filePath = path.normalize(path.join(distPath, req.path));
+    const root = path.normalize(distPath + path.sep);
+    if (!filePath.startsWith(root)) return next();
+
+    const accept = String(req.headers['accept-encoding'] || '');
+    let encodedPath = '';
+    let encoding = '';
+    if (/\bbr\b/.test(accept) && fs.existsSync(`${filePath}.br`)) {
+      encodedPath = `${filePath}.br`;
+      encoding = 'br';
+    } else if (/\bgzip\b/.test(accept) && fs.existsSync(`${filePath}.gz`)) {
+      encodedPath = `${filePath}.gz`;
+      encoding = 'gzip';
+    }
+    if (!encodedPath) return next();
+
+    const type = PRECOMPRESSED_TYPES[path.extname(filePath)] || 'application/octet-stream';
+    res.setHeader('Content-Type', type);
+    res.setHeader('Content-Encoding', encoding);
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(encodedPath);
+  };
+}
+
 async function startServer() {
   const app = express();
   // Phusion Passenger (Apache/cPanel) passes either a TCP port or a Unix domain
@@ -38,12 +103,70 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.set('etag', 'strong');
-  app.use(compression({ threshold: 1024 }));
+  app.use(compression({
+    threshold: 1024,
+    level: 6,
+    filter: (req, res) => {
+      if (res.getHeader('Content-Encoding')) return false;
+      return compression.filter(req, res);
+    }
+  }));
+  app.use((req, res, next) => {
+    const started = process.hrtime.bigint();
+    const originalEnd = res.end;
+    res.end = function (this: express.Response, ...args: any[]) {
+      if (!res.headersSent) {
+        const ms = Number(process.hrtime.bigint() - started) / 1e6;
+        res.setHeader('Server-Timing', `app;dur=${ms.toFixed(1)}`);
+      }
+      return originalEnd.apply(this, args as any);
+    } as typeof res.end;
+    next();
+  });
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+    const proto = (req.headers['x-forwarded-proto'] || '').toString().split(',')[0].trim();
+    if (req.secure || proto === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
   });
+
+  // Lightweight in-memory rate limiter (per client IP) for the auth endpoints.
+  // Protects admin login and OTP issuance from brute-force on a public host.
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+  const rateLimit = (windowMs: number, max: number) => (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = (req.ip || req.socket.remoteAddress || 'unknown').toString();
+    const now = Date.now();
+    if (rateBuckets.size > 5000) rateBuckets.clear(); // bound memory on long-running hosts
+    const bucket = rateBuckets.get(ip);
+    if (!bucket || now > bucket.resetAt) {
+      rateBuckets.set(ip, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+    bucket.count += 1;
+    if (bucket.count > max) {
+      res.setHeader('Retry-After', String(Math.ceil((bucket.resetAt - now) / 1000)));
+      return res.status(429).json({ success: false, message: 'تعداد درخواست‌ها بیش از حد مجاز است. لطفاً چند لحظه بعد تلاش کنید.' });
+    }
+    return next();
+  };
+
+  // Warn loudly when insecure defaults are in use in production.
+  if (process.env.NODE_ENV === 'production') {
+    if (!process.env.ADMIN_PASSWORD && !process.env.ADMIN_PASSWORD_HASH) {
+      console.warn('[security] ADMIN_PASSWORD / ADMIN_PASSWORD_HASH is not set — the built-in default admin login is active. Set it in the hosting environment variables before going live.');
+    }
+    if (!process.env.ADMIN_SESSION_SECRET) {
+      console.warn('[security] ADMIN_SESSION_SECRET is not set — admin sessions will be invalidated on every restart.');
+    }
+    if (!process.env.EXCHANGE_API_KEY && !process.env.EXCHANGE_API_SECRET) {
+      console.warn('[security] EXCHANGE_API_KEY is not set — Callex balance/profit sync is disabled.');
+    }
+  }
 
   // Middleware
   app.use(express.json({ limit: '6mb' }));
@@ -55,6 +178,19 @@ async function startServer() {
   }));
 
   // ==========================================
+  // SQL / SQLITE RELATIONAL DATABASE (Phase 1)
+  // ==========================================
+  let databaseReady = false;
+  try {
+    initDatabase();
+    databaseReady = true;
+    app.use('/api/db', createDbRouter());
+    console.log('[db] SQLite store ready at', process.env.DB_FILE || 'data/tgex.sqlite');
+  } catch (e) {
+    console.error('[db] Failed to initialise the SQL store:', e);
+  }
+
+  // ==========================================
   // AUTHENTICATION & EMAIL OTP ROUTES
   // ==========================================
   
@@ -62,7 +198,7 @@ async function startServer() {
   const otpCache = new Map<string, { code: string; expiresAt: number }>();
 
   // Send OTP Email Route
-  app.post('/api/auth/send-otp', async (req, res) => {
+  app.post('/api/auth/send-otp', rateLimit(60_000, 10), async (req, res) => {
     try {
       const { email, purpose } = req.body;
       if (!email || typeof email !== 'string') {
@@ -161,7 +297,7 @@ async function startServer() {
       console.log(`\n========================================`);
       console.log(`📩 [TGEX EMAIL OTP DISPATCH]`);
       console.log(`To: ${cleanEmail}`);
-      console.log(`OTP Code: ${code} (Default Mock: 123456)`);
+      console.log(`OTP Code: ${code}`);
       console.log(`Expires in: 5 minutes`);
       console.log(`Live Mail Status: ${liveSent ? `Live Sent (${sendProvider})` : 'Test/Simulated fallback'}`);
       console.log(`========================================\n`);
@@ -182,7 +318,7 @@ async function startServer() {
   });
 
   // Verify OTP Route
-  app.post('/api/auth/verify-otp', (req, res) => {
+  app.post('/api/auth/verify-otp', rateLimit(60_000, 20), (req, res) => {
     const { email, code } = req.body;
     if (!email || !code) {
       return res.status(400).json({ success: false, message: 'ایمیل و کد الزامی هستند.' });
@@ -190,11 +326,6 @@ async function startServer() {
 
     const cleanEmail = email.trim().toLowerCase();
     const cleanCode = code.trim();
-
-    // Universal mock bypass for instant tests
-    if (cleanCode === '123456') {
-      return res.json({ success: true, message: 'کد با موفقیت تأیید گردید.' });
-    }
 
     const cached = otpCache.get(cleanEmail);
     if (!cached) {
@@ -257,7 +388,7 @@ async function startServer() {
     }
   };
 
-  app.post('/api/admin/login', (req, res) => {
+  app.post('/api/admin/login', rateLimit(60_000, 8), (req, res) => {
     const { identifier, password } = req.body || {};
     if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
       return res.status(400).json({ success: false, message: 'لطفاً شناسه مدیریت و کلمه عبور را وارد کنید.' });
@@ -311,13 +442,12 @@ async function startServer() {
         avatar: 'SA',
         permissionLevel: 'delete',
         allowedTabs: [
-          'dashboard', 'users', 'kyc', 'withdrawals', 'network', 'levels',
+          'dashboard', 'users', 'withdrawals', 'network', 'levels',
           'ranks', 'commissions', 'copy-trading', 'api', 'cms', 'blog',
           'notifications', 'audit-logs', 'admins', 'roles', 'settings'
         ],
         permissions: [
           'admin.all', 'users.view', 'users.edit', 'users.suspend', 'users.delete',
-          'kyc.view', 'kyc.approve', 'kyc.reject', 'kyc.request_info',
           'network.view', 'network.reassign', 'levels.view', 'levels.edit_rates',
           'ranks.view', 'ranks.edit_rules', 'commissions.view', 'commissions.payout',
           'commissions.recalculate', 'copy_trading.view', 'copy_trading.configure',
@@ -460,10 +590,23 @@ async function startServer() {
 
   // Health check endpoint
   app.get('/api/health', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ 
       status: 'ok',
       service: 'tgex-exchange-api',
       timestamp: new Date().toISOString()
+    });
+  });
+
+  app.get('/api/ready', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!databaseReady) {
+      return res.status(503).json({ status: 'starting', database: false });
+    }
+    return res.json({
+      status: 'ready',
+      database: true,
+      uptimeSeconds: Math.floor(process.uptime())
     });
   });
 
@@ -574,10 +717,29 @@ async function startServer() {
     lastCallexSyncAt = syncedAt;
     lastCallexSyncCount = results.length;
 
+    // Persist server-side (not fetch-only): apply each Callex-confirmed
+    // summary through the authoritative repository path, which updates the
+    // user's period profit/capital and recalculates the commission ledger.
+    // Users not registered on Callex are skipped so a missing exchange
+    // account can never zero out stored balances.
+    let appliedCount = 0;
+    for (const r of results) {
+      if (!r.registered) continue;
+      const applied = applyCallexSummary(r.email, {
+        total_deposits: r.total_deposits,
+        total_copytrade_profit: r.total_copytrade_profit,
+        total_balance: r.total_balance,
+        registered: r.registered,
+        syncedAt
+      });
+      if (applied) appliedCount += 1;
+    }
+    if (appliedCount > 0) recalculateAllNetworkEarnings();
+
     const registeredCount = results.filter((r) => r.registered).length;
     pushCallexEvent(
       'POST /api/exchange/sync-users',
-      `Batch synced ${results.length} live users (${registeredCount} found on Callex)`,
+      `Batch synced ${results.length} live users (${registeredCount} found on Callex, ${appliedCount} applied to SQL store)`,
       configured ? 'success' : 'warning'
     );
 
@@ -585,14 +747,67 @@ async function startServer() {
       success: true,
       configured,
       syncedAt,
+      applied: appliedCount,
       results
     });
   });
 
   // ==========================================
+  // MANAGEMENT RANK-APPROVAL WORKFLOW (ماده ۱۱/۱۹)
+  // Authorized (Bearer) admins only. Every decision is persisted with the
+  // approving admin, user, rank, timestamp and status for audit.
+  // ==========================================
+  app.get('/api/admin/rank-approvals', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const verified = verifyAdminToken(token);
+    if (!verified) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+    return res.json({ success: true, data: getRankApprovalRecords() });
+  });
+
+  app.post('/api/admin/rank-approvals', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const verified = verifyAdminToken(token);
+    if (!verified) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+
+    const { userId, userEmail, rankId, status, note } = req.body || {};
+    if ((!userId && !userEmail) || !rankId || (status !== 'approved' && status !== 'rejected')) {
+      return res.status(400).json({
+        success: false,
+        message: 'userId/userEmail، rankId و status (approved|rejected) الزامی است.'
+      });
+    }
+    if (status === 'approved' && !/^rank_(leader|senior_leader)$/.test(String(rankId))) {
+      return res.status(400).json({
+        success: false,
+        message: 'تنها رتبه‌های نیازمند تأیید مدیریت (راهبر / راهبر ارشد) قابل ثبت هستند.'
+      });
+    }
+
+    try {
+      const record = recordRankApproval(
+        { userId, userEmail, rankId: String(rankId), status, note },
+        verified.sub
+      );
+      pushCallexEvent(
+        'POST /api/admin/rank-approvals',
+        `Rank ${status}: ${rankId} for ${userId || userEmail} by ${verified.sub}`,
+        'success'
+      );
+      return res.json({ success: true, data: record });
+    } catch (err) {
+      return res.status(400).json({ success: false, message: (err as Error)?.message || 'ثبت تأییدیه ناموفق بود.' });
+    }
+  });
+
+  // ==========================================
   // DYNAMIC SEO, SITEMAP.XML, ROBOTS.TXT & DEVOPS ROUTES
   // ==========================================
-
   interface ServerSeoEntry {
     id: string;
     routeKey: string;
@@ -700,18 +915,18 @@ async function startServer() {
       includeSitemap: true
     },
     pages: [
-      { id: 'seo-home', routeKey: 'home', path: '/', category: 'public', noindex: false, title: 'تیجکس (TGEX) — پلتفرم کپی تریدینگ و ماتریس ۲۰ سطحی', description: 'کپی تریدینگ غیرحضانتی و ساختار ۲۰ سطحی بر پایه سود واقعی', keywords: 'تیجکس, TGEX, کپی تریدینگ', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Platform', canonicalPath: '/', changefreq: 'daily', priority: '1.0', lastmod: todayIso },
-      { id: 'seo-about', routeKey: 'about', path: '/about', category: 'public', noindex: false, title: 'درباره تیجکس (TGEX)', description: 'معماری امنیتی غیرحضانتی تیجکس', keywords: 'درباره تیجکس', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'About TGEX', canonicalPath: '/about', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
-      { id: 'seo-levels', routeKey: 'levels', path: '/levels', category: 'public', noindex: false, title: 'سطوح ۲۰ گانه ماتریس تیجکس', description: 'جدول کامل لول‌های A تا T', keywords: 'سطوح ۲۰ گانه', ogImage: '/og-tgex-levels.jpg', ogImageAlt: 'TGEX Levels', canonicalPath: '/levels', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-ranks', routeKey: 'ranks', path: '/ranks', category: 'public', noindex: false, title: 'رتبه‌ها و استخر رهبری ۳٪', description: 'شرایط ارتقا و استخر رهبری تیجکس', keywords: 'رتبه‌های تیجکس', ogImage: '/og-tgex-ranks.jpg', ogImageAlt: 'TGEX Ranks', canonicalPath: '/ranks', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-blog', routeKey: 'blog', path: '/blog', category: 'public', noindex: false, title: 'بلاگ و ولاگ تحلیلی تیجکس', description: 'آموزش کپی تریدینگ و مدیریت ریسک', keywords: 'بلاگ تیجکس', ogImage: '/og-tgex-blog.jpg', ogImageAlt: 'TGEX Blog', canonicalPath: '/blog', changefreq: 'daily', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-faq', routeKey: 'faq', path: '/faq', category: 'public', noindex: false, title: 'سوالات متداول تیجکس', description: 'پاسخ به سوالات رایج کاربران', keywords: 'سوالات متداول', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX FAQ', canonicalPath: '/faq', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
-      { id: 'seo-terms', routeKey: 'terms', path: '/terms', category: 'public', noindex: false, title: 'قوانین و شرایط استفاده', description: 'آیین‌نامه قانونی فعالیت در تیجکس', keywords: 'قوانین تیجکس', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Terms', canonicalPath: '/terms', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-privacy', routeKey: 'privacy', path: '/privacy', category: 'public', noindex: false, title: 'سیاست حفظ حریم خصوصی', description: 'محرمانگی داده‌ها و رمزنگاری API', keywords: 'حریم خصوصی', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Privacy', canonicalPath: '/privacy', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-risk', routeKey: 'risk', path: '/risk', category: 'public', noindex: false, title: 'بیانیه افشای ریسک معاملات', description: 'اطلاع‌رسانی ریسک بازارهای مالی', keywords: 'افشای ریسک', ogImage: '/og-tgex-cover.jpg', ogImageAlt: 'TGEX Risk', canonicalPath: '/risk', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-blog-post-1', routeKey: 'blog:complete-guide-to-20-level-matrix-rewards', path: '/blog/complete-guide-to-20-level-matrix-rewards', category: 'blog', noindex: false, title: 'راهنمای جامع ماتریس ۲۰ سطحی تیجکس', description: 'بررسی ساختار توزیع ۱۴٪ پورسانت شبکه و ۳٪ استخر رهبری', ogImage: '/og-tgex-blog.jpg', ogImageAlt: '20 Level Matrix Guide', canonicalPath: '/blog/complete-guide-to-20-level-matrix-rewards', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
-      { id: 'seo-blog-post-2', routeKey: 'blog:risk-management-in-copy-trading', path: '/blog/risk-management-in-copy-trading', category: 'blog', noindex: false, title: 'اصول مدیریت ریسک و حفظ سرمایه در انتخاب مستر تریدرها', description: 'تحلیل دراداون و تنوع‌بخشی سبد تریدرها', ogImage: '/og-tgex-blog.jpg', ogImageAlt: 'Copy Trading Risk Management', canonicalPath: '/blog/risk-management-in-copy-trading', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
-      { id: 'seo-blog-post-3', routeKey: 'blog:tgex-security-and-read-only-api', path: '/blog/tgex-security-and-read-only-api', category: 'blog', noindex: false, title: 'امنیت دارایی‌ها در تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟', description: 'معماری اتصال صرافی بدون مجوز برداشت', ogImage: '/og-tgex-blog.jpg', ogImageAlt: 'TGEX API Security', canonicalPath: '/blog/tgex-security-and-read-only-api', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-home', routeKey: 'home', path: '/', category: 'public', noindex: false, title: 'تیجکس (TGEX) — پلتفرم کپی تریدینگ و ماتریس ۲۰ سطحی', description: 'کپی تریدینگ غیرحضانتی و ساختار ۲۰ سطحی بر پایه سود واقعی', keywords: 'تیجکس, TGEX, کپی تریدینگ', ogImage: '', ogImageAlt: 'TGEX Platform', canonicalPath: '/', changefreq: 'daily', priority: '1.0', lastmod: todayIso },
+      { id: 'seo-about', routeKey: 'about', path: '/about', category: 'public', noindex: false, title: 'درباره تیجکس (TGEX)', description: 'معماری امنیتی غیرحضانتی تیجکس', keywords: 'درباره تیجکس', ogImage: '', ogImageAlt: 'About TGEX', canonicalPath: '/about', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
+      { id: 'seo-levels', routeKey: 'levels', path: '/levels', category: 'public', noindex: false, title: 'سطوح ۲۰ گانه ماتریس تیجکس', description: 'جدول کامل لول‌های A تا T', keywords: 'سطوح ۲۰ گانه', ogImage: '', ogImageAlt: 'TGEX Levels', canonicalPath: '/levels', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-ranks', routeKey: 'ranks', path: '/ranks', category: 'public', noindex: false, title: 'رتبه‌ها و استخر رهبری ۳٪', description: 'شرایط ارتقا و استخر رهبری تیجکس', keywords: 'رتبه‌های تیجکس', ogImage: '', ogImageAlt: 'TGEX Ranks', canonicalPath: '/ranks', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-blog', routeKey: 'blog', path: '/blog', category: 'public', noindex: false, title: 'بلاگ و ولاگ تحلیلی تیجکس', description: 'آموزش کپی تریدینگ و مدیریت ریسک', keywords: 'بلاگ تیجکس', ogImage: '', ogImageAlt: 'TGEX Blog', canonicalPath: '/blog', changefreq: 'daily', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-faq', routeKey: 'faq', path: '/faq', category: 'public', noindex: false, title: 'سوالات متداول تیجکس', description: 'پاسخ به سوالات رایج کاربران', keywords: 'سوالات متداول', ogImage: '', ogImageAlt: 'TGEX FAQ', canonicalPath: '/faq', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
+      { id: 'seo-terms', routeKey: 'terms', path: '/terms', category: 'public', noindex: false, title: 'قوانین و شرایط استفاده', description: 'آیین‌نامه قانونی فعالیت در تیجکس', keywords: 'قوانین تیجکس', ogImage: '', ogImageAlt: 'TGEX Terms', canonicalPath: '/terms', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-privacy', routeKey: 'privacy', path: '/privacy', category: 'public', noindex: false, title: 'سیاست حفظ حریم خصوصی', description: 'محرمانگی داده‌ها و رمزنگاری API', keywords: 'حریم خصوصی', ogImage: '', ogImageAlt: 'TGEX Privacy', canonicalPath: '/privacy', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-risk', routeKey: 'risk', path: '/risk', category: 'public', noindex: false, title: 'بیانیه افشای ریسک معاملات', description: 'اطلاع‌رسانی ریسک بازارهای مالی', keywords: 'افشای ریسک', ogImage: '', ogImageAlt: 'TGEX Risk', canonicalPath: '/risk', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-blog-post-1', routeKey: 'blog:complete-guide-to-20-level-matrix-rewards', path: '/blog/complete-guide-to-20-level-matrix-rewards', category: 'blog', noindex: false, title: 'راهنمای جامع ماتریس ۲۰ سطحی تیجکس', description: 'بررسی ساختار توزیع ۱۴٪ پورسانت شبکه و ۳٪ استخر رهبری', ogImage: '', ogImageAlt: '20 Level Matrix Guide', canonicalPath: '/blog/complete-guide-to-20-level-matrix-rewards', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-blog-post-2', routeKey: 'blog:risk-management-in-copy-trading', path: '/blog/risk-management-in-copy-trading', category: 'blog', noindex: false, title: 'اصول مدیریت ریسک و حفظ سرمایه در انتخاب مستر تریدرها', description: 'تحلیل دراداون و تنوع‌بخشی سبد تریدرها', ogImage: '', ogImageAlt: 'Copy Trading Risk Management', canonicalPath: '/blog/risk-management-in-copy-trading', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-blog-post-3', routeKey: 'blog:tgex-security-and-read-only-api', path: '/blog/tgex-security-and-read-only-api', category: 'blog', noindex: false, title: 'امنیت دارایی‌ها در تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟', description: 'معماری اتصال صرافی بدون مجوز برداشت', ogImage: '', ogImageAlt: 'TGEX API Security', canonicalPath: '/blog/tgex-security-and-read-only-api', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
       { id: 'seo-login', routeKey: 'login', path: '/login', category: 'non_index', noindex: true, title: 'ورود کاربران', description: 'صفحه ورود', canonicalPath: '/login', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
       { id: 'seo-signup', routeKey: 'signup', path: '/signup', category: 'non_index', noindex: true, title: 'ثبت‌نام کاربران', description: 'صفحه ثبت‌نام', canonicalPath: '/signup', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
       { id: 'seo-forgot-password', routeKey: 'forgot-password', path: '/forgot-password', category: 'non_index', noindex: true, title: 'بازیابی رمز عبور', description: 'بازیابی دسترسی', canonicalPath: '/forgot-password', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
@@ -719,7 +934,6 @@ async function startServer() {
       { id: 'seo-verify-email', routeKey: 'verify-email', path: '/verify-email', category: 'non_index', noindex: true, title: 'تایید ایمیل', description: 'تایید کد OTP', canonicalPath: '/verify-email', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
       { id: 'seo-auth-arch', routeKey: 'auth-architecture', path: '/auth-architecture', category: 'non_index', noindex: true, title: 'معماری احراز هویت', description: 'فلوچارت امنیتی', canonicalPath: '/auth-architecture', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
       { id: 'seo-dashboard', routeKey: 'dashboard', path: '/dashboard', category: 'non_index', noindex: true, title: 'داشبورد کاربری', description: 'پنل کاربر', canonicalPath: '/dashboard', changefreq: 'never', priority: '0.1', lastmod: todayIso },
-      { id: 'seo-kyc', routeKey: 'kyc', path: '/kyc', category: 'non_index', noindex: true, title: 'احراز هویت KYC', description: 'ارسال مدارک', canonicalPath: '/kyc', changefreq: 'never', priority: '0.1', lastmod: todayIso },
       { id: 'seo-admin', routeKey: 'admin', path: '/admin', category: 'non_index', noindex: true, title: 'پنل مدیریت', description: 'کنسول مدیریت', canonicalPath: '/admin', changefreq: 'never', priority: '0.0', lastmod: todayIso },
       { id: 'seo-admin-login', routeKey: 'cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', path: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', category: 'non_index', noindex: true, title: 'درگاه ورود مدیران', description: 'ورود مدیریت', canonicalPath: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', changefreq: 'never', priority: '0.0', lastmod: todayIso }
     ]
@@ -757,7 +971,7 @@ ${urlEntries.join('\n')}
 </urlset>`;
 
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.send(xml);
   });
 
@@ -797,11 +1011,12 @@ ${urlEntries.join('\n')}
     }
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.send(lines.join('\n'));
   });
 
   app.get('/api/seo/public', (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.json({
       success: true,
       siteName: serverSeoState.siteName,
@@ -842,7 +1057,7 @@ ${urlEntries.join('\n')}
         title: String(item.title || '').replace(/[\r\n\0]/g, ' ').slice(0, 160),
         description: String(item.description || '').replace(/[\r\n\0]/g, ' ').slice(0, 320),
         keywords: String(item.keywords || '').replace(/[\r\n\0]/g, ' ').slice(0, 400),
-        ogImage: sanitizeAssetOrHttpUrl(item.ogImage, '/og-tgex-cover.jpg'),
+        ogImage: sanitizeAssetOrHttpUrl(item.ogImage, ''),
         ogImageAlt: String(item.ogImageAlt || '').replace(/[\r\n\0]/g, ' ').slice(0, 160),
         canonicalPath: sanitizePath(item.canonicalPath || item.path),
         changefreq: allowedFreq.has(item.changefreq) ? item.changefreq : 'weekly',
@@ -943,6 +1158,11 @@ ${urlEntries.join('\n')}
       memoryRssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
       memoryHeapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
       compressionEnabled: true,
+      dynamicCompression: 'gzip',
+      precompressedAssets: countPrecompressedAssets(),
+      serverTiming: true,
+      publicPagesSkipDbGate: true,
+      readyEndpoint: '/api/ready',
       etagEnabled: true,
       trustProxy: true,
       passengerTarget: 'dist/server.cjs',
@@ -1211,6 +1431,7 @@ ${urlEntries.join('\n')}
   } else {
     // Serve hashed static assets with long-lived immutable cache
     const distPath = path.join(process.cwd(), 'dist');
+    app.use(precompressedStatic(distPath));
     app.use('/assets', express.static(path.join(distPath, 'assets'), {
       maxAge: '1y',
       immutable: true,

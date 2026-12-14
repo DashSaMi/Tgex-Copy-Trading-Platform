@@ -20,7 +20,7 @@ export default async function handler(req: any, res: any) {
     const code = Math.floor(100000 + Math.random() * 900000).toString();
     otpCache.set(cleanEmail, { code, expiresAt: Date.now() + 5 * 60 * 1000 });
 
-    const smtpUser = process.env.SMTP_USER || 'letsguesswhat.yt@gmail.com';
+    const smtpUser = (process.env.SMTP_USER || '').trim();
     const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '');
     const resendApiKey = process.env.RESEND_API_KEY;
     const emailFrom = process.env.EMAIL_FROM || 'noreply@tgex.io';
@@ -111,7 +111,7 @@ export default async function handler(req: any, res: any) {
     console.log(`\n========================================`);
     console.log(`📩 [TGEX EMAIL OTP DISPATCH]`);
     console.log(`To: ${cleanEmail}`);
-    console.log(`OTP Code: ${code} (Default Mock: 123456)`);
+    console.log(`OTP Code: ${code}`);
     console.log(`Expires in: 5 minutes`);
     console.log(`Live Mail Status: ${liveSent ? `Live Sent (${sendProvider})` : 'Test/Simulated fallback'}`);
     console.log(`========================================\n`);

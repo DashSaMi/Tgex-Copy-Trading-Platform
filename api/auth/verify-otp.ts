@@ -15,11 +15,6 @@ export default function handler(req: any, res: any) {
   const cleanEmail = String(email).trim().toLowerCase();
   const cleanCode = String(code).trim();
 
-  // Universal mock bypass for instant tests
-  if (cleanCode === '123456') {
-    return res.json({ success: true, message: 'کد با موفقیت تأیید گردید.' });
-  }
-
   const cached = otpCache.get(cleanEmail);
   if (!cached) {
     return res.status(400).json({ success: false, message: 'کد منقضی شده یا درخواستی ثبت نشده است.' });

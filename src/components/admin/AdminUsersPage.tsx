@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { 
   AdminUserItem, 
   AdminRoleType, 
-  KycStatus, 
   LevelBreakdownItem,
   PageId,
   AdminTab
@@ -11,6 +10,7 @@ import { adminService } from '../../services/adminService';
 import { databaseService, formatReferralCode } from '../../services/db/databaseService';
 import { callexService } from '../../services/callexService';
 import { adminAuthService } from '../../services/adminAuthService';
+import { rankService } from '../../services/rankService';
 import { 
   Users, 
   Search, 
@@ -65,11 +65,10 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
 }) => {
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [selectedUser, setSelectedUser] = useState<AdminUserItem | null>(null);
-  const [activeUserDetailTab, setActiveUserDetailTab] = useState<'profile' | 'kyc' | 'network' | 'levels' | 'earnings' | 'copy-trading' | 'activity'>('profile');
+  const [activeUserDetailTab, setActiveUserDetailTab] = useState<'profile' | 'network' | 'levels' | 'earnings' | 'copy-trading' | 'activity'>('profile');
   
   // Search and Filters
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterKyc, setFilterKyc] = useState<string>('all');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterRank, setFilterRank] = useState<string>('all');
   const [filterLevel, setFilterLevel] = useState<string>('all');
@@ -86,8 +85,9 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
   
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isBatchSyncing, setIsBatchSyncing] = useState(false);
   const [syncingUserId, setSyncingUserId] = useState<string | null>(null);
+  const [resolvingPendingId, setResolvingPendingId] = useState<string | null>(null);
+  const [rankApprovalBusy, setRankApprovalBusy] = useState<string | null>(null);
 
   useEffect(() => {
     loadUsers();
@@ -201,17 +201,16 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
       u.sponsorName.toLowerCase().includes(q)
     );
 
-    const matchesKyc = filterKyc === 'all' || u.kycStatus === filterKyc;
     const matchesStatus = filterStatus === 'all' || u.accountStatus === filterStatus;
     const matchesRank = filterRank === 'all' || u.rank.toLowerCase().includes(filterRank.toLowerCase());
     const matchesLevel = filterLevel === 'all' || u.level.toLowerCase().includes(filterLevel.toLowerCase());
 
-    return matchesSearch && matchesKyc && matchesStatus && matchesRank && matchesLevel;
+    return matchesSearch && matchesStatus && matchesRank && matchesLevel;
   });
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, filterKyc, filterStatus, filterRank, filterLevel]);
+  }, [searchQuery, filterStatus, filterRank, filterLevel]);
 
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -335,33 +334,9 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     }
   };
 
-  const handleBatchCallexSync = async () => {
-    const adminToken = adminAuthService.getSession()?.token || '';
-    const liveEmails = users.filter(u => u.accountMode !== 'test' && u.email).map(u => u.email);
-    if (liveEmails.length === 0) {
-      showToast('هیچ کاربر لایو (Live) برای همگام‌سازی یافت نشد.');
-      return;
-    }
-    setIsBatchSyncing(true);
-    try {
-      const res = await callexService.syncUsersBatch(liveEmails, adminToken);
-      if (res.success && Array.isArray(res.results)) {
-        const applied = databaseService.applyBatchCallexSummaries(res.results);
-        await loadUsers();
-        showToast(`همگام‌سازی کلیکس انجام شد: ${applied} کاربر به‌روزرسانی گردید.`);
-      } else {
-        showToast(res.message || 'خطا در همگام‌سازی دسته‌ای با کلیکس');
-      }
-    } catch {
-      showToast('خطا در ارتباط با سرویس کلیکس');
-    } finally {
-      setIsBatchSyncing(false);
-    }
-  };
-
   const handleSingleCallexSync = async (u: AdminUserItem) => {
     if (u.accountMode === 'test') {
-      showToast(`کاربر ${u.fullName} در حالت تست (Test Mode) است و از کلیکس همگام نمی‌شود.`);
+      showToast(`کاربر ${u.fullName} در حالت تست (Test Mode) است و از کلکس همگام نمی‌شود.`);
       return;
     }
     setSyncingUserId(u.id);
@@ -378,21 +353,64 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
         await loadUsers();
         showToast(
           res.registered
-            ? `موجودی کلیکس ${u.fullName} به‌روزرسانی شد: $${res.data.total_balance.toFixed(2)}`
-            : `ایمیل ${u.email} در کلیکس ثبت نشده است ($0.00)`
+            ? `موجودی کلکس ${u.fullName} به‌روزرسانی شد: $${res.data.total_balance.toFixed(2)}`
+            : `ایمیل ${u.email} در کلکس ثبت نشده است ($0.00)`
         );
       } else {
-        showToast(res.message || 'خطا در دریافت اطلاعات از کلیکس');
+        showToast(res.message || 'خطا در دریافت اطلاعات از کلکس');
       }
     } catch {
-      showToast('خطا در ارتباط با سرور کلیکس');
+      showToast('خطا در ارتباط با سرور کلکس');
     } finally {
       setSyncingUserId(null);
     }
   };
 
+  const handleResolvePendingReview = async (u: AdminUserItem, action: 'accept' | 'dismiss') => {
+    setResolvingPendingId(u.id);
+    try {
+      const updated = databaseService.resolveCallexPendingReview(u.email, action);
+      if (!updated) {
+        showToast('کاربر یافت نشد.');
+        return;
+      }
+      await loadUsers();
+      showToast(
+        action === 'accept'
+          ? `مبلغ معلق ($${(u.callexPendingReviewProfitUsdt ?? 0).toFixed(2)}) به دوره جاری نسبت داده شد.`
+          : `مبلغ معلق ($${(u.callexPendingReviewProfitUsdt ?? 0).toFixed(2)}) بدون تخصیص حذف شد.`
+      );
+    } catch {
+      showToast('خطا در ثبت تصمیم مدیریتی مرز دوره.');
+    } finally {
+      setResolvingPendingId(null);
+    }
+  };
+
+  const handleRankApproval = async (u: AdminUserItem, rankId: string, status: 'approved' | 'rejected') => {
+    setRankApprovalBusy(`${u.id}:${rankId}`);
+    try {
+      await rankService.recordManagementApproval({
+        userId: u.id,
+        userEmail: u.email,
+        rankId,
+        status
+      });
+      await loadUsers();
+      showToast(
+        status === 'approved'
+          ? `تأییدیه مدیریت برای رتبه ثبت شد (${u.fullName}).`
+          : `درخواست رتبه رد شد (${u.fullName}).`
+      );
+    } catch (e) {
+      showToast((e as Error)?.message || 'ثبت تصمیم مدیریتی ناموفق بود.');
+    } finally {
+      setRankApprovalBusy(null);
+    }
+  };
+
   const exportCSV = () => {
-    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Account Mode', 'Callex Deposits', 'Copy-Trade Profit', 'Callex Balance', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Level', 'KYC Status', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
+    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Account Mode', 'Callex Deposits', 'Weekly Profit', 'Monthly Profit', 'Copy-Trade Profit (Cumulative)', 'Callex Balance', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Level', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
     const rows = filteredUsers.map(u => [
       u.id,
       `"${u.fullName}"`,
@@ -400,6 +418,8 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
       u.email,
       u.accountMode || 'live',
       u.callexDepositsUsdt ?? 0,
+      u.callexWeeklyProfitUsdt ?? 0,
+      u.callexWeekProfitUsdt ?? 0,
       u.callexCopyProfitUsdt ?? 0,
       u.callexTotalBalanceUsdt ?? 0,
       u.phone,
@@ -408,7 +428,6 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
       `"${u.placementName}"`,
       `"${u.rank}"`,
       `"${u.level}"`,
-      u.kycStatus,
       u.accountStatus,
       u.networkSize,
       u.generatedProfitUsdt,
@@ -447,19 +466,11 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
             مدیریت جامع کاربران (Users Directory & Deep Inspector)
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            بررسی هویت، رتبه سازمانی، سیستم معرف و اتصالات درختی، ماتریس ۲۰ لایه و تاریخچه درآمدی تک‌تک اعضا.
+            رتبه سازمانی، سیستم معرف و اتصالات درختی، ماتریس ۲۰ لایه و تاریخچه درآمدی تک‌تک اعضا.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            onClick={handleBatchCallexSync}
-            disabled={isBatchSyncing}
-            className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-lg shadow-emerald-600/20 transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${isBatchSyncing ? 'animate-spin' : ''}`} />
-            <span>{isBatchSyncing ? 'در حال همگام‌سازی کلیکس...' : 'همگام‌سازی همه از کلیکس'}</span>
-          </button>
           <button
             onClick={loadUsers}
             className="p-2.5 rounded-xl bg-slate-900 border border-white/10 text-slate-300 hover:text-white hover:border-white/20 transition flex items-center gap-2 text-xs"
@@ -492,19 +503,6 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
               className="w-full pl-3 pr-9 py-2.5 bg-slate-950/80 border border-white/10 rounded-xl text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
             />
           </div>
-
-          {/* Filter: KYC */}
-          <select
-            value={filterKyc}
-            onChange={(e) => setFilterKyc(e.target.value)}
-            className="px-3 py-2.5 bg-slate-950/80 border border-white/10 rounded-xl text-xs text-slate-300 focus:outline-none focus:border-blue-500"
-          >
-            <option value="all">همه وضعیت‌های KYC</option>
-            <option value="approved">تایید شده (Approved)</option>
-            <option value="pending">در انتظار بررسی (Pending)</option>
-            <option value="rejected">رد شده (Rejected)</option>
-            <option value="not_submitted">ارسال نشده</option>
-          </select>
 
           {/* Filter: Account Status */}
           <select
@@ -553,11 +551,10 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
           <span>
             نمایش {displayStart} تا {displayEnd} از {filteredUsers.length} کاربر فیلترشده (کل پایگاه داده: {users.length})
           </span>
-          {(searchQuery || filterKyc !== 'all' || filterStatus !== 'all' || filterRank !== 'all' || filterLevel !== 'all') && (
+          {(searchQuery || filterStatus !== 'all' || filterRank !== 'all' || filterLevel !== 'all') && (
             <button
               onClick={() => {
                 setSearchQuery('');
-                setFilterKyc('all');
                 setFilterStatus('all');
                 setFilterRank('all');
                 setFilterLevel('all');
@@ -582,11 +579,10 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                 <th className="py-3.5 px-4">تاریخ ثبت‌نام</th>
                 <th className="py-3.5 px-4">حامی مستقیم (Sponsor)</th>
                 <th className="py-3.5 px-4">رتبه سازمانی</th>
-                <th className="py-3.5 px-4">سطح</th>
-                <th className="py-3.5 px-4">احراز هویت (KYC)</th>
+                <th className="py-3.5 px-4">جایگاه سراسری</th>
                 <th className="py-3.5 px-4">حالت / وضعیت</th>
-                <th className="py-3.5 px-4">موجودی کلیکس (Balance)</th>
-                <th className="py-3.5 px-4">سود کپی‌ترید / شبکه</th>
+                <th className="py-3.5 px-4">موجودی کلکس (Balance)</th>
+                <th className="py-3.5 px-4">سود هفته / ماه / کل</th>
                 <th className="py-3.5 px-4">مجموع درآمد</th>
                 <th className="py-3.5 px-4 text-center">عملیات</th>
               </tr>
@@ -636,17 +632,6 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                         {getLevelBadge(u.level)}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
-                          u.kycStatus === 'approved'
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                            : u.kycStatus === 'pending'
-                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                            : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                        }`}>
-                          {u.kycStatus === 'approved' ? 'تایید شده' : u.kycStatus === 'pending' ? 'در انتظار' : 'رد شده'}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             u.accountStatus === 'active'
@@ -671,8 +656,35 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                         </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono text-emerald-400 whitespace-nowrap" dir="ltr">
-                        <div>+${(u.callexCopyProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
-                        <div className="text-[10px] text-slate-400 font-normal">Net: ${u.generatedProfitUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div title="سود هفته (سود کل − سود کل تا هفتهٔ گذشته)">+${(u.callexWeeklyProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
+                        <div className="text-[10px] text-slate-400 font-normal">
+                          M: +${(u.callexWeekProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Cum: ${(u.callexCopyProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </div>
+                        {u.callexSyncStatus === 'gap_review' && (u.callexPendingReviewProfitUsdt ?? 0) > 0 && (
+                          <div className="mt-1 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[9px] font-bold" title="مبلغ معلق بین‌دوره‌ای — نیازمند تصمیم مدیریت">
+                              معلق: ${(u.callexPendingReviewProfitUsdt ?? 0).toFixed(2)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleResolvePendingReview(u, 'accept')}
+                              disabled={resolvingPendingId === u.id}
+                              className="p-1 rounded bg-slate-800 hover:bg-emerald-600 text-emerald-300 hover:text-white transition disabled:opacity-50"
+                              title="تخصیص مبلغ معلق به دوره جاری"
+                            >
+                              <Check className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleResolvePendingReview(u, 'dismiss')}
+                              disabled={resolvingPendingId === u.id}
+                              className="p-1 rounded bg-slate-800 hover:bg-rose-600 text-rose-300 hover:text-white transition disabled:opacity-50"
+                              title="حذف مبلغ معلق بدون تخصیص"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 font-mono font-black text-white whitespace-nowrap" dir="ltr">
                         ${u.totalEarningsUsdt.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -684,7 +696,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                               onClick={() => handleSingleCallexSync(u)}
                               disabled={syncingUserId === u.id}
                               className="p-1.5 rounded-lg bg-slate-800 hover:bg-emerald-600 text-cyan-300 hover:text-white transition disabled:opacity-50"
-                              title="همگام‌سازی موجودی کلیکس"
+                              title="همگام‌سازی موجودی کلکس"
                             >
                               <RefreshCw className={`w-3.5 h-3.5 ${syncingUserId === u.id ? 'animate-spin' : ''}`} />
                             </button>
@@ -905,14 +917,6 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
               معرف و شجره‌نامه (Sponsor & Hierarchy)
             </button>
             <button
-              onClick={() => setActiveUserDetailTab('kyc')}
-              className={`px-3.5 py-2 rounded-xl transition ${
-                activeUserDetailTab === 'kyc' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white bg-slate-950/60'
-              }`}
-            >
-              اسناد هویتی (KYC Documents)
-            </button>
-            <button
               onClick={() => setActiveUserDetailTab('earnings')}
               className={`px-3.5 py-2 rounded-xl transition ${
                 activeUserDetailTab === 'earnings' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white bg-slate-950/60'
@@ -952,7 +956,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                 {/* Card 3: Callex Balance & Copy-Trade Profit */}
                 <div className="p-4 rounded-2xl bg-slate-950/80 border border-white/5 space-y-2">
                   <div className="flex items-center justify-between text-slate-400 text-xs">
-                    <span>موجودی کلیکس ({selectedUser.accountMode === 'test' ? 'TEST' : 'LIVE'}):</span>
+                    <span>موجودی کلکس ({selectedUser.accountMode === 'test' ? 'TEST' : 'LIVE'}):</span>
                     {selectedUser.accountMode !== 'test' && (
                       <button
                         onClick={() => handleSingleCallexSync(selectedUser)}
@@ -968,8 +972,23 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                     ${(selectedUser.callexTotalBalanceUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT
                   </div>
                   <div className="text-[11px] text-slate-400 font-mono" dir="ltr">
-                    Dep: ${(selectedUser.callexDepositsUsdt ?? 0).toFixed(2)} · CopyProfit: +${(selectedUser.callexCopyProfitUsdt ?? 0).toFixed(2)}
+                    Dep: ${(selectedUser.callexDepositsUsdt ?? 0).toFixed(2)} · Week: +${(selectedUser.callexWeeklyProfitUsdt ?? 0).toFixed(2)} · Month: +${(selectedUser.callexWeekProfitUsdt ?? 0).toFixed(2)} · Cum: +${(selectedUser.callexCopyProfitUsdt ?? 0).toFixed(2)}
                   </div>
+                  {selectedUser.callexSyncStatus && selectedUser.callexSyncStatus !== 'ok' && (
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        selectedUser.callexSyncStatus === 'gap_review'
+                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                          : 'bg-slate-700/40 text-slate-300 border-white/10'
+                      }`}>
+                        {selectedUser.callexSyncStatus === 'gap_review'
+                          ? 'مبلغ معلق بین‌دوره‌ای'
+                          : selectedUser.callexSyncStatus === 'initial'
+                          ? 'اولین همگام‌سازی'
+                          : 'انتقال از ماه قبل'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Card 4: Total Commission */}
@@ -993,6 +1012,81 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                 <div className="space-y-1 sm:text-left">
                   <div className="text-slate-400 font-bold">کد دعوت کاربر:</div>
                   <div className="text-emerald-400 font-mono text-sm font-bold">{formatReferralCode(selectedUser.referralCode || selectedUser.id)}</div>
+                </div>
+              </div>
+
+              {/* ماده ۱۸ — held-out cross-month Callex delta decision */}
+              {selectedUser.callexSyncStatus === 'gap_review' && (selectedUser.callexPendingReviewProfitUsdt ?? 0) > 0 && (
+                <div className="p-5 rounded-2xl bg-amber-500/5 border border-amber-500/25 space-y-3 text-xs">
+                  <div className="flex items-center gap-2 text-amber-300 font-bold">
+                    <AlertTriangle className="w-4 h-4" />
+                    <span>مبلغ معلق بین‌دوره‌ای نیازمند تصمیم مدیریت (ماده ۱۸)</span>
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">
+                    همگام‌سازی کلکس بیش از یک ماه به تأخیر افتاده و سود تجمعی به‌دست‌آمده قابل انتساب قطعی به یک ماه تقویمی نیست.
+                    مبلغ <span className="font-mono font-bold text-amber-300" dir="ltr">${(selectedUser.callexPendingReviewProfitUsdt ?? 0).toFixed(2)}</span> از دوره جاری کنار گذاشته شده است.
+                    می‌توانید آن را به دوره جاری تخصیص دهید یا بدون تخصیص حذف کنید.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleResolvePendingReview(selectedUser, 'accept')}
+                      disabled={resolvingPendingId === selectedUser.id}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition disabled:opacity-50"
+                    >
+                      تخصیص به دوره جاری
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleResolvePendingReview(selectedUser, 'dismiss')}
+                      disabled={resolvingPendingId === selectedUser.id}
+                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white font-bold transition disabled:opacity-50"
+                    >
+                      حذف بدون تخصیص
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* ماده ۱۱/۱۹ — management approval for راهبر / راهبر ارشد */}
+              <div className="p-5 rounded-2xl bg-slate-950 border border-white/5 space-y-3 text-xs">
+                <div className="flex items-center gap-2 text-slate-200 font-bold">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  <span>تأییدیه مدیریت رتبه‌های راهبر / راهبر ارشد (ماده ۱۱ و ۱۹)</span>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  رتبه‌های «راهبر (Leader)» و «راهبر ارشد (Senior Leader)» علاوه بر شرایط AUM، نیازمند تأیید صریح مدیریت هستند.
+                  هر تصمیم همراه با شناسه مدیر، کاربر، رتبه، زمان و وضعیت ثبت می‌شود.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {[
+                    { id: 'rank_leader', label: 'راهبر (Leader)' },
+                    { id: 'rank_senior_leader', label: 'راهبر ارشد (Senior Leader)' }
+                  ].map((r) => (
+                    <div key={r.id} className="p-3 rounded-xl bg-slate-900/70 border border-white/5 flex items-center justify-between gap-2">
+                      <span className="font-bold text-white">{r.label}</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleRankApproval(selectedUser, r.id, 'approved')}
+                          disabled={rankApprovalBusy === `${selectedUser.id}:${r.id}`}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition disabled:opacity-50"
+                          title="تأیید رتبه برای این کاربر"
+                        >
+                          تأیید
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRankApproval(selectedUser, r.id, 'rejected')}
+                          disabled={rankApprovalBusy === `${selectedUser.id}:${r.id}`}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-600 text-slate-200 hover:text-white font-bold transition disabled:opacity-50"
+                          title="رد رتبه برای این کاربر"
+                        >
+                          رد
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             </div>
@@ -1214,7 +1308,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                           <tr>
                             <th className="py-2.5 px-3.5">شناسه کاربری</th>
                             <th className="py-2.5 px-3.5">نام و نام خانوادگی</th>
-                            <th className="py-2.5 px-3.5">سطح هیبرید ارث‌بری شده</th>
+                            <th className="py-2.5 px-3.5">جایگاه سراسری</th>
                             <th className="py-2.5 px-3.5">رتبه</th>
                             <th className="py-2.5 px-3.5">وضعیت حساب</th>
                             <th className="py-2.5 px-3.5">حجم شبکه</th>
@@ -1281,58 +1375,6 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
               </div>
             );
           })()}
-
-          {/* TAB 4: KYC DOCUMENTS INSPECTOR */}
-          {activeUserDetailTab === 'kyc' && (
-            <div className="p-6 rounded-2xl bg-slate-950 border border-white/5 space-y-4 text-xs">
-              <div className="flex items-center justify-between">
-                <h3 className="font-bold text-white text-sm">مدارک و اسناد هویتی ثبت‌شده</h3>
-                <span className={`px-2.5 py-0.5 rounded-full font-bold ${
-                  selectedUser.kycStatus === 'approved' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
-                }`}>
-                  وضعیت: {selectedUser.kycStatus.toUpperCase()}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
-                <div className="p-4 rounded-xl bg-slate-900/80 border border-white/5 space-y-2 text-center">
-                  <div className="text-slate-400">کارت ملی (روی مدرک):</div>
-                  <div className="font-mono text-blue-400 text-xs">national_id_front.jpg (2.8 MB)</div>
-                  <button className="px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-lg text-[11px] text-white">
-                    مشاهده تصویر
-                  </button>
-                </div>
-
-                <div className="p-4 rounded-xl bg-slate-900/80 border border-white/5 space-y-2 text-center">
-                  <div className="text-slate-400">کارت ملی (پشت مدرک):</div>
-                  <div className="font-mono text-blue-400 text-xs">national_id_back.jpg (2.3 MB)</div>
-                  <button className="px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-lg text-[11px] text-white">
-                    مشاهده تصویر
-                  </button>
-                </div>
-
-                <div className="p-4 rounded-xl bg-slate-900/80 border border-white/5 space-y-2 text-center">
-                  <div className="text-slate-400">تصویر سلفی احراز هویت:</div>
-                  <div className="font-mono text-blue-400 text-xs">selfie_verification.jpg (3.4 MB)</div>
-                  <button className="px-3 py-1 bg-slate-800 hover:bg-slate-700 rounded-lg text-[11px] text-white">
-                    مشاهده تصویر
-                  </button>
-                </div>
-              </div>
-
-              {onSwitchAdminTab && (
-                <div className="pt-2">
-                  <button
-                    onClick={() => onSwitchAdminTab('kyc')}
-                    className="text-xs text-blue-400 hover:text-blue-300 flex items-center gap-1"
-                  >
-                    <span>انتقال به پنل رسمی بازنگری و تایید مدارک KYC</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
 
           {/* TAB 5: EARNINGS & COMMISSIONS */}
           {activeUserDetailTab === 'earnings' && (

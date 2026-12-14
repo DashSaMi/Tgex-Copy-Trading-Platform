@@ -108,6 +108,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
             src={blogHeroImg}
             alt={isFa ? 'تحلیل‌های بازار و پژوهش تیجکس' : 'TGEX Research & Editorial Studio'}
             referrerPolicy="no-referrer"
+            loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-45"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/75 to-slate-950/50" />
@@ -231,6 +232,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                       src={featuredPost.author.avatar}
                       alt={featuredPost.author.name}
                       referrerPolicy="no-referrer"
+                      loading="lazy"
                       className="w-10 h-10 rounded-xl object-cover border border-white/10"
                     />
                     <div>
@@ -271,6 +273,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                   src={featuredPost.coverImage}
                   alt={getPostTitle(featuredPost)}
                   referrerPolicy="no-referrer"
+                  loading="lazy"
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                 />
               </div>
@@ -315,6 +318,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                         src={post.coverImage}
                         alt={getPostTitle(post)}
                         referrerPolicy="no-referrer"
+                        loading="lazy"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       />
                     </div>
@@ -345,6 +349,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                         src={post.author.avatar}
                         alt={post.author.name}
                         referrerPolicy="no-referrer"
+                        loading="lazy"
                         className="w-7 h-7 rounded-full object-cover border border-white/10"
                       />
                       <span className="text-[11px] font-medium text-slate-300">{post.author.name}</span>

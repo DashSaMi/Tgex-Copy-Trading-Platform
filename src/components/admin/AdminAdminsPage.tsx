@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { PageId, AdminRoleType, AdminTab } from '../../types';
 import { adminAuthService, AdminAccount, ROLE_PERMISSIONS } from '../../services/adminAuthService';
 import { 
@@ -17,13 +17,16 @@ import {
   ShieldAlert,
   Mail,
   User as UserIcon,
+  ChevronLeft,
+  ChevronRight,
   Check
 } from 'lucide-react';
 
 const ALL_ADMIN_TABS: { id: AdminTab; label: string; color: string }[] = [
   { id: 'dashboard', label: 'داشبورد اصلی', color: 'bg-blue-500/10 text-blue-400 border border-blue-500/20' },
   { id: 'users', label: 'مدیریت کاربران', color: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' },
-  { id: 'kyc', label: 'تایید هویت KYC', color: 'bg-amber-500/10 text-amber-400 border border-amber-500/20' },
+  { id: 'top-users', label: 'برترین کاربران', color: 'bg-amber-500/10 text-amber-400 border border-amber-500/20' },
+  { id: 'top-networks', label: 'بزرگترین شبکه‌ها', color: 'bg-purple-500/10 text-purple-400 border border-purple-500/20' },
   { id: 'withdrawals', label: 'برداشت‌ها و ولت', color: 'bg-purple-500/10 text-purple-400 border border-purple-500/20' },
   { id: 'network', label: 'شبکه و هیبرید', color: 'bg-pink-500/10 text-pink-400 border border-pink-500/20' },
   { id: 'levels', label: 'لایه‌های هیبرید', color: 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20' },
@@ -32,6 +35,7 @@ const ALL_ADMIN_TABS: { id: AdminTab; label: string; color: string }[] = [
   { id: 'copy-trading', label: 'کپی تریدینگ', color: 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20' },
   { id: 'api', label: 'کلیدهای API', color: 'bg-slate-500/10 text-slate-400 border border-slate-500/20' },
   { id: 'cms', label: 'مدیریت صفحات', color: 'bg-amber-500/10 text-amber-400 border border-amber-500/20' },
+  { id: 'faqs', label: 'سوالات متداول', color: 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20' },
   { id: 'blog', label: 'وبلاگ و سئو', color: 'bg-lime-500/10 text-lime-400 border border-lime-500/20' },
   { id: 'notifications', label: 'اعلان‌ها', color: 'bg-sky-500/10 text-sky-400 border border-sky-500/20' },
   { id: 'audit-logs', label: 'امنیت و لاگ', color: 'bg-red-500/10 text-red-400 border border-red-500/20' },
@@ -57,6 +61,10 @@ export const AdminAdminsPage: React.FC<{
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [visiblePasswords, setVisiblePasswords] = useState<Record<string, boolean>>({});
 
+  // Pagination (10 items per page)
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 10;
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3000);
@@ -68,6 +76,13 @@ export const AdminAdminsPage: React.FC<{
       [adminId]: !prev[adminId]
     }));
   };
+
+  const totalPages = Math.max(1, Math.ceil(admins.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedAdmins = useMemo(
+    () => admins.slice((safeCurrentPage - 1) * PAGE_SIZE, safeCurrentPage * PAGE_SIZE),
+    [admins, safeCurrentPage]
+  );
 
   const handleCreateAdmin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,7 +219,7 @@ export const AdminAdminsPage: React.FC<{
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5 font-mono">
-              {admins.map((adm) => {
+              {paginatedAdmins.map((adm) => {
                 const isPassVisible = visiblePasswords[adm.id] || false;
                 const plainPassword = adm.password || '••••••••';
                 const adminAllowedTabs = adm.allowedTabs || ['dashboard', 'users', 'withdrawals', 'network', 'levels'];
@@ -326,6 +341,28 @@ export const AdminAdminsPage: React.FC<{
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Bar (10 items per page) */}
+        {admins.length > 0 && (
+          <div className="px-4 py-3 bg-slate-950/90 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+            <div>
+              نمایش {(safeCurrentPage - 1) * PAGE_SIZE + 1} تا {Math.min(safeCurrentPage * PAGE_SIZE, admins.length)} از {admins.length} سرپرست
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button type="button" disabled={safeCurrentPage <= 1} onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                <ChevronRight className="w-3.5 h-3.5" />
+                <span>قبلی</span>
+              </button>
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                <button key={pageNum} type="button" onClick={() => setCurrentPage(pageNum)} className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${ pageNum === safeCurrentPage ? 'bg-blue-600 text-white' : 'bg-slate-900 border border-white/10 text-slate-400 hover:text-white' }`}>{pageNum}</button>
+              ))}
+              <button type="button" disabled={safeCurrentPage >= totalPages} onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                <span>بعدی</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Permissions Matrix Overview */}

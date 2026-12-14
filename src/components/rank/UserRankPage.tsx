@@ -737,7 +737,7 @@ export const UserRankPage: React.FC<UserRankPageProps> = ({ user, onUserUpdate }
                     <div className="flex justify-between">
                       <span className="text-slate-500">{t('dash.rank.leadership_share') || 'سهم رهبری'}:</span>
                       <span className="font-mono text-amber-400 font-bold tabular-nums">
-                        {rank.leadershipPoolSharePercent.toLocaleString(isRtl ? 'fa-IR' : 'en-US')}%
+                        {rank.leadershipPoolSharePercent.toLocaleString(isRtl ? 'fa-IR' : 'en-US')} {isRtl ? 'امتیاز' : 'pts'}
                       </span>
                     </div>
                   )}

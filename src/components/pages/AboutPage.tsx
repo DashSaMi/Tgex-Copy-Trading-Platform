@@ -136,6 +136,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
             src={aboutHqImg}
             alt={isFa ? 'دفتر مرکزی و زیرساخت معماری تیجکس' : 'TGEX Institutional Fintech Headquarters'}
             referrerPolicy="no-referrer"
+            loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-55"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-[#05070a] via-slate-950/70 to-slate-950/45" />
@@ -543,6 +544,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
             src={ctaBgImg}
             alt={isFa ? 'پشتیبانی تخصصی تیجکس' : 'TGEX Support Infrastructure'}
             referrerPolicy="no-referrer"
+            loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-60"
           />
           <div className="absolute inset-0 bg-gradient-to-r from-slate-950/95 via-slate-950/80 to-slate-950/65" />

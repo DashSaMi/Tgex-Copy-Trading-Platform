@@ -17,6 +17,7 @@ import {
   Layers, 
   Settings2,
   ChevronLeft,
+  ChevronRight,
   Scale,
   Percent,
   Coins,
@@ -292,6 +293,10 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
   // Simulated Pool Calculator State
   const [simulatedMonthlyRealizedProfit, setSimulatedMonthlyRealizedProfit] = useState<number>(500000);
 
+  // Pagination (10 items per page)
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 10;
+
   useEffect(() => {
     const sync = () => setDbTick((t) => t + 1);
     window.addEventListener('tgex_db_updated', sync);
@@ -316,7 +321,6 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
         username: u.username,
         role: 'user',
         isVerified: true,
-        kycStatus: u.kycStatus,
         referralCode: u.id,
         sponsorId: u.sponsorId || 'ROOT',
         sponsorName: u.sponsorName,
@@ -373,6 +377,13 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
   const poolFundUsdt = simulatedMonthlyRealizedProfit * 0.03; // 3% of Realized Profit
   const qualifyingPoolRanks = liveRanks.filter(r => r.leadershipPoolPoints > 0);
   const totalPoolPoints = qualifyingPoolRanks.reduce((acc, r) => acc + (r.leadershipPoolPoints * r.activeHolders), 0);
+
+  const totalPages = Math.max(1, Math.ceil(HYBRID_20_LEVELS_RATES.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedRates = useMemo(
+    () => HYBRID_20_LEVELS_RATES.slice((safeCurrentPage - 1) * PAGE_SIZE, safeCurrentPage * PAGE_SIZE),
+    [safeCurrentPage]
+  );
 
   return (
     <div className="space-y-6" dir="rtl">
@@ -791,7 +802,7 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-10 gap-2.5 font-mono text-xs">
-              {HYBRID_20_LEVELS_RATES.map((lvl) => (
+              {paginatedRates.map((lvl) => (
                 <div key={lvl.level} className="p-3 rounded-2xl bg-slate-950 border border-white/10 text-center space-y-1">
                   <div className="text-slate-400 text-[11px]">سطح {lvl.level}</div>
                   <div className="text-[10px] text-slate-500">Level {lvl.letter}</div>
@@ -799,6 +810,28 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
                 </div>
               ))}
             </div>
+
+            {/* Pagination Bar (10 items per page) */}
+            {HYBRID_20_LEVELS_RATES.length > 0 && (
+              <div className="px-4 py-3 bg-slate-950/90 border border-white/10 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+                <div>
+                  نمایش {(safeCurrentPage - 1) * PAGE_SIZE + 1} تا {Math.min(safeCurrentPage * PAGE_SIZE, HYBRID_20_LEVELS_RATES.length)} از {HYBRID_20_LEVELS_RATES.length} سطح
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button type="button" disabled={safeCurrentPage <= 1} onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                    <ChevronRight className="w-3.5 h-3.5" />
+                    <span>قبلی</span>
+                  </button>
+                  {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                    <button key={pageNum} type="button" onClick={() => setCurrentPage(pageNum)} className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${ pageNum === safeCurrentPage ? 'bg-blue-600 text-white' : 'bg-slate-900 border border-white/10 text-slate-400 hover:text-white' }`}>{pageNum}</button>
+                  ))}
+                  <button type="button" disabled={safeCurrentPage >= totalPages} onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer">
+                    <span>بعدی</span>
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

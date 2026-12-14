@@ -21,14 +21,13 @@ export type PageId =
   | 'reset-password'
   | 'verify-email'
   | 'auth-architecture'
-  // User Dashboard & KYC & Dedicated Network & 20 Levels & Earnings & Rank
+  // User Dashboard & Dedicated Network & 20 Levels & Earnings & Rank
   | 'dashboard'
   | 'dashboard-network'
   | 'dashboard-levels'
   | 'dashboard-earnings'
   | 'dashboard-withdrawals'
   | 'dashboard-rank'
-  | 'kyc'
   // Dedicated Admin Authentication & Console Pages
   | 'cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login'
   | 'admin-login'
@@ -36,7 +35,6 @@ export type PageId =
   | 'admin-dashboard'
   | 'admin-users'
   | 'admin-withdrawals'
-  | 'admin-kyc'
   | 'admin-network'
   | 'admin-levels'
   | 'admin-ranks'
@@ -60,7 +58,6 @@ export type DashboardTab =
   | 'withdrawals'
   | 'rank'
   | 'copy-trading'
-  | 'kyc'
   | 'profile'
   | 'security'
   | 'notifications'
@@ -137,11 +134,8 @@ export type AuthStateType =
   | 'invalid_credentials'
   | 'account_disabled'
   | 'email_not_verified'
-  | 'kyc_required'
   | 'session_expired'
   | 'server_error';
-
-export type KycStatus = 'not_submitted' | 'pending' | 'approved' | 'rejected';
 
 export interface User {
   id: string;
@@ -150,16 +144,22 @@ export interface User {
   username?: string;
   role: 'user' | 'leader' | 'admin';
   isVerified: boolean;
-  kycStatus: KycStatus;
-  kycRejectionReason?: string;
   referralCode?: string;
   sponsorId: string;
   sponsorName?: string;
   placementParentId: string;
   networkLevel: string;
+  /**
+   * Global Position (A..Z, no 20-layer cap): the member's absolute seat in the
+   * WHOLE TGEX Hybrid System. Distinct from `networkLevel`/Local Network Level,
+   * which is the relative 1..20 depth inside a member's own downline.
+   */
+  globalPosition?: string;
   rankName?: string;
   rankTier?: string;
   activeCapitalUsdt?: number;
+  profitUsdt?: number;
+  walletAddress?: string;
   directReferralsCount: number;
   activeNetworkCount: number;
   totalNetworkCount: number;
@@ -176,6 +176,9 @@ export interface User {
   callexCopyProfitUsdt?: number;
   callexTotalBalanceUsdt?: number;
   callexSyncedAt?: string;
+  callexWeekProfitUsdt?: number;
+  callexWeekKey?: string | null;
+  callexWeeklyProfitUsdt?: number;
   callexRegistered?: boolean;
 }
 
@@ -198,6 +201,7 @@ export interface RegisterPayload {
   email: string;
   password: string;
   confirmPassword?: string;
+  username?: string;
   referralCode?: string;
   placementCode?: string;
   agreeTerms?: boolean;
@@ -210,7 +214,8 @@ export interface ForgotPasswordPayload {
 }
 
 export interface ResetPasswordPayload {
-  token: string;
+  email: string;
+  token?: string;
   password: string;
   confirmPassword: string;
 }
@@ -232,54 +237,6 @@ export interface AuthResult {
 }
 
 // ==========================================
-// KYC / Identity Verification Types
-// ==========================================
-
-export interface KycPersonalInfo {
-  firstName: string;
-  lastName: string;
-  dateOfBirth: string;
-  country: string;
-  phone: string;
-  idNumber?: string;
-}
-
-export interface KycDocumentFiles {
-  idFrontName?: string;
-  idFrontSize?: string;
-  idFrontPreview?: string;
-  idBackName?: string;
-  idBackSize?: string;
-  idBackPreview?: string;
-  selfieName?: string;
-  selfieSize?: string;
-  selfiePreview?: string;
-  additionalDocName?: string;
-}
-
-export interface KycAuditLog {
-  id: string;
-  timestamp: string;
-  action: 'SUBMITTED' | 'IN_REVIEW' | 'APPROVED' | 'REJECTED' | 'DOCS_REQUESTED';
-  adminEmail: string;
-  note: string;
-}
-
-export interface KycApplication {
-  id: string;
-  userId: string;
-  userEmail: string;
-  userName: string;
-  personalInfo: KycPersonalInfo;
-  documents: KycDocumentFiles;
-  status: KycStatus;
-  rejectionReason?: string;
-  submittedAt: string;
-  updatedAt: string;
-  auditLogs: KycAuditLog[];
-}
-
-// ==========================================
 // Dashboard Detailed Types
 // ==========================================
 
@@ -298,7 +255,6 @@ export interface DirectReferralUser {
   email: string;
   name: string;
   joinDate: string;
-  kycStatus: KycStatus;
   level: string;
   volumeUsdt: number;
   commissionEarnedUsdt: number;
@@ -307,7 +263,7 @@ export interface DirectReferralUser {
 
 export interface ActivityFeedItem {
   id: string;
-  type: 'referral' | 'kyc' | 'rank' | 'commission' | 'system';
+  type: 'referral' | 'rank' | 'commission' | 'system';
   title: string;
   description: string;
   timeAgo: string;
@@ -336,8 +292,16 @@ export interface NetworkTreeNode {
   name: string;
   username: string;
   rank: string;
+  /** LOCAL Network Level letter (A..T) — relative depth inside THIS tree (root = A/L1). */
   levelLetter: string; // 'A' to 'T'
+  /** LOCAL Network Level number (1..20) — relative depth inside THIS tree, capped at 20. */
   levelNumber: number; // 1 to 20
+  /**
+   * GLOBAL Position letter (A..Z, uncapped) — the member's absolute seat in the
+   * whole TGEX Hybrid System. Shown separately from the Local Network Level.
+   */
+  globalPosition?: string;
+  globalPositionNumber?: number;
   status: 'active' | 'inactive';
   networkSize: number;
   directCount: number;
@@ -469,6 +433,7 @@ export interface RankRequirementConfig {
   requiredLevel: string; // e.g. 'Level A', 'Level H'
   farsiRequiredLevel?: string;
   commissionMultiplier: number;
+  /** Leadership-pool POINTS per contract ماده ۱۴ (Manager 10, Sr Manager 20, Leader 30, Sr Leader 40). Legacy field name. */
   leadershipPoolSharePercent: number;
   privileges: string[];
   farsiPrivileges?: string[];
@@ -502,7 +467,8 @@ export interface UserRankProgress {
 export type AdminTab = 
   | 'dashboard'
   | 'users'
-  | 'kyc'
+  | 'top-users'
+  | 'top-networks'
   | 'withdrawals'
   | 'network'
   | 'levels'
@@ -511,6 +477,7 @@ export type AdminTab =
   | 'copy-trading'
   | 'api'
   | 'cms'
+  | 'faqs'
   | 'blog'
   | 'notifications'
   | 'audit-logs'
@@ -579,9 +546,6 @@ export type AdminRoleType =
 export interface AdminKPISummary {
   totalUsers: number;
   activeUsers: number;
-  pendingKyc: number;
-  approvedKyc: number;
-  rejectedKyc: number;
   pendingWithdrawals: number;
   totalNetworkCount: number;
   totalNetworkProfitUsdt: number;
@@ -616,7 +580,6 @@ export interface AdminUserItem {
   placementId: string;
   rank: string;
   level: string;
-  kycStatus: KycStatus;
   accountStatus: 'active' | 'suspended' | 'inactive' | 'pending_verification';
   networkSize: number;
   activeUsers: number;
@@ -632,7 +595,12 @@ export interface AdminUserItem {
   callexCopyProfitUsdt?: number;
   callexTotalBalanceUsdt?: number;
   callexSyncedAt?: string;
+  callexWeekProfitUsdt?: number;
+  callexWeekKey?: string | null;
+  callexWeeklyProfitUsdt?: number;
   callexRegistered?: boolean;
+  callexSyncStatus?: string | null;
+  callexPendingReviewProfitUsdt?: number;
   levelBreakdown: LevelBreakdownItem[];
 }
 
@@ -647,6 +615,20 @@ export interface TopUserAdminItem {
   profit: number;
   commission: number;
   avatarUrl?: string;
+  activeCapitalUsdt?: number;
+  callexTotalBalanceUsdt?: number;
+  directReferralsCount?: number;
+  activeNetworkUsers?: number;
+  inactiveNetworkUsers?: number;
+  sponsorId?: string;
+  sponsorName?: string;
+  placementParentId?: string;
+  directCommissionUsdt?: number;
+  matrixCommissionUsdt?: number;
+  leadershipPoolUsdt?: number;
+  teamVolumeUsdt?: number;
+  accountStatus?: 'active' | 'suspended' | 'pending';
+  eligible?: boolean;
 }
 
 export interface TopNetworkAdminItem {
@@ -659,11 +641,21 @@ export interface TopNetworkAdminItem {
   generatedProfit: number;
   commission: number;
   depth: number;
+  rank?: string;
+  activeCapitalUsdt?: number;
+  directReferralsCount?: number;
+  inactiveUsers?: number;
+  teamVolumeUsdt?: number;
+  directCommissionUsdt?: number;
+  matrixCommissionUsdt?: number;
+  leadershipPoolUsdt?: number;
+  accountStatus?: 'active' | 'suspended' | 'pending';
+  eligible?: boolean;
 }
 
 export interface AdminActivityItem {
   id: string;
-  type: 'new_user' | 'kyc_submitted' | 'kyc_approved' | 'kyc_rejected' | 'rank_changed' | 'commission_generated' | 'admin_action' | 'user_suspended' | 'user_activated';
+  type: 'new_user' | 'rank_changed' | 'commission_generated' | 'admin_action' | 'user_suspended' | 'user_activated';
   title: string;
   description: string;
   timestamp: string;
@@ -679,7 +671,7 @@ export interface AdminAuditLog {
   adminEmail: string;
   adminRole: AdminRoleType;
   action: string;
-  targetType: 'user' | 'kyc' | 'commission' | 'system' | 'role' | 'network' | 'settings';
+  targetType: 'user' | 'commission' | 'system' | 'role' | 'network' | 'settings';
   targetId: string;
   targetName?: string;
   details: string;
@@ -699,7 +691,6 @@ export interface AdminRolePermission {
     canManageUsers: boolean;
     canEditProfiles: boolean;
     canSuspendUsers: boolean;
-    canReviewKyc: boolean;
     canManageCommissions: boolean;
     canConfigureRanks: boolean;
     canManageRoles: boolean;
@@ -720,10 +711,12 @@ export interface WithdrawalRequest {
   amountUsdt: number;
   submittedAtPersian: string; // e.g. "۱۴۰۵/۰۶/۰۲ ساعت ۱۸:۳۵"
   submittedAtIso: string;
+  submittedAt?: string;
   status: 'pending' | 'approved' | 'rejected';
   rejectionReason?: string;
   reviewedByAdminEmail?: string;
   reviewedAtPersian?: string;
+  reviewedAt?: string;
   txHash?: string;
   hiddenByAdmin?: boolean;
   hiddenAtIso?: string;

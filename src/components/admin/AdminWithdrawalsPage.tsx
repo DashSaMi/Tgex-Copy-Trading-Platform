@@ -15,6 +15,7 @@ import {
   AlertTriangle, 
   RefreshCw, 
   ArrowDownToLine, 
+  DollarSign,
   ShieldCheck, 
   FileText,
   User,
@@ -115,8 +116,7 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     }
   };
 
-  const handleHideRejectedRequest = (req: WithdrawalRequest) => {
-    if (req.status !== 'rejected') return;
+  const handleHideRequest = (req: WithdrawalRequest) => {
     if (confirmHideId !== req.id) {
       setConfirmHideId(req.id);
       setTimeout(() => {
@@ -127,7 +127,7 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     const success = databaseService.hideWithdrawalRequest(req.id);
     setConfirmHideId(null);
     if (success) {
-      showToast(`درخواست رد شده ${req.userFullName} از جدول مخفی شد (رکورد در دیتابیس حفظ شده است).`, 'info');
+      showToast(`درخواست ${req.userFullName} از جدول مخفی شد (رکورد در دیتابیس حفظ شده و قابل بازیابی است).`, 'info');
       loadRequests();
     }
   };
@@ -152,7 +152,8 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
       r.userEmail.toLowerCase().includes(q) ||
       r.userId.toLowerCase().includes(q) ||
       r.walletAddress.toLowerCase().includes(q) ||
-      (r.networkType && r.networkType.toLowerCase().includes(q));
+      (r.networkType && r.networkType.toLowerCase().includes(q)) ||
+      String(r.amountUsdt ?? '').includes(q);
     return matchesFilter && matchesSearch;
   });
 
@@ -309,17 +310,18 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
             <thead className="bg-slate-950 border-b border-white/10 text-slate-400 font-mono">
               <tr>
                 <th className="py-3.5 px-4 font-bold">شناسه و اطلاعات کاربر</th>
+                <th className="py-3.5 px-4 font-bold">مبلغ درخواستی (Amount)</th>
                 <th className="py-3.5 px-4 font-bold">آدرس و لینک ولت (Wallet Address)</th>
                 <th className="py-3.5 px-4 font-bold">شبکه رمزارز</th>
                 <th className="py-3.5 px-4 font-bold">زمان ارسال (تاریخ شمسی)</th>
                 <th className="py-3.5 px-4 font-bold">وضعیت فعلی</th>
-                <th className="py-3.5 px-4 font-bold text-center">عملیات ادمین (۳ دکمه کنترلی)</th>
+                <th className="py-3.5 px-4 font-bold text-center">عملیات ادمین (تایید / رد / انتظار / حذف)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
               {paginatedRequests.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-500">
+                  <td colSpan={7} className="py-12 text-center text-slate-500">
                     هیچ درخواست برداشتی با مشخصات جستجو شده یافت نشد.
                   </td>
                 </tr>
@@ -343,6 +345,17 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
                             <div className="text-[11px] text-slate-400 font-mono">@{req.username}</div>
                             <div className="text-[10px] text-blue-400 font-mono">{req.userId}</div>
                           </div>
+                        </div>
+                      </td>
+
+                      {/* Amount requested */}
+                      <td className="py-4 px-4">
+                        <div className="flex items-center gap-1.5">
+                          <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span className="font-mono font-black text-emerald-300 text-base" dir="ltr">
+                            {Number(req.amountUsdt || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-mono">USDT</span>
                         </div>
                       </td>
 
@@ -483,22 +496,20 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
                             <span>در انتظار</span>
                           </button>
 
-                          {/* Button 4 (Only for Rejected): Hide from table without deleting from DB */}
-                          {isRejected && (
-                            <button
-                              type="button"
-                              onClick={() => handleHideRejectedRequest(req)}
-                              className={`px-2.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition cursor-pointer ${
-                                confirmHideId === req.id
-                                  ? 'bg-rose-600 text-white border border-rose-400'
-                                  : 'bg-slate-800 hover:bg-rose-600/20 text-rose-300 border border-rose-500/30'
-                              }`}
-                              title="مخفی‌سازی از لیست (در دیتابیس SQL حفظ می‌شود)"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{confirmHideId === req.id ? 'تایید حذف از لیست؟' : 'حذف از لیست'}</span>
-                            </button>
-                          )}
+                          {/* Button 4: Hide from table (soft-hide, works for ANY status) */}
+                          <button
+                            type="button"
+                            onClick={() => handleHideRequest(req)}
+                            className={`px-2.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1 transition cursor-pointer ${
+                              confirmHideId === req.id
+                                ? 'bg-rose-600 text-white border border-rose-400'
+                                : 'bg-slate-800 hover:bg-rose-600/20 text-rose-300 border border-rose-500/30'
+                            }`}
+                            title="مخفی‌سازی این تراکنش از لیست (رکورد در دیتابیس SQL حفظ و قابل بازیابی است)"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>{confirmHideId === req.id ? 'تایید حذف از لیست؟' : 'حذف از لیست'}</span>
+                          </button>
 
                         </div>
                       </td>
@@ -574,6 +585,7 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
 
             <div className="p-3.5 rounded-xl bg-slate-950 border border-white/5 space-y-1 text-xs">
               <div className="text-slate-400">کاربر مقصد: <span className="text-white font-bold">{rejectingReq.userFullName}</span> (@{rejectingReq.username})</div>
+              <div className="text-slate-400">مبلغ درخواستی: <span className="text-emerald-300 font-mono font-black" dir="ltr">${Number(rejectingReq.amountUsdt || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT</span></div>
               <div className="text-slate-400">آدرس ولت: <span className="text-emerald-400 font-mono text-[11px]">{rejectingReq.walletAddress}</span></div>
               <div className="text-slate-400">زمان ثبت: <span className="text-amber-300 font-bold">{rejectingReq.submittedAtPersian}</span></div>
             </div>
@@ -629,6 +641,7 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
 
             <div className="p-3.5 rounded-xl bg-slate-950 border border-white/5 space-y-1.5 text-xs">
               <div>کاربر: <span className="text-white font-bold">{approvingReq.userFullName}</span> (@{approvingReq.username})</div>
+              <div>مبلغ درخواستی: <span className="text-emerald-300 font-mono font-black text-sm" dir="ltr">${Number(approvingReq.amountUsdt || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT</span></div>
               <div>آدرس ولت: <span className="text-emerald-300 font-mono text-[11px] block break-all">{approvingReq.walletAddress}</span></div>
               <div>شبکه: <span className="text-cyan-300 font-mono font-bold">{approvingReq.networkType}</span></div>
               <div>زمان درخواست: <span className="text-amber-300 font-bold">{approvingReq.submittedAtPersian}</span></div>

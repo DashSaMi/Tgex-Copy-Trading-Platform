@@ -3,14 +3,11 @@ import { motion, AnimatePresence } from 'motion/react';
 import {
   User,
   DashboardTab,
-  PageId,
-  KycStatus
+  PageId
 } from '../../types';
 import { DASHBOARD_20_LEVELS } from '../../data/mockData';
-import { authService } from '../../services/authService';
-import { kycService } from '../../services/kycService';
-import { adminService } from '../../services/adminService';
-import { databaseService, DIRECT_REFERRAL_BONUS_PERCENT, formatReferralCode } from '../../services/db/databaseService';
+import { databaseService, DIRECT_REFERRAL_BONUS_PERCENT, formatReferralCode, resolveGlobalPositionNumber, globalPositionLetterFromNumber } from '../../services/db/databaseService';
+import { dbClient } from '../../services/db/dbClient';
 import { rankService } from '../../services/rankService';
 import { callexService } from '../../services/callexService';
 import { DashboardSidebar } from './DashboardSidebar';
@@ -102,7 +99,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     user.id ||
     'DX-482917'
   );
-  const userPlacementId = user.placementParentId || relationalData?.user?.placementParentId || 'TX-NODE-1001';
+  const userPlacementId = user.placementParentId || relationalData?.user?.placementParentId || '—';
 
   const currentRankObj = rankService.getUserCurrentRank(user);
   const activeRankDisplayName =
@@ -112,6 +109,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     relationalData?.user?.callexDepositsUsdt ?? user.callexDepositsUsdt ?? relationalData?.user?.volumeUsdt ?? user.networkVolumeUsdt ?? 0;
   const callexProfit =
     relationalData?.user?.callexCopyProfitUsdt ?? user.callexCopyProfitUsdt ?? relationalData?.user?.profitUsdt ?? 0;
+  const callexWeekProfit =
+    relationalData?.user?.callexWeekProfitUsdt ?? user.callexWeekProfitUsdt ?? user.profitUsdt ?? 0;
+  // «سود هفته»: تفاضل سود تجمعیِ کلکس از هفتهٔ گذشته تاکنون (سود کل الان − سود کل تا هفتهٔ گذشته).
+  const callexWeeklyProfit =
+    relationalData?.user?.callexWeeklyProfitUsdt ?? user.callexWeeklyProfitUsdt ?? callexWeekProfit ?? 0;
   const callexBalance =
     relationalData?.user?.callexTotalBalanceUsdt ??
     user.callexTotalBalanceUsdt ??
@@ -131,6 +133,16 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     rankName: activeRankDisplayName || relationalData?.user?.rank || user.rankName || t('dash.overview.rank_default'),
     rankTier: currentRankObj.id,
     networkLevel: relationalData?.user?.level || user.networkLevel || t('dash.overview.level_default'),
+    // GLOBAL POSITION = the member's seat in the WHOLE TGEX Hybrid System (A..Z,
+    // uncapped). Shown SEPARATELY from the Local Network Levels (1..20), which
+    // are what drive commission and are always relative to each member's downline.
+    globalPosition: (() => {
+      const n = resolveGlobalPositionNumber({
+        globalPosition: (relationalData?.user as any)?.globalPosition || (user as any).globalPosition,
+        level: relationalData?.user?.level || user.networkLevel
+      } as any);
+      return n > 0 ? globalPositionLetterFromNumber(n) : '';
+    })(),
     referralCode: userReferralCode,
     placementParentId: userPlacementId,
     totalNetworkCount: totalNet,
@@ -144,6 +156,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     accountMode,
     callexDepositsUsdt: callexDeposits,
     callexCopyProfitUsdt: callexProfit,
+    callexWeekProfitUsdt: callexWeekProfit,
+    callexWeeklyProfitUsdt: callexWeeklyProfit,
     callexTotalBalanceUsdt: callexBalance,
     callexRegistered,
     callexSyncedAt
@@ -171,52 +185,18 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         setTimeout(() => {
           onUserUpdate({
             ...user,
-            ...detail,
-            kycStatus: detail.kycStatus,
-            isVerified: detail.kycStatus === 'approved',
-            kycRejectionReason: detail.kycRejectionReason
+            ...detail
           });
         }, 0);
       }
     };
 
     window.addEventListener('tgex_user_updated', handleUserUpdateEvent);
-    window.addEventListener('tgex_kyc_status_changed', handleUserUpdateEvent);
 
     return () => {
       window.removeEventListener('tgex_user_updated', handleUserUpdateEvent);
-      window.removeEventListener('tgex_kyc_status_changed', handleUserUpdateEvent);
     };
   }, [user, onUserUpdate]);
-
-  // Keep KYC sync callable if needed silently
-  useEffect(() => {
-    const syncSilent = async () => {
-      try {
-        const adminUsers = adminService.getUsersList();
-        const matched = adminUsers.find(
-          (u) =>
-            u.id === user.id ||
-            u.id === 'DX-' + user.id.replace('usr_', '') ||
-            u.email.toLowerCase() === user.email.toLowerCase()
-        );
-        const app = await kycService.getUserApplication(user.id);
-        const session = authService.getCurrentSession();
-        const latestKyc: KycStatus =
-          matched?.kycStatus || app?.status || session?.user?.kycStatus || user.kycStatus;
-        if (latestKyc && latestKyc !== user.kycStatus) {
-          onUserUpdate({
-            ...user,
-            kycStatus: latestKyc,
-            isVerified: latestKyc === 'approved'
-          });
-        }
-      } catch {
-        // Ignore silent sync issues
-      }
-    };
-    syncSilent();
-  }, [user.id]);
 
   const handleSyncCallex = async (silent = false) => {
     if (!activeUser.email || activeUser.accountMode === 'test' || isSyncingCallex) return;
@@ -241,6 +221,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           networkProfitUsdt: updatedDb?.profitUsdt ?? res.data.total_copytrade_profit,
           callexDepositsUsdt: res.data.total_deposits,
           callexCopyProfitUsdt: res.data.total_copytrade_profit,
+          callexWeekProfitUsdt: updatedDb?.callexWeekProfitUsdt ?? updatedDb?.profitUsdt ?? 0,
           callexTotalBalanceUsdt: res.data.total_balance,
           callexRegistered: res.registered,
           callexSyncedAt: res.syncedAt,
@@ -253,10 +234,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           setCallexSyncFeedback(
             res.registered
               ? isFa
-                ? 'موجودی واقعی با کلیکس همگام‌سازی شد'
+                ? 'موجودی واقعی با کلکس همگام‌سازی شد'
                 : 'Synced with Callex'
               : isFa
-                ? 'حساب در کلیکس ثبت نشده (موجودی $0.00)'
+                ? 'حساب در کلکس ثبت نشده (موجودی $0.00)'
                 : 'Not registered on Callex ($0.00)'
           );
           setTimeout(() => setCallexSyncFeedback(null), 4000);
@@ -264,7 +245,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       }
     } catch {
       if (!silent) {
-        setCallexSyncFeedback(isFa ? 'خطا در ارتباط با کلیکس' : 'Callex sync failed');
+        setCallexSyncFeedback(isFa ? 'خطا در ارتباط با کلکس' : 'Callex sync failed');
       }
     } finally {
       if (!silent) setIsSyncingCallex(false);
@@ -287,7 +268,6 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       name: ref.fullName,
       email: ref.email,
       joinDate: ref.registrationDate,
-      kycStatus: ref.kycStatus,
       level: ref.level || (isFa ? 'سطح ۱ (Level A)' : 'Level A'),
       volumeUsdt: ref.volumeUsdt || 0,
       commissionEarnedUsdt: Math.round((ref.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100) * 100) / 100
@@ -301,7 +281,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         id: 'act_callex_sync',
         title: accountMode === 'test'
           ? isFa ? 'حساب آزمایشی (Test Mode)' : 'Test Mode Account'
-          : isFa ? 'همگام‌سازی زنده کلیکس (Callex)' : 'Live Callex Sync',
+          : isFa ? 'همگام‌سازی زنده کلکس (Callex)' : 'Live Callex Sync',
         description:
           accountMode === 'test'
             ? isFa
@@ -309,10 +289,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               : `Test Deposits: $${callexDeposits.toLocaleString()} · Profit: $${callexProfit.toLocaleString()}`
             : callexRegistered
               ? isFa
-                ? `موجودی کل کلیکس: $${callexBalance.toLocaleString()} (واریز: $${callexDeposits.toLocaleString()} · سود کپی‌ترید: $${callexProfit.toLocaleString()})`
+                ? `موجودی کل کلکس: $${callexBalance.toLocaleString()} (واریز: $${callexDeposits.toLocaleString()} · سود کپی‌ترید: $${callexProfit.toLocaleString()})`
                 : `Callex Balance: $${callexBalance.toLocaleString()} (Deposits: $${callexDeposits.toLocaleString()} · Copy-Trade Profit: $${callexProfit.toLocaleString()})`
               : isFa
-                ? 'ایمیل شما در کلیکس ثبت نشده است — موجودی فعلی $0.00 می‌باشد.'
+                ? 'ایمیل شما در کلکس ثبت نشده است — موجودی فعلی $0.00 می‌باشد.'
                 : 'Email not registered on Callex — balance defaults to $0.00.',
         timeAgo: callexSyncedAt.slice(0, 16).replace('T', ' '),
         amount: `$${callexBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -356,35 +336,67 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     if (relationalData?.relative20Levels?.dashboardCards) {
       return relationalData.relative20Levels.dashboardCards;
     }
+    // Local Network fallback: levels are always relative to the viewer (Local
+    // Level 1 = direct downline). NEVER derived from the viewer's Global Position.
     return DASHBOARD_20_LEVELS.map((lvl) => ({
       ...lvl,
       users: 0,
       activeUsers: 0,
       commission: 0,
-      status: lvl.levelNumber === 1 || activeUser.networkLevel?.includes(lvl.letter) ? 'active' : 'locked'
+      status: lvl.levelNumber === 1 ? 'active' : 'locked'
     }));
-  }, [relationalData, activeUser.networkLevel]);
+  }, [relationalData]);
 
-  const dynamicChartSeries = useMemo(() => {
-    const months = [
-      t('dash.overview.chart.m1'),
-      t('dash.overview.chart.m2'),
-      t('dash.overview.chart.m3'),
-      t('dash.overview.chart.m4'),
-      t('dash.overview.chart.m5'),
-      t('dash.overview.chart.m6')
-    ];
-    const directTotal = Math.round(
-      directReferralsList.reduce((acc, d) => acc + (d.commissionEarnedUsdt || 0), 0) * 100
-    ) / 100;
-    const matrixTotal = Math.round(Math.max(0, totalEarn - directTotal) * 100) / 100;
-    const factors = [0.15, 0.3, 0.48, 0.65, 0.82, 1.0];
-    return months.map((month, idx) => ({
-      month,
-      matrix: Math.round(matrixTotal * factors[idx] * 100) / 100,
-      direct: Math.round(directTotal * factors[idx] * 100) / 100
-    }));
-  }, [totalEarn, directReferralsList, t]);
+  // Real weekly earnings series pulled from the SQL commission ledger (grouped by ISO week period)
+  const [ledgerRows, setLedgerRows] = useState<Array<{ periodKey: string; sourceType: string; amountUsdt: number }>>([]);
+  const ledgerBeneficiaryId = relationalData?.user?.id || user.id;
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!ledgerBeneficiaryId) return;
+    (async () => {
+      const res: any = await dbClient.ledger(ledgerBeneficiaryId);
+      if (cancelled) return;
+      const rows = Array.isArray(res?.data) ? res.data : [];
+      setLedgerRows(rows.map((r: any) => ({
+        periodKey: String(r.periodKey || ''),
+        sourceType: String(r.sourceType || ''),
+        amountUsdt: Number(r.amountUsdt) || 0
+      })));
+    })();
+    return () => { cancelled = true; };
+  }, [ledgerBeneficiaryId, dbTick]);
+
+  const earningsSeries = useMemo(() => {
+    const byPeriod = new Map<string, { matrix: number; direct: number }>();
+    for (const r of ledgerRows) {
+      if (!r.periodKey) continue;
+      const bucket = byPeriod.get(r.periodKey) || { matrix: 0, direct: 0 };
+      if (r.sourceType === 'direct_referral') bucket.direct += r.amountUsdt;
+      else bucket.matrix += r.amountUsdt;
+      byPeriod.set(r.periodKey, bucket);
+    }
+    const recentPeriods = Array.from(byPeriod.keys()).sort().slice(-6);
+    return recentPeriods.map((period) => {
+      const b = byPeriod.get(period)!;
+      return {
+        period,
+        matrix: Math.round(b.matrix * 100) / 100,
+        direct: Math.round(b.direct * 100) / 100
+      };
+    });
+  }, [ledgerRows]);
+
+  // Average week-over-week growth computed strictly from the real ledger series
+  const averageGrowthPct = useMemo(() => {
+    const totals = earningsSeries.map((d) => d.matrix + d.direct);
+    const rates: number[] = [];
+    for (let i = 1; i < totals.length; i++) {
+      if (totals[i - 1] > 0) rates.push(((totals[i] - totals[i - 1]) / totals[i - 1]) * 100);
+    }
+    if (rates.length === 0) return null;
+    return Math.round((rates.reduce((a, b) => a + b, 0) / rates.length) * 10) / 10;
+  }, [earningsSeries]);
 
   const fallbackCopy = (text: string) => {
     try {
@@ -432,8 +444,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     notifications: t('dash.nav.notifications'),
     'support-tickets': t('dash.nav.support_tickets', 'تیکت‌های پشتیبانی'),
     ads: t('dash.nav.ads', 'تبلیغات و بورد شخصی'),
-    profile: isFa ? 'پروفایل' : 'Profile',
-    kyc: isFa ? 'احراز هویت' : 'Verification'
+    profile: isFa ? 'پروفایل' : 'Profile'
   };
 
   const directCapacityPct = Math.min(100, Math.round((directNet / 20) * 100));
@@ -464,7 +475,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 {activeTabTitle[activeTab]}
               </span>
               <span className="text-[11px] text-blue-400 font-mono shrink-0">
-                · {activeUser.networkLevel}
+                · {isFa ? 'جایگاه سراسری' : 'Global Pos'} {activeUser.globalPosition || activeUser.networkLevel}
               </span>
             </div>
 
@@ -503,7 +514,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
                     <span className="text-amber-300/90 font-medium">{activeUser.rankName}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono text-blue-400">{activeUser.networkLevel}</span>
+                    <span className="font-mono text-blue-400">
+                      {isFa
+                        ? `جایگاه سراسری ${activeUser.globalPosition || activeUser.networkLevel}`
+                        : `Global Pos ${activeUser.globalPosition || activeUser.networkLevel}`}
+                    </span>
                     {user.sponsorName && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -572,14 +587,14 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         <span className="truncate">
                           {accountMode === 'test'
                             ? isFa ? 'موجودی تستی حساب (Test)' : 'Test Account Balance'
-                            : isFa ? 'موجودی کل حساب کلیکس' : 'Callex Account Balance'}
+                            : isFa ? 'موجودی کل حساب کلکس' : 'Callex Account Balance'}
                         </span>
                         {accountMode !== 'test' ? (
                           <button
                             type="button"
                             onClick={() => handleSyncCallex(false)}
                             disabled={isSyncingCallex}
-                            title={isFa ? 'همگام‌سازی با کلیکس' : 'Sync with Callex'}
+                            title={isFa ? 'همگام‌سازی با کلکس' : 'Sync with Callex'}
                             className="text-cyan-400 hover:text-cyan-300 transition cursor-pointer disabled:opacity-50 shrink-0"
                           >
                             <RefreshCw className={`w-4 h-4 ${isSyncingCallex ? 'animate-spin' : ''}`} />
@@ -600,13 +615,20 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                               : isFa ? 'ثبت‌نشده' : 'Unlinked'}
                         </span>
                       </div>
-                      <div className="text-[11px] text-slate-400 flex items-center justify-between border-t border-white/[0.06] pt-2.5 gap-2">
-                        <span className="font-mono tabular-nums" dir="ltr">
-                          {isFa ? 'واریز:' : 'Dep:'} ${callexDeposits.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </span>
-                        <span className="font-mono tabular-nums text-emerald-400 font-semibold" dir="ltr">
-                          {isFa ? 'سود:' : 'Profit:'} +${callexProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                        </span>
+                      <div className="text-[11px] text-slate-400 border-t border-white/[0.06] pt-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono tabular-nums" dir="ltr" title={isFa ? 'پول اولیه واریز شده' : 'Initial deposit'}>
+                            {isFa ? 'واریز اولیه:' : 'Dep:'} ${callexDeposits.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono tabular-nums text-emerald-400 font-semibold" dir="ltr" title={isFa ? 'سود کل (سود تجمعی کپی‌ترید از کلکس)' : 'All profit (cumulative copy-trade profit)'}>
+                            {isFa ? 'سود کل:' : 'All Profit:'} ${callexProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                          <span className="font-mono tabular-nums text-cyan-300 font-semibold" dir="ltr" title={isFa ? 'سود هفته (سود کل − سود کل تا هفتهٔ گذشته)' : 'Weekly profit (all profit − all profit up to last week)'}>
+                            {isFa ? 'سود هفته:' : 'Week Profit:'} +${callexWeeklyProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </span>
+                        </div>
                       </div>
                       {callexSyncFeedback && (
                         <div className="text-[11px] text-cyan-300">{callexSyncFeedback}</div>
@@ -682,7 +704,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         <Layers className="w-4 h-4 text-amber-400 shrink-0" />
                       </div>
                       <div className="text-xl sm:text-2xl font-bold text-white truncate">
-                        {activeUser.networkLevel}
+                        {activeUser.globalPosition
+                          ? (isFa ? `جایگاه سراسری ${activeUser.globalPosition}` : `Global Position ${activeUser.globalPosition}`)
+                          : activeUser.networkLevel}
                       </div>
                       <div className="text-xs text-slate-400 flex items-center justify-between border-t border-white/[0.06] pt-2.5">
                         <span className="truncate text-amber-300/90 font-medium">{activeUser.rankName}</span>
@@ -712,15 +736,34 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             <span className="w-2.5 h-0.5 bg-cyan-400 inline-block" />
                             {t('dash.overview.chart.direct')}
                           </span>
-                          <span className="font-mono tabular-nums text-emerald-400 font-semibold">
-                            {t('dash.overview.chart.growth')}
+                          <span
+                            className={`font-mono tabular-nums font-semibold ${
+                              averageGrowthPct === null
+                                ? 'text-slate-500'
+                                : averageGrowthPct >= 0
+                                  ? 'text-emerald-400'
+                                  : 'text-rose-400'
+                            }`}
+                          >
+                            {averageGrowthPct === null
+                              ? (isFa ? 'داده کافی برای رشد نیست' : 'No growth data yet')
+                              : `${averageGrowthPct >= 0 ? '+' : ''}${averageGrowthPct}% ${isFa ? 'میانگین رشد ماهانه' : 'Avg Monthly Growth'}`}
                           </span>
                         </div>
                       </div>
 
-                      <div className="h-72 w-full" dir="ltr">
+                      <div className="h-72 w-full relative" dir="ltr">
+                        {earningsSeries.length === 0 && (
+                          <div className="absolute inset-0 z-10 flex items-center justify-center text-center px-6">
+                            <p className="text-xs text-slate-500">
+                              {isFa
+                                ? 'هنوز داده کمیسیون واقعی ثبت نشده است. پس از به‌روزرسانی سود ماهانه، نمودار پر خواهد شد.'
+                                : 'No real commission data recorded yet. The chart populates once monthly profits are synced.'}
+                            </p>
+                          </div>
+                        )}
                         <ResponsiveContainer width="100%" height="100%">
-                          <AreaChart data={dynamicChartSeries} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                          <AreaChart data={earningsSeries} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                             <defs>
                               <linearGradient id="colorMatrix" x1="0" y1="0" x2="0" y2="1">
                                 <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.32} />
@@ -733,7 +776,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             </defs>
                             <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
                             <XAxis
-                              dataKey="month"
+                              dataKey="period"
                               stroke="#64748b"
                               tick={{ fontSize: 11, fill: '#94a3b8' }}
                               axisLine={false}
@@ -935,7 +978,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                           <th className="py-3 px-3 font-medium">{t('dash.referrals.table.user')}</th>
                           <th className="py-3 px-3 font-medium">{t('dash.referrals.table.join_date')}</th>
                           <th className="py-3 px-3 font-medium">{isFa ? 'وضعیت حساب' : 'Status'}</th>
-                          <th className="py-3 px-3 font-medium">{t('dash.referrals.table.level')}</th>
+                          <th className="py-3 px-3 font-medium">{isFa ? 'جایگاه سراسری' : 'Global Position'}</th>
                           <th className="py-3 px-3 font-medium">{t('dash.referrals.table.volume')}</th>
                           <th className="py-3 px-3 font-medium">{t('dash.referrals.table.commission')}</th>
                         </tr>

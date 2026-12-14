@@ -5,10 +5,104 @@ import {
   StructureLevelDetailed, 
   DashboardLevelCard,
   DirectReferralUser,
-  KycStatus,
   WithdrawalRequest,
   UplineUser
 } from '../../types';
+import { dbClient } from './dbClient';
+import { hydrateDocuments, getDoc, setDoc, clearSessionsForUser } from './docStore';
+import {
+  computeUserNetwork,
+  computeSystemCommissions,
+  leadershipPointsForRank,
+  settlementPeriodKey,
+  settlementWeekKey,
+  classifyPeriodBoundary,
+  resolvePlacementParent,
+  getPlacementChildren,
+  capOverridesByManagementApproval,
+  buildAuthoritativeEngineConfig,
+  defaultIsEligible,
+  commissionableProfit,
+  round2,
+  RANK_APPROVALS_DOC_KEY,
+  MAX_DIRECT_PLACEMENT_SLOTS,
+  type RankApprovalRecord,
+  type EngineConfig,
+  type SystemCommissionResult
+} from './commissionEngine';
+
+// ============================================================
+// Server-backed in-memory cache.
+// The SQL store (SQLite now / MySQL on cPanel later) is the single
+// source of truth. This cache mirrors the server snapshot so the
+// synchronous read APIs below keep working without localStorage.
+// ============================================================
+interface DbCache {
+  users: DbUserEntity[];
+  withdrawals: WithdrawalRequest[];
+  deletedKeys: string[];
+  rankOverrides: Record<string, string>;
+  hydrated: boolean;
+}
+
+const _cache: DbCache = { users: [], withdrawals: [], deletedKeys: [], rankOverrides: {}, hydrated: false };
+
+export function isDatabaseHydrated(): boolean {
+  return _cache.hydrated;
+}
+
+export function hydrateDatabaseFromSnapshot(snap: {
+  users?: any[];
+  withdrawals?: any[];
+  deletedKeys?: string[];
+  rankOverrides?: Record<string, string>;
+  documents?: Record<string, any>;
+}): void {
+  _cache.users = Array.isArray(snap.users) ? (snap.users as DbUserEntity[]) : [];
+  _cache.withdrawals = Array.isArray(snap.withdrawals) ? (snap.withdrawals as WithdrawalRequest[]) : [];
+  _cache.deletedKeys = Array.isArray(snap.deletedKeys)
+    ? snap.deletedKeys.map(k => String(k).toLowerCase())
+    : [];
+  _cache.rankOverrides = {};
+  if (snap.rankOverrides && typeof snap.rankOverrides === 'object') {
+    for (const k of Object.keys(snap.rankOverrides)) {
+      _cache.rankOverrides[k.toLowerCase()] = snap.rankOverrides[k];
+    }
+  }
+  hydrateDocuments(snap.documents);
+  _cache.hydrated = true;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('tgex_db_updated'));
+    window.dispatchEvent(new Event('tgex_database_updated'));
+    window.dispatchEvent(new Event('tgex_documents_hydrated'));
+  }
+}
+
+/** Loads the full snapshot from the server SQL store into memory. */
+export async function hydrateDatabase(): Promise<boolean> {
+  const snap = await dbClient.snapshot();
+  if (!snap) return false;
+  hydrateDatabaseFromSnapshot(snap);
+  return true;
+}
+
+/** Read a rank override (manual admin assignment) from the hydrated store. */
+export function getStoredRankOverride(userKey: string): string | null {
+  if (!userKey) return null;
+  return _cache.rankOverrides[userKey.toLowerCase()] ?? null;
+}
+
+/** Persist a rank override to the server SQL store. */
+export function setStoredRankOverride(userKey: string, rankId: string): void {
+  if (!userKey) return;
+  const key = userKey.toLowerCase();
+  if (rankId) _cache.rankOverrides[key] = rankId;
+  else delete _cache.rankOverrides[key];
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('tgex_db_updated'));
+  }
+  if (_cache.hydrated) void dbClient.setRankOverride(userKey, rankId);
+}
 
 /**
  * Interface representing a pure SQL/MySQL Relational User Entity
@@ -27,12 +121,19 @@ export interface DbUserEntity {
   placementSide: 'left' | 'center' | 'right'; // ENUM('left', 'center', 'right')
   rank: string;                    // VARCHAR(50)
   level: string;                   // VARCHAR(50)
-  kycStatus: KycStatus;            // ENUM('not_submitted', 'pending', 'approved', 'rejected')
+  /**
+   * Global Position: the member's absolute seat in the WHOLE TGEX Hybrid System
+   * (A -> Z, extendable, NO 20-layer cap). Independent of Local Network Level
+   * (the relative 1..20 depth inside the member's own downline) which is what
+   * drives commission. Persisted in the `global_position` column.
+   */
+  globalPosition?: string;
   accountStatus: 'active' | 'suspended' | 'pending'; // ENUM('active', 'suspended', 'pending')
   volumeUsdt: number;              // DECIMAL(14,2) (Defaults to 0.00 until external API is connected)
   profitUsdt: number;              // DECIMAL(14,2) (Defaults to 0.00 until external API is connected)
   totalEarningsUsdt: number;       // DECIMAL(14,2) (Defaults to 0.00 until external API is connected)
   currentMonthEarningsUsdt: number;// DECIMAL(14,2) (Defaults to 0.00 until external API is connected)
+  referralCode?: string;          // VARCHAR(32) Optional referral code
   walletAddress?: string;          // VARCHAR(64)
   twoFactorEnabled: boolean;       // BOOLEAN
   country: string;                 // VARCHAR(50)
@@ -44,6 +145,14 @@ export interface DbUserEntity {
   callexTotalBalanceUsdt?: number; // total_deposits + total_copytrade_profit
   callexSyncedAt?: string;         // ISO timestamp of last Callex sync
   callexRegistered?: boolean;      // Whether email exists on Callex
+  callexCumulativeProfitUsdt?: number; // Raw cumulative total_copytrade_profit from Callex
+  callexWeekProfitUsdt?: number;   // This ISO week's profit delta (cumulative now - cumulative prev)
+  callexPrevCumulativeUsdt?: number; // Cumulative value captured at the previous refresh round
+  callexLastPeriodKey?: string | null; // ISO week key of the last applied refresh
+  callexWeekKey?: string | null;       // ISO-week key (YYYY-Www) of the last WEEKLY Callex sync
+  callexWeeklyProfitUsdt?: number;     // This week's profit delta (cumulative now - cumulative at last weekly sync)
+  callexSyncStatus?: string | null;    // boundary classification: ok|initial|carryover|gap_review
+  callexPendingReviewProfitUsdt?: number; // delta held out of the period on gap_review
 }
 
 // Fixed 20 Level commission rate table (%) totaling exactly 14.00% (Calculated strictly from Monthly Realized Profit)
@@ -51,7 +160,9 @@ export const TOTAL_PERFORMANCE_FEE_PERCENT = 20.0; // 20% Total fee from monthly
 export const MATRIX_20_LEVELS_TOTAL_PERCENT = 14.0; // 14.00% allocated across 20 hybrid levels (3.00% down to 0.05%)
 export const DIRECT_REFERRAL_BONUS_PERCENT = 3.0; // 3% Direct Master Referral (پورسانت معرف مستقیم L1)
 export const LEADERSHIP_POOL_BONUS_PERCENT = 3.0;  // 3% Leadership & Performance Pool (استخر پاداش لیدرشیپ)
-export const MAX_DIRECT_PLACEMENT_SLOTS = 20;    // Max 20 direct Layer-1 nodes before BFS Spillover
+// Re-exported from the shared engine so there is a single source of truth for
+// the Article 9 direct-placement-slot cap (see commissionEngine.ts).
+export { MAX_DIRECT_PLACEMENT_SLOTS };
 
 /**
  * Formats any internal user ID or numeric code with the canonical DX- prefix
@@ -67,7 +178,7 @@ export function formatReferralCode(raw?: string): string {
 }
 
 export const LEVEL_COMMISSION_RATES = [
-  { levelNumber: 1, letter: 'A', rate: 3.0, tierGroup: 'پایه‌ای (Foundation)', req: '۱ معرف مستقیم با احراز هویت' },
+  { levelNumber: 1, letter: 'A', rate: 3.0, tierGroup: 'پایه‌ای (Foundation)', req: '۱ معرف مستقیم فعال' },
   { levelNumber: 2, letter: 'B', rate: 2.0, tierGroup: 'پایه‌ای (Foundation)', req: '۲ معرف مستقیم' },
   { levelNumber: 3, letter: 'C', rate: 1.6, tierGroup: 'پایه‌ای (Foundation)', req: '۳ معرف مستقیم فعال' },
   { levelNumber: 4, letter: 'D', rate: 1.2, tierGroup: 'پایه‌ای (Foundation)', req: '۵ معرف مستقیم' },
@@ -127,26 +238,113 @@ export function getLevelCommissionRate(levelNumber: number): number {
   return config ? config.rate : 0.05;
 }
 
-export function getUnlockedDownlineDepthForRank(rankStr?: string, userId?: string, email?: string): number {
-  let effectiveRank = rankStr || '';
-  try {
-    if (typeof localStorage !== 'undefined') {
-      const byId = userId ? localStorage.getItem(`tgex_user_rank_${userId}`) : null;
-      const byEmail = email ? localStorage.getItem(`tgex_user_rank_${email.toLowerCase()}`) : null;
-      if (byId) effectiveRank = byId;
-      else if (byEmail) effectiveRank = byEmail;
-    }
-  } catch {
-    // ignore storage access errors
+// ============================================================
+// GLOBAL POSITION vs LOCAL NETWORK LEVEL
+// ------------------------------------------------------------
+// GLOBAL POSITION  = the member's absolute seat in the WHOLE TGEX Hybrid System.
+//                    A -> Z (and beyond). NO 20-layer cap: the global structure
+//                    keeps growing past Z with AA, AB, ... It is used ONLY to
+//                    describe the member's place in the overall system, never to
+//                    compute network depth or commission.
+//
+// LOCAL NETWORK LEVEL = the relative depth of a member inside ANOTHER member's
+//                    personal (local) network: self = Level 1, direct downline =
+//                    Level 2, ... This is what drives the 20-layer commission and
+//                    it is capped at 20 (MAX_LOCAL_NETWORK_LEVELS).
+// ============================================================
+export const GLOBAL_POSITION_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+/** The 20-layer cap applies to the LOCAL network depth only — never to Global Position. */
+export const MAX_LOCAL_NETWORK_LEVELS = 20;
+
+/**
+ * Global Position letter for a 1-based seat in the whole system.
+ * 1 -> A, 2 -> B, ... 26 -> Z, 27 -> AA, ... (never capped).
+ */
+export function globalPositionLetterFromNumber(n: number): string {
+  if (!Number.isFinite(n) || n < 1) return '';
+  let num = Math.floor(n);
+  let out = '';
+  while (num > 0) {
+    const rem = (num - 1) % 26;
+    out = GLOBAL_POSITION_ALPHABET[rem] + out;
+    num = Math.floor((num - 1) / 26);
+  }
+  return out;
+}
+
+/** Inverse of {@link globalPositionLetterFromNumber}: 'A' -> 1, 'Z' -> 26, 'AA' -> 27. */
+export function globalPositionNumberFromLetter(letter?: string): number {
+  const l = (letter || '').trim().toUpperCase();
+  if (!l || !/^[A-Z]+$/.test(l)) return 0;
+  let n = 0;
+  for (const ch of l) n = n * 26 + (GLOBAL_POSITION_ALPHABET.indexOf(ch) + 1);
+  return n;
+}
+
+/**
+ * Resolves a member's Global Position NUMBER (1-based; 0 = apex/root) from their
+ * stored fields. Prefers the explicit `globalPosition` letter, then the level
+ * letter, then a numeric parse of the level string. Uncapped (values beyond 20
+ * are valid — this is not a Local network level).
+ */
+export function resolveGlobalPositionNumber(user?: Partial<DbUserEntity> & Partial<User> | null): number {
+  if (!user) return 0;
+  const explicit = (user as any).globalPosition as string | undefined;
+  const byLetter = globalPositionNumberFromLetter(explicit);
+  if (byLetter > 0) return byLetter;
+  const levelLetterNum = globalPositionNumberFromLetter((user as any).levelLetter);
+  if (levelLetterNum > 0) return levelLetterNum;
+  const levelStr = (user as any).level || (user as any).networkLevel || '';
+  return resolveGlobalPositionNumberFromLevelString(levelStr);
+}
+
+/** Parses a Global Position number from a human label like 'سطح ۳ (Level C)' or 'جایگاه H'. */
+export function resolveGlobalPositionNumberFromLevelString(levelStr?: string): number {
+  if (!levelStr) return 0;
+  const str = levelStr.toUpperCase();
+  if (
+    str.includes('ROOT') ||
+    str.includes('ADMIN') ||
+    str.includes('MASTER') ||
+    str.includes('TGEX-ROOT') ||
+    str.includes('ریشه')
+  ) {
+    return 0; // Apex root -> its direct children are Global Position A (1)
+  }
+  // 'LEVEL C' / 'جایگاه H' / bare single letter A..Z
+  const letterMatch = str.match(/LEVEL\s*([A-Z])\b/i) || str.match(/جایگاه\s*([A-Z])\b/i) || str.match(/\b([A-Z])\b/);
+  if (letterMatch && letterMatch[1]) {
+    const n = globalPositionNumberFromLetter(letterMatch[1]);
+    if (n > 0) return n;
+  }
+  // 'سطح ۳' / 'Level 3' — global numbers are not capped at 20.
+  const numberMatch = str.match(/سطح\s*(\d+)/) || str.match(/LEVEL\s*(\d+)/i);
+  if (numberMatch && numberMatch[1]) {
+    const num = parseInt(numberMatch[1], 10);
+    if (num >= 1) return num;
+  }
+  return 0;
+}
+
+/** Human-readable Global Position label, e.g. 'جایگاه C (Global Position C)'. */
+export function formatGlobalPosition(user?: Partial<DbUserEntity> & Partial<User> | null): string {
+  const n = resolveGlobalPositionNumber(user);
+  if (n <= 0) return '';
+  const letter = globalPositionLetterFromNumber(n);
+  return `${letter} (جایگاه ${n})`;
+}
+
+export function getUnlockedDownlineDepthForRank(rankStr?: string, userId?: string, email?: string, override?: string): number {
+  let effectiveRank = override || rankStr || '';
+  if (!override) {
+    const byId = userId ? getStoredRankOverride(userId) : null;
+    const byEmail = email ? getStoredRankOverride(email) : null;
+    if (byId) effectiveRank = byId;
+    else if (byEmail) effectiveRank = byEmail;
   }
 
   const lower = effectiveRank.toLowerCase();
   if (
-    userId === 'DX-482917' ||
-    userId === 'TGEX-ROOT' ||
-    lower.includes('root') ||
-    lower.includes('ريشه') ||
-    lower.includes('ریشه') ||
     lower.includes('guide') ||
     lower.includes('راهنما') ||
     lower.includes('manager') ||
@@ -176,7 +374,13 @@ export function getRequiredRankForRelativeTier(relativeTier: number): { id: stri
  * - If sponsor is on Level A (Level 1) -> new user becomes Level B (Level 2, 8%)
  * - If sponsor is on Level B (Level 2) -> new user becomes Level C (Level 3, 5%)
  * - If sponsor is on Level C (Level 3) -> new user becomes Level D (Level 4, 3.5%)
- * - ... and so on sequentially through Level T (Level 20, 0.2%).
+ * - ... and so on sequentially through Z and beyond.
+ *
+ * IMPORTANT: this computes the member's GLOBAL POSITION (their seat in the whole
+ * TGEX Hybrid System). It is NOT a Local Network Level. The 20-layer cap does NOT
+ * apply here — the global chain keeps growing past 20 (A..Z, then AA, AB, ...).
+ * The 20-layer cap applies only to a member's LOCAL network depth, which is
+ * computed relative to each beneficiary (see computeUserNetwork / getRelative20LevelsForUser).
  */
 export function getLayerFromSponsor(sponsorUser: DbUserEntity | User | undefined): {
   networkLevel: string;
@@ -185,51 +389,22 @@ export function getLayerFromSponsor(sponsorUser: DbUserEntity | User | undefined
   levelNumber: number;
   commissionRate: number;
 } {
-  if (!sponsorUser) {
-    return {
-      networkLevel: 'سطح ۱ (Level A)',
-      rankName: 'عضو لایه A (Level A)',
-      levelLetter: 'A',
-      levelNumber: 1,
-      commissionRate: 3.0
-    };
-  }
-
-  const sponsorId = String((sponsorUser as any).id || '').toUpperCase();
-  const sponsorRole = String((sponsorUser as any).role || '').toLowerCase();
-  const sponsorLevelStr = (sponsorUser as any).level || (sponsorUser as any).networkLevel || '';
-
-  const isRootOrAdmin = 
-    sponsorId === 'DX-482917' || 
-    sponsorId === 'USR_482917' || 
-    sponsorId === 'TGEX-ROOT' || 
-    sponsorId.includes('ROOT') || 
-    sponsorId.includes('ADMIN') ||
-    sponsorRole === 'admin' ||
-    sponsorRole === 'leader';
-
-  let sponsorLevelNumber = 0;
-  if (isRootOrAdmin && (!sponsorLevelStr || sponsorLevelStr.includes('Root') || sponsorLevelStr.includes('ریشه') || sponsorLevelStr.includes('Master') || sponsorLevelStr.includes('Admin'))) {
-    sponsorLevelNumber = 0; // Apex root
-  } else {
-    sponsorLevelNumber = getLevelIndexFromLevelString(sponsorLevelStr);
-  }
-
-  // Child becomes 1 level deeper in the tree structure:
-  // Root (0) -> Level A (1)
-  // Level A (1) -> Level B (2)
-  // Level B (2) -> Level C (3)
-  // Level C (3) -> Level D (4)
-  // etc.
-  const childLevelNumber = sponsorLevelNumber === 0 ? 1 : Math.min(sponsorLevelNumber + 1, 20);
-  const levelDef = LEVEL_COMMISSION_RATES[childLevelNumber - 1] || LEVEL_COMMISSION_RATES[0];
+  // Global Position of the sponsor (0 = apex/root). The child sits exactly one
+  // seat deeper in the global chain — with NO 20-layer cap.
+  const sponsorNumber = resolveGlobalPositionNumber(sponsorUser);
+  const childNumber = sponsorNumber + 1;
+  const letter = globalPositionLetterFromNumber(childNumber);
+  const rateDef =
+    childNumber <= LEVEL_COMMISSION_RATES.length
+      ? LEVEL_COMMISSION_RATES[childNumber - 1]
+      : LEVEL_COMMISSION_RATES[LEVEL_COMMISSION_RATES.length - 1];
 
   return {
-    networkLevel: `سطح ${levelDef.levelNumber} (Level ${levelDef.letter})`,
-    rankName: `عضو لایه ${levelDef.letter} (Level ${levelDef.letter})`,
-    levelLetter: levelDef.letter,
-    levelNumber: levelDef.levelNumber,
-    commissionRate: levelDef.rate
+    networkLevel: `سطح ${childNumber} (Level ${letter})`,
+    rankName: `عضو لایه ${letter} (Level ${letter})`,
+    levelLetter: letter,
+    levelNumber: childNumber,
+    commissionRate: rateDef.rate
   };
 }
 
@@ -241,8 +416,8 @@ export function getLayerFromSponsor(sponsorUser: DbUserEntity | User | undefined
 export const SEED_REAL_USERS: DbUserEntity[] = [
   {
     id: 'DX-482917',
-    fullName: 'سامان کریمیان',
-    username: 'saman_karimian',
+    fullName: 'TGEX Head',
+    username: 'tgex_head',
     email: 'saman.karimian12@gmail.com',
     phone: '+989121112233',
     sponsorId: 'TGEX-ROOT',
@@ -252,7 +427,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'center',
     rank: 'Platinum Executive (مدیر ارشد و ریشه شبکه)',
     level: 'ریشه سیستم هیبرید (Master Root)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -271,13 +445,12 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     email: 'ali.mohammadi@gmail.com',
     phone: '+989123456789',
     sponsorId: 'DX-482917',
-    sponsorName: 'سامان کریمیان',
+    sponsorName: 'TGEX Head',
     placementParentId: 'DX-482917',
-    placementName: 'سامان کریمیان (شاخه چپ)',
+    placementName: 'TGEX Head (شاخه چپ)',
     placementSide: 'left',
     rank: 'Gold Leader (رهبر طلایی - Level A)',
     level: 'سطح ۱ (Level A)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -296,13 +469,12 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     email: 'sara.amini@techcorp.io',
     phone: '+989128883322',
     sponsorId: 'DX-482917',
-    sponsorName: 'سامان کریمیان',
+    sponsorName: 'TGEX Head',
     placementParentId: 'DX-482917',
-    placementName: 'سامان کریمیان (شاخه راست)',
+    placementName: 'TGEX Head (شاخه راست)',
     placementSide: 'right',
     rank: 'Silver Leader (رهبر نقره‌ای - Level A)',
     level: 'سطح ۱ (Level A)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -321,13 +493,12 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     email: 'ali.reza@gmail.com',
     phone: '+989351234567',
     sponsorId: 'DX-482917',
-    sponsorName: 'سامان کریمیان',
+    sponsorName: 'TGEX Head',
     placementParentId: 'DX-482917',
-    placementName: 'سامان کریمیان (شاخه میانی)',
+    placementName: 'TGEX Head (شاخه میانی)',
     placementSide: 'center',
     rank: 'Bronze Leader (رهبر برنزی - Level A)',
     level: 'سطح ۱ (Level A)',
-    kycStatus: 'pending',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -352,7 +523,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Silver Leader (رهبر نقره‌ای - Level B)',
     level: 'سطح ۲ (Level B)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -377,7 +547,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Bronze Leader (رهبر برنزی - Level B)',
     level: 'سطح ۲ (Level B)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -402,7 +571,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Bronze Leader (رهبر برنزی - Level B)',
     level: 'سطح ۲ (Level B)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -427,7 +595,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Member (عضو فعال - Level C)',
     level: 'سطح ۳ (Level C)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -452,7 +619,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Member (عضو معلق - Level D)',
     level: 'سطح ۴ (Level D)',
-    kycStatus: 'rejected',
     accountStatus: 'suspended',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -477,7 +643,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Expansion Leader (رهبر توسعه - Level E)',
     level: 'سطح ۵ (Level E)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -502,7 +667,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Regional Coordinator (هماهنگ‌کننده منطقه‌ای - Level F)',
     level: 'سطح ۶ (Level F)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -527,7 +691,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Accelerator Lead (شتاب‌دهنده شبکه - Level G)',
     level: 'سطح ۷ (Level G)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -552,7 +715,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Core Leader (کانون پایداری تیم - Level H)',
     level: 'سطح ۸ (Level H)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -577,7 +739,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'center',
     rank: 'Leadership Initiate (رهبر ورودی - Level I)',
     level: 'سطح ۹ (Level I)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -602,7 +763,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Structure Architect (معمار ساختار - Level J)',
     level: 'سطح ۱۰ (Level J)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -627,7 +787,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Macro Strategist (استراتژیست کلان - Level K)',
     level: 'سطح ۱۱ (Level K)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -652,7 +811,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Senior Pioneer (پیشگام ارشد - Level L)',
     level: 'سطح ۱۲ (Level L)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -677,7 +835,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Executive Director (مدیر اجرایی - Level M)',
     level: 'سطح ۱۳ (Level M)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -702,7 +859,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Senior Development Director (مدیر ارشد توسعه - Level N)',
     level: 'سطح ۱۴ (Level N)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -727,7 +883,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Regional Director (مدیر منطقه‌ای - Level O)',
     level: 'سطح ۱۵ (Level O)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -752,7 +907,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Grand Executive (مدیر عالی‌رتبه - Level P)',
     level: 'سطح ۱۶ (Level P)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -777,7 +931,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'center',
     rank: 'Platform Ambassador (سفیر عالی پلتفرم - Level Q)',
     level: 'سطح ۱۷ (Level Q)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -802,7 +955,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'right',
     rank: 'Network Trustee (معتمد کلان شبکه - Level R)',
     level: 'سطح ۱۸ (Level R)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -827,7 +979,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'left',
     rank: 'Trustee Board Senior (عضو ارشد هیئت امنا - Level S)',
     level: 'سطح ۱۹ (Level S)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -852,7 +1003,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     placementSide: 'center',
     rank: 'Titan Sovereign (نقطه اوج ماتریس - Level T Titan)',
     level: 'سطح ۲۰ (Level T)',
-    kycStatus: 'approved',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -870,13 +1020,13 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
   {
     id: 'wreq_101',
     userId: 'DX-482917',
-    userFullName: 'سامان کریمیان',
-    username: 'saman_karimian',
+    userFullName: 'TGEX Head',
+    username: 'tgex_head',
     userEmail: 'saman.karimian12@gmail.com',
     walletAddress: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
     walletLink: 'https://tronscan.org/#/address/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
     networkType: 'TRC20 (USDT)',
-    amountUsdt: 0,
+    amountUsdt: 250,
     submittedAtPersian: '۱۴۰۵/۰۶/۰۲ - ساعت ۱۸:۳۵',
     submittedAtIso: '2026-08-23T18:35:00Z',
     status: 'pending',
@@ -890,7 +1040,7 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
     walletAddress: 'TXj2k7U8g6H4Y1Nm9vL0pQ5wR3tZ8sB1aC',
     walletLink: 'https://tronscan.org/#/address/TXj2k7U8g6H4Y1Nm9vL0pQ5wR3tZ8sB1aC',
     networkType: 'TRC20 (USDT)',
-    amountUsdt: 0,
+    amountUsdt: 145,
     submittedAtPersian: '۱۴۰۵/۰۶/۰۱ - ساعت ۱۴:۲۰',
     submittedAtIso: '2026-08-22T14:20:00Z',
     status: 'approved',
@@ -907,7 +1057,7 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
     walletAddress: '0x71C8363837918fbF326eB0D6F189F82088f12345',
     walletLink: 'https://etherscan.io/address/0x71C8363837918fbF326eB0D6F189F82088f12345',
     networkType: 'ERC20 (USDT)',
-    amountUsdt: 0,
+    amountUsdt: 320.5,
     submittedAtPersian: '۱۴۰۵/۰۵/۳۰ - ساعت ۱۱:۱۵',
     submittedAtIso: '2026-08-21T11:15:00Z',
     status: 'rejected',
@@ -924,7 +1074,7 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
     walletAddress: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
     walletLink: 'https://tronscan.org/#/address/TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
     networkType: 'TRC20 (USDT)',
-    amountUsdt: 0,
+    amountUsdt: 88.75,
     submittedAtPersian: '۱۴۰۵/۰۶/۰۲ - ساعت ۱۰:۴۵',
     submittedAtIso: '2026-08-23T10:45:00Z',
     status: 'pending'
@@ -935,6 +1085,31 @@ const STORAGE_UNIFIED_DB_KEY = 'tgex_unified_relational_db_v3';
 const STORAGE_WITHDRAWALS_KEY = 'tgex_withdrawals_requests_db_v1';
 const STORAGE_DELETED_USER_IDS_KEY = 'tgex_deleted_user_ids_v1';
 const STORAGE_DB_INITIALIZED_KEY = 'tgex_unified_db_initialized_v3';
+
+/** Settlement period key (`YYYY-MM`, ماده ۱۸: one calendar month) — single-sourced in the engine. */
+export { settlementPeriodKey };
+
+/**
+ * Callex sends a CUMULATIVE copytrade profit (it keeps doing total += period_profit).
+ * This period's profit is therefore (cumulativeNow - cumulativeAtLastRound). Deltas
+ * accumulate while we stay in the same settlement period and reset when a new period
+ * begins, so repeated admin refreshes never erase an already-applied period.
+ */
+export function computePeriodProfit(
+  cumulativeNow: number,
+  prevCumulative: number,
+  existingPeriodProfit: number,
+  lastPeriodKey: string | null | undefined,
+  periodKey: string
+): { periodProfit: number; cumulative: number; prevCumulative: number; lastPeriodKey: string } {
+  const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+  const cumulative = round2(Math.max(0, cumulativeNow));
+  const prev = round2(Math.max(0, prevCumulative));
+  const delta = Math.max(0, round2(cumulative - prev));
+  const samePeriod = !!lastPeriodKey && lastPeriodKey === periodKey;
+  const periodProfit = samePeriod ? round2((existingPeriodProfit || 0) + delta) : delta;
+  return { periodProfit, cumulative, prevCumulative: cumulative, lastPeriodKey: periodKey };
+}
 
 export function getPersianDateTimeNow(): string {
   try {
@@ -954,23 +1129,149 @@ export function getPersianDateTimeNow(): string {
   }
 }
 
-class DatabaseService {
-  private getDeletedKeys(): string[] {
-    try {
-      const raw = localStorage.getItem(STORAGE_DELETED_USER_IDS_KEY);
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.map(k => String(k).toLowerCase()) : [];
-    } catch {
-      return [];
+/**
+ * One row of the admin "branch & network earnings" table: who sits under whom
+ * (sponsor + placement branch) and how much commission this member earns FROM
+ * the network, split by matrix / direct / leadership-pool, straight from the
+ * shared commission engine so it matches the ledger exactly.
+ */
+export interface NetworkEarningsRow {
+  id: string;
+  fullName: string;
+  username: string;
+  email: string;
+  rank: string;
+  level: string;
+  accountStatus: string;
+  sponsorId: string;
+  sponsorName: string;
+  placementParentId: string;
+  placementName: string;
+  directReferralsCount: number;
+  networkSize: number;
+  eligible: boolean;
+  matrixCommissionUsdt: number;
+  directCommissionUsdt: number;
+  leadershipPoolUsdt: number;
+  totalCommissionUsdt: number;
+  /** Structural depth in the PLACEMENT tree (0 = apex root). */
+  depth: number;
+  /** Human-readable placement ancestry, root → self. */
+  branchPath: string;
+}
+
+/**
+ * Pure join used by `getNetworkEarningsTable`, separated so it can be tested
+ * without a live cache. Given the roster and the engine result it computes each
+ * member's placement depth, subtree size, sponsor/placement labels and the
+ * commission they earn from the network (matrix + direct + leadership pool).
+ */
+export function buildNetworkEarningsRows(
+  users: DbUserEntity[],
+  result: SystemCommissionResult
+): NetworkEarningsRow[] {
+  const byId = new Map(users.map(u => [u.id, u]));
+
+  // Placement-tree children (the structural "branch").
+  const childrenOf = new Map<string, DbUserEntity[]>();
+  for (const u of users) {
+    const pid = u.placementParentId;
+    if (!pid) continue;
+    if (!childrenOf.has(pid)) childrenOf.set(pid, []);
+    childrenOf.get(pid)!.push(u);
+  }
+
+  // Subtree size (downline count), memoised and cycle-safe.
+  const subtreeSize = new Map<string, number>();
+  const sizeOf = (id: string, stack: Set<string>): number => {
+    if (subtreeSize.has(id)) return subtreeSize.get(id)!;
+    if (stack.has(id)) return 0;
+    stack.add(id);
+    let total = 0;
+    for (const c of childrenOf.get(id) || []) {
+      total += 1 + sizeOf(c.id, stack);
+    }
+    stack.delete(id);
+    subtreeSize.set(id, total);
+    return total;
+  };
+  for (const u of users) {
+    if (!u.placementParentId || !byId.has(u.placementParentId)) {
+      sizeOf(u.id, new Set());
     }
   }
 
-  private saveDeletedKeys(keys: string[]): void {
-    try {
-      localStorage.setItem(STORAGE_DELETED_USER_IDS_KEY, JSON.stringify(Array.from(new Set(keys.map(k => k.toLowerCase())))));
-    } catch (e) {
-      console.error('Failed to save deleted user keys', e);
+  // Structural depth = distance from the placement apex root.
+  const depthCache = new Map<string, number>();
+  const depthFor = (u: DbUserEntity): number => {
+    const cached = depthCache.get(u.id);
+    if (cached !== undefined) return cached;
+    let depth = 0;
+    let cur: DbUserEntity | undefined = u;
+    const seen = new Set<string>();
+    while (cur && cur.placementParentId && byId.has(cur.placementParentId) && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      cur = byId.get(cur.placementParentId);
+      depth += 1;
     }
+    depthCache.set(u.id, depth);
+    return depth;
+  };
+
+  const pathFor = (u: DbUserEntity): string => {
+    const names: string[] = [];
+    let cur: DbUserEntity | undefined = u;
+    const seen = new Set<string>();
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      names.unshift(cur.fullName || cur.username || cur.id);
+      cur = cur.placementParentId ? byId.get(cur.placementParentId) : undefined;
+    }
+    return names.join(' › ');
+  };
+
+  // Direct-referral counts by sponsor id (one pass).
+  const directCounts = new Map<string, number>();
+  for (const u of users) {
+    if (u.sponsorId) directCounts.set(u.sponsorId, (directCounts.get(u.sponsorId) || 0) + 1);
+  }
+
+  return users.map(u => {
+    const c = result.users.get(u.id);
+    const sponsor = u.sponsorId ? byId.get(u.sponsorId) : undefined;
+    const placement = u.placementParentId ? byId.get(u.placementParentId) : undefined;
+    return {
+      id: u.id,
+      fullName: u.fullName,
+      username: u.username,
+      email: u.email,
+      rank: u.rank,
+      level: u.level,
+      accountStatus: u.accountStatus,
+      sponsorId: u.sponsorId || '',
+      sponsorName: u.sponsorName || sponsor?.fullName || '',
+      placementParentId: u.placementParentId || '',
+      placementName: u.placementName || placement?.fullName || '',
+      directReferralsCount: directCounts.get(u.id) || 0,
+      networkSize: subtreeSize.get(u.id) ?? 0,
+      eligible: c?.eligible ?? false,
+      matrixCommissionUsdt: c?.matrixCommissionUsdt ?? 0,
+      directCommissionUsdt: c?.directCommissionUsdt ?? 0,
+      leadershipPoolUsdt: c?.leadershipPoolUsdt ?? 0,
+      totalCommissionUsdt: c?.totalCommissionUsdt ?? 0,
+      depth: depthFor(u),
+      branchPath: pathFor(u)
+    };
+  });
+}
+
+class DatabaseService {
+  private getDeletedKeys(): string[] {
+    return _cache.deletedKeys;
+  }
+
+  private saveDeletedKeys(keys: string[]): void {
+    _cache.deletedKeys = Array.from(new Set(keys.map(k => k.toLowerCase())));
   }
 
   isUserDeleted(idOrEmail: string): boolean {
@@ -986,7 +1287,11 @@ class DatabaseService {
 
   private markUserDeleted(keys: string[]): void {
     const current = new Set(this.getDeletedKeys());
-    keys.filter(Boolean).forEach(k => current.add(k.trim().toLowerCase()));
+    keys.filter(Boolean).forEach(k => {
+      const clean = k.trim().toLowerCase();
+      current.add(clean);
+      void dbClient.deleteUser(clean);
+    });
     this.saveDeletedKeys(Array.from(current));
   }
 
@@ -995,44 +1300,32 @@ class DatabaseService {
     if (toRemove.size === 0) return;
     const filtered = this.getDeletedKeys().filter(k => !toRemove.has(k));
     this.saveDeletedKeys(filtered);
+    // Mirror the tombstone removal server-side; otherwise the snapshot re-hydrates
+    // the tombstone and the re-added user disappears again on the next reload.
+    void dbClient.restoreUsers(Array.from(toRemove));
   }
 
   /**
    * Loads all real users from local database storage
    */
   getUsers(): DbUserEntity[] {
-    let users: DbUserEntity[] = [];
-    let hasStoredKey = false;
-    try {
-      const stored = localStorage.getItem(STORAGE_UNIFIED_DB_KEY);
-      if (stored !== null) {
-        hasStoredKey = true;
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed)) {
-          users = parsed;
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load database from localStorage', e);
+    // Once hydrated, the server SQL store is authoritative.
+    if (_cache.hydrated) {
+      const deletedSet = new Set(_cache.deletedKeys);
+      return _cache.users.filter(
+        u => !deletedSet.has((u.id || '').toLowerCase()) && !deletedSet.has((u.email || '').toLowerCase())
+      );
     }
 
-    const isInitialized = (() => {
-      try {
-        return localStorage.getItem(STORAGE_DB_INITIALIZED_KEY) === '1';
-      } catch {
-        return false;
-      }
-    })();
-
+    // Pre-hydration fallback (server unreachable): seed data only, read-only.
+    // No localStorage is used as a store anymore.
     const deletedSet = new Set(this.getDeletedKeys());
     const isDeletedEntity = (u: DbUserEntity) =>
       deletedSet.has(u.id.toLowerCase()) || deletedSet.has(u.email.toLowerCase());
 
-    if (!hasStoredKey && !isInitialized) {
-      users = SEED_REAL_USERS.filter(s => !isDeletedEntity(s));
-    } else if (users.length > 0) {
-      users = users.filter(u => !isDeletedEntity(u));
-    }
+    const hasStoredKey = false;
+    const isInitialized = false;
+    let users: DbUserEntity[] = SEED_REAL_USERS.filter(s => !isDeletedEntity(s));
 
     // Reset all users rank (except root) to the first rank 'استارتر (Starter)' per user request
     let updated = !isInitialized;
@@ -1060,24 +1353,22 @@ class DatabaseService {
       updated = true;
     }
 
-    if (updated) {
-      this.saveUsers(users);
-    }
+    // Server SQL store is authoritative; this seed fallback is read-only and
+    // is only reached if the snapshot has not been hydrated yet.
+    void updated;
 
     return users;
   }
 
   saveUsers(users: DbUserEntity[]): void {
-    try {
-      localStorage.setItem(STORAGE_DB_INITIALIZED_KEY, '1');
-      localStorage.setItem(STORAGE_UNIFIED_DB_KEY, JSON.stringify(users));
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('tgex_db_updated'));
-        window.dispatchEvent(new Event('tgex_database_updated'));
-      }
-    } catch (e) {
-      console.error('Failed to save database to localStorage', e);
+    _cache.users = users;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('tgex_db_updated'));
+      window.dispatchEvent(new Event('tgex_database_updated'));
     }
+    // Persist to the server only after the SQL snapshot has been loaded,
+    // so a transient pre-hydration seed render never clobbers stored data.
+    if (_cache.hydrated) void dbClient.pushUsers(users);
   }
 
   /**
@@ -1303,9 +1594,24 @@ class DatabaseService {
   }
 
   /**
-   * Intelligently resolves sponsor and placement parent from code/username/email
+   * Resolves the permanent sponsor (from the referral code) and the structural
+   * placement parent.
+   *
+   * ماده ۹ / Article 9: a member holds at most {@link MAX_DIRECT_PLACEMENT_SLOTS}
+   * direct frontline placement slots. From referral 21 onward the node is placed
+   * by BFS Spillover below the sponsor's frontline — the permanent `sponsorId`
+   * is never changed. This method DELEGATES to the single shared engine helper
+   * (`resolvePlacementParent`) so registration and the commission engine can
+   * never diverge on the spillover rule.
+   *
+   * @param users optional roster override (batch flows / tests). When omitted the
+   *              hydrated user store is used.
    */
-  resolveSponsorAndPlacement(referralCode?: string, placementCode?: string): {
+  resolveSponsorAndPlacement(
+    referralCode?: string,
+    placementCode?: string,
+    users: DbUserEntity[] = this.getUsers()
+  ): {
     sponsorId: string;
     sponsorName: string;
     sponsorUser: DbUserEntity;
@@ -1313,63 +1619,53 @@ class DatabaseService {
     placementName: string;
     placementSide: 'left' | 'center' | 'right';
   } {
-    const users = this.getUsers();
-    const defaultSponsor = users.find(u => u.id === 'DX-482917') || users[0];
+    const findUser = (ref?: string): DbUserEntity | undefined => {
+      if (!ref || !ref.trim()) return undefined;
+      const key = ref.trim().toLowerCase();
+      return users.find(
+        u =>
+          (u.id || '').toLowerCase() === key ||
+          (u.email || '').toLowerCase() === key ||
+          (u.username || '').toLowerCase() === key
+      );
+    };
 
-    let sponsor = defaultSponsor;
-    if (referralCode && referralCode.trim()) {
-      const ref = referralCode.trim();
-      const matched = this.getUserById(ref);
-      if (matched) {
-        sponsor = matched;
-      }
+    const sponsor = findUser(referralCode) || users.find(u => u.id === 'DX-482917') || users[0];
+    if (!sponsor) {
+      // Empty roster: keep the caller-supplied code as both sponsor and placement
+      // so registration can still persist a self-consistent row.
+      const fallback = (referralCode || 'TGEX-ROOT').trim() || 'TGEX-ROOT';
+      return {
+        sponsorId: fallback,
+        sponsorName: fallback,
+        sponsorUser: undefined as unknown as DbUserEntity,
+        placementParentId: fallback,
+        placementName: fallback,
+        placementSide: 'center'
+      };
     }
 
     let placementParentId = sponsor.id;
     let placementName = sponsor.fullName;
-    const placementSide: 'left' | 'center' | 'right' = 'left';
 
-    const countDirectPlacements = (parentId: string): number => {
-      const cleanParent = parentId.toLowerCase().replace('usr_', '').replace('dx-', '');
-      return users.filter(u => {
-        const pId = (u.placementParentId || '').toLowerCase();
-        const pClean = pId.replace('usr_', '').replace('dx-', '');
-        return pId === parentId.toLowerCase() || (pClean === cleanParent && cleanParent.length > 3);
-      }).length;
-    };
-
-    const getDirectPlacementChildren = (parentId: string): DbUserEntity[] => {
-      const cleanParent = parentId.toLowerCase().replace('usr_', '').replace('dx-', '');
-      return users.filter(u => {
-        const pId = (u.placementParentId || '').toLowerCase();
-        const pClean = pId.replace('usr_', '').replace('dx-', '');
-        return pId === parentId.toLowerCase() || (pClean === cleanParent && cleanParent.length > 3);
-      });
-    };
-
-    if (placementCode && placementCode.trim()) {
-      const plc = placementCode.trim();
-      const matchedPlacement = this.getUserById(plc);
-      if (matchedPlacement) {
-        placementParentId = matchedPlacement.id;
-        placementName = matchedPlacement.fullName;
-      }
-    } else if (countDirectPlacements(sponsor.id) >= MAX_DIRECT_PLACEMENT_SLOTS) {
-      // Automatic BFS Spillover when sponsor's 20 Layer-1 direct slots are full
-      const queue: DbUserEntity[] = [...getDirectPlacementChildren(sponsor.id)];
-      const visited = new Set<string>([sponsor.id]);
-      while (queue.length > 0) {
-        const candidate = queue.shift()!;
-        if (visited.has(candidate.id)) continue;
-        visited.add(candidate.id);
-        if (countDirectPlacements(candidate.id) < MAX_DIRECT_PLACEMENT_SLOTS) {
-          placementParentId = candidate.id;
-          placementName = `${candidate.fullName} (Spillover)`;
-          break;
-        }
-        queue.push(...getDirectPlacementChildren(candidate.id));
+    const explicitPlacement = findUser(placementCode);
+    if (explicitPlacement) {
+      placementParentId = explicitPlacement.id;
+      placementName = explicitPlacement.fullName;
+    } else {
+      // Single shared BFS Spillover rule (Article 9) — same helper the engine uses.
+      const resolved = resolvePlacementParent(users, sponsor.id);
+      if (resolved !== sponsor.id) {
+        const parent = users.find(u => u.id === resolved);
+        placementParentId = resolved;
+        placementName = parent ? `${parent.fullName} (Spillover)` : resolved;
       }
     }
+
+    // Deterministic structural side (display field only — not a payout rule).
+    const existingSiblings = getPlacementChildren(users, placementParentId).length;
+    const sides: Array<'left' | 'center' | 'right'> = ['left', 'center', 'right'];
+    const placementSide = sides[existingSiblings % sides.length];
 
     return {
       sponsorId: sponsor.id,
@@ -1438,184 +1734,103 @@ class DatabaseService {
     return result;
   }
 
+  private getRankApprovalRecords(): RankApprovalRecord[] {
+    try {
+      const doc = getDoc<{ records?: RankApprovalRecord[] } | RankApprovalRecord[]>(
+        RANK_APPROVALS_DOC_KEY,
+        { records: [] }
+      );
+      if (Array.isArray(doc)) return doc.filter(r => r && r.rankId);
+      if (doc && typeof doc === 'object' && Array.isArray((doc as any).records)) {
+        return ((doc as any).records as RankApprovalRecord[]).filter(r => r && r.rankId);
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }
+
   /**
-   * Hybrid System Depth Traversal:
-   * Calculates downline users below the inspected user's own level (1..20),
-   * hiding levels at or above the user's current hierarchy layer and locking
-   * commission tiers beyond what the user's current rank unlocks.
+   * Shared engine config so the browser and the server use identical maths:
+   * the SAME authoritative builder the SQL repository uses (strict Article 6
+   * eligibility — active + >= 50 USDT capital, no KYC — plus dynamic rank
+   * evaluation). The browser cache can therefore never diverge from the
+   * server ledger.
+   */
+  private buildEngineConfig(): EngineConfig {
+    return buildAuthoritativeEngineConfig(this.getUsers(), {
+      levels: LEVEL_COMMISSION_RATES.map(l => ({
+        levelNumber: l.levelNumber,
+        letter: l.letter,
+        rate: l.rate,
+        tierGroup: l.tierGroup,
+        req: l.req
+      })),
+      overrides: _cache.rankOverrides,
+      approvalRecords: this.getRankApprovalRecords()
+    });
+  }
+
+  /**
+   * After a local Callex apply, push users to the SQL store (awaited, so the
+   * order is deterministic) and ask the SERVER to recalculate: it rewrites
+   * the commission_ledger for the current period and syncs
+   * total_earnings_usdt from the shared engine. The returned snapshot is
+   * then hydrated back into the local cache.
+   */
+  private syncServerRecalculate(): void {
+    if (!_cache.hydrated) return;
+    void (async () => {
+      await dbClient.pushUsers(this.getUsers());
+      const snap = await dbClient.recalculate();
+      if (snap) hydrateDatabaseFromSnapshot(snap);
+    })();
+  }
+
+  /**
+   * Hybrid System Depth Traversal — RELATIVE levels.
+   *
+   * A member earns on their OWN downline levels L1..L20 (L1 = 3%, L2 = 2%, …),
+   * never on the depth measured from the Root. Inactive / below-minimum-capital
+   * members are skipped (compressed) for commission purposes without touching the actual
+   * sponsor / placement tree, and only positive, realised profit of eligible
+   * members forms the commissionable base. Delegates to the shared engine.
    */
   getRelative20LevelsForUser(
     rootUserId: string,
     fallbackLevelStr?: string,
     fallbackRankStr?: string
-  ): {
-    levels: StructureLevelDetailed[];
-    dashboardCards: DashboardLevelCard[];
-    totalDownlineCount: number;
-    activeDownlineCount: number;
-    totalProfitUsdt: number;
-    totalCommissionUsdt: number;
-  } {
+  ) {
     const users = this.getUsers();
     const rootUser = this.getUserById(rootUserId) || (rootUserId === 'DX-482917' ? users[0] : undefined);
-    if (!rootUser) {
-      const fallbackLayerNumber = getLevelIndexFromLevelString(fallbackLevelStr);
-      const fallbackUnlockedSpan = getUnlockedDownlineDepthForRank(fallbackRankStr, rootUserId);
-      const fallbackMaxUnlocked = Math.min(20, fallbackLayerNumber + fallbackUnlockedSpan);
-      const emptyLevels: StructureLevelDetailed[] = LEVEL_COMMISSION_RATES
-        .filter(def => def.levelNumber > fallbackLayerNumber)
-        .map(def => {
-          const isUnlocked = def.levelNumber <= fallbackMaxUnlocked;
-          return {
-            letter: def.letter,
-            levelNumber: def.levelNumber,
-            tierGroup: def.tierGroup,
-            users: 0,
-            activeUsers: 0,
-            inactiveUsers: 0,
-            networkProfitUsdt: 0,
-            commissionRatePercent: def.rate,
-            commissionEarnedUsdt: 0,
-            status: isUnlocked ? 'unlocked' : 'locked',
-            qualificationRequirement: def.req,
-            members: []
-          };
-        });
-      return {
-        levels: emptyLevels,
-        dashboardCards: emptyLevels.map(lvl => ({
-          letter: lvl.letter,
-          levelNumber: lvl.levelNumber,
-          users: 0,
-          activeUsers: 0,
-          networkProfit: 0,
-          commission: 0,
-          status: lvl.status === 'unlocked' ? 'active' : 'locked'
-        })),
-        totalDownlineCount: 0,
-        activeDownlineCount: 0,
-        totalProfitUsdt: 0,
-        totalCommissionUsdt: 0
-      };
-    }
 
-    const isRootNode =
-      rootUser.id === 'DX-482917' ||
-      rootUser.id === 'TGEX-ROOT' ||
-      (rootUser.level || '').includes('Master Root') ||
-      (rootUser.level || '').includes('ریشه');
-    const rootLayerNumber = isRootNode ? 0 : getLevelIndexFromLevelString(rootUser.level || fallbackLevelStr);
-    const unlockedSpan = isRootNode
-      ? 20
-      : getUnlockedDownlineDepthForRank(fallbackRankStr || rootUser.rank, rootUser.id, rootUser.email);
-    const maxUnlockedLevelNumber = Math.min(20, rootLayerNumber + unlockedSpan);
-
-    const depthMap = new Map<string, number>(); // userId -> global layer number (rootLayerNumber + childDepth)
-    const queue: { id: string; depth: number }[] = [{ id: rootUser.id, depth: 0 }];
-    const visited = new Set<string>([rootUser.id]);
-
-    while (queue.length > 0) {
-      const { id, depth } = queue.shift()!;
-      const currentNode = users.find(u => u.id === id);
-      const idLower = id.toLowerCase().trim();
-      const cleanCurrent = idLower.replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
-      const currentEmail = (currentNode?.email || '').toLowerCase().trim();
-      const currentUsername = (currentNode?.username || '').toLowerCase().trim();
-
-      // Traverse by real sponsorId so 20-level matrix commissions always credit the true sponsor even after Spillover
-      const children = users.filter(u => {
-        if (visited.has(u.id)) return false;
-        const sId = (u.sponsorId || '').toLowerCase().trim();
-        if (!sId) return false;
-        const sClean = sId.replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
-        return (
-          sId === idLower ||
-          (cleanCurrent.length > 3 && sClean === cleanCurrent) ||
-          (currentEmail && sId === currentEmail) ||
-          (currentUsername && sId === currentUsername)
-        );
-      });
-
-      for (const child of children) {
-        visited.add(child.id);
-        const childDepth = depth + 1;
-        const actualLayer = rootLayerNumber + childDepth;
-        if (actualLayer <= 20) {
-          depthMap.set(child.id, actualLayer);
-          queue.push({ id: child.id, depth: childDepth });
-        }
-      }
-    }
-
-    let totalDownlineCount = 0;
-    let activeDownlineCount = 0;
-    let totalProfitUsdt = 0;
-    let totalCommissionUsdt = 0;
-
-    const levels: StructureLevelDetailed[] = LEVEL_COMMISSION_RATES
-      .filter(def => def.levelNumber > rootLayerNumber)
-      .map(def => {
-        const membersAtDepth = users.filter(u => depthMap.get(u.id) === def.levelNumber);
-        const activeMembers = membersAtDepth.filter(u => u.accountStatus === 'active');
-        const inactiveMembers = membersAtDepth.filter(u => u.accountStatus !== 'active');
-        const isUnlocked = def.levelNumber <= maxUnlockedLevelNumber;
-
-        const profitUsdt = Math.round(membersAtDepth.reduce((acc, u) => acc + (u.profitUsdt || 0), 0) * 100) / 100;
-        const commissionUsdt = isUnlocked
-          ? Math.round(profitUsdt * (def.rate / 100) * 100) / 100
-          : 0;
-
-        totalDownlineCount += membersAtDepth.length;
-        activeDownlineCount += activeMembers.length;
-        totalProfitUsdt = Math.round((totalProfitUsdt + profitUsdt) * 100) / 100;
-        totalCommissionUsdt = Math.round((totalCommissionUsdt + commissionUsdt) * 100) / 100;
-
-        return {
-          letter: def.letter,
-          levelNumber: def.levelNumber,
-          tierGroup: def.tierGroup,
-          users: membersAtDepth.length,
-          activeUsers: activeMembers.length,
-          inactiveUsers: inactiveMembers.length,
-          networkProfitUsdt: profitUsdt,
-          commissionRatePercent: def.rate,
-          commissionEarnedUsdt: commissionUsdt,
-          status: isUnlocked ? 'unlocked' : 'locked',
-          qualificationRequirement: def.req,
-          members: membersAtDepth.map(u => ({
-            id: u.id,
-            name: u.fullName,
-            username: u.username,
-            rank: u.rank,
-            sponsorName: u.sponsorName,
-            volumeUsdt: u.volumeUsdt || 0,
-            commissionEarnedUsdt: isUnlocked
-              ? Math.round((u.profitUsdt || 0) * (def.rate / 100) * 100) / 100
-              : 0,
-            status: u.accountStatus === 'active' ? 'active' : 'inactive',
-            joinedAt: u.registrationDate
-          }))
-        };
-      });
-
-    const dashboardCards: DashboardLevelCard[] = levels.map(lvl => ({
-      letter: lvl.letter,
-      levelNumber: lvl.levelNumber,
-      users: lvl.users,
-      activeUsers: lvl.activeUsers,
-      networkProfit: lvl.networkProfitUsdt,
-      commission: lvl.commissionEarnedUsdt,
-      status: lvl.status === 'unlocked' ? 'active' : 'locked'
-    }));
-
-    return {
-      levels,
-      dashboardCards,
-      totalDownlineCount,
-      activeDownlineCount,
-      totalProfitUsdt,
-      totalCommissionUsdt
+    // Synthetic placeholder for a not-yet-persisted user (sign-up preview):
+    // it owns no downline, so only the unlocked/locked level cards matter.
+    const engineRoot: DbUserEntity = rootUser ?? {
+      id: rootUserId,
+      fullName: rootUserId,
+      username: rootUserId,
+      email: `${rootUserId}@user.tgex.io`,
+      phone: '',
+      sponsorId: '',
+      sponsorName: '',
+      placementParentId: '',
+      placementName: '',
+      placementSide: 'center',
+      rank: fallbackRankStr || 'Starter',
+      level: fallbackLevelStr || '',
+      accountStatus: 'active',
+      volumeUsdt: 0,
+      profitUsdt: 0,
+      totalEarningsUsdt: 0,
+      currentMonthEarningsUsdt: 0,
+      twoFactorEnabled: false,
+      country: 'ایران',
+      registrationDate: '',
+      lastLogin: ''
     };
+
+    return computeUserNetwork(engineRoot, users, this.buildEngineConfig());
   }
 
   /**
@@ -1635,13 +1850,12 @@ class DatabaseService {
         email: rootUserIdOrEmail.includes('@') ? rootUserIdOrEmail : `${rootUserIdOrEmail}@user.tgex.io`,
         phone: '+989000000000',
         sponsorId: 'DX-482917',
-        sponsorName: 'سامان کریمیان',
+        sponsorName: 'TGEX Head',
         placementParentId: 'DX-482917',
-        placementName: 'سامان کریمیان (شاخه مستقیم)',
+        placementName: 'TGEX Head (شاخه مستقیم)',
         placementSide: 'left',
         rank: 'Member (عضو جدید)',
         level: 'سطح ۱ (Level A)',
-        kycStatus: 'approved',
         accountStatus: 'active',
         volumeUsdt: 0,
         profitUsdt: 0,
@@ -1652,7 +1866,12 @@ class DatabaseService {
         registrationDate: new Date().toISOString().replace('T', ' ').slice(0, 19),
         lastLogin: new Date().toISOString().replace('T', ' ').slice(0, 19)
       };
-      this.upsertUser(rootUser);
+      // NOTE: intentionally NOT persisted. This is a read-only display
+      // placeholder for a session that is not yet provisioned. Persisting it
+      // wrote a fabricated `@user.tgex.io` row whose (wrong) placement parent
+      // then overwrote the REAL member row (the server keeps the permanent
+      // sponsor but not the placement), which is what pushed users such as
+      // teamupai.support directly under the apex root instead of their sponsor.
     }
 
     const buildNode = (user: DbUserEntity, depth: number, isRoot: boolean): NetworkTreeNode => {
@@ -1671,7 +1890,15 @@ class DatabaseService {
       const networkVolumeUsdt = subtree.reduce((acc, c) => acc + (c.volumeUsdt || 0), 0) + (user.volumeUsdt || 0);
       const networkProfitUsdt = subtree.reduce((acc, c) => acc + (c.profitUsdt || 0), 0) + (user.profitUsdt || 0);
 
-      const letter = LEVEL_COMMISSION_RATES[Math.min(depth - 1, 19)]?.letter || 'A';
+      // LOCAL Network Level = the relative depth inside THIS member's own tree
+      // (root = Level 1, direct downline = Level 2, ...), capped at 20. This is
+      // exactly the depth the 20-layer commission engine uses. The member's
+      // GLOBAL Position (their seat in the whole system, A..Z, uncapped) is
+      // carried separately and is NEVER used as the local depth here.
+      const nodeLevelNumber = Math.min(Math.max(depth, 1), MAX_LOCAL_NETWORK_LEVELS);
+      const letter = globalPositionLetterFromNumber(nodeLevelNumber);
+      const globalPositionNumber = resolveGlobalPositionNumber(user);
+      const globalPosition = globalPositionNumber > 0 ? globalPositionLetterFromNumber(globalPositionNumber) : '';
 
       const node: NetworkTreeNode = {
         id: user.id,
@@ -1679,7 +1906,9 @@ class DatabaseService {
         username: user.username,
         rank: user.rank,
         levelLetter: letter,
-        levelNumber: Math.min(depth, 20),
+        levelNumber: nodeLevelNumber,
+        globalPosition: globalPosition || undefined,
+        globalPositionNumber: globalPositionNumber > 0 ? globalPositionNumber : undefined,
         status: user.accountStatus === 'active' ? 'active' : 'inactive',
         networkSize: networkSize,
         directCount: directCount,
@@ -1772,21 +2001,26 @@ class DatabaseService {
     const activeNetworkCount = subtreeUsers.filter(u => u.accountStatus === 'active').length;
     const inactiveNetworkCount = totalNetworkCount - activeNetworkCount;
     
-    const networkProfitUsdt = subtreeUsers.reduce((acc, u) => acc + (u.profitUsdt || 0), 0) + (user.profitUsdt || 0);
-    const networkVolumeUsdt = subtreeUsers.reduce((acc, u) => acc + (u.volumeUsdt || 0), 0) + (user.volumeUsdt || 0);
-    
-    const rel20 = this.getRelative20LevelsForUser(user.id);
+    const users = this.getUsers();
+    const systemResult = computeSystemCommissions(users, this.buildEngineConfig());
+    const userComm = systemResult.users.get(user.id);
+    const rel20 = userComm?.network ?? this.getRelative20LevelsForUser(user.id);
     const tree = this.buildNetworkTree(user.id);
     
     const sponsorUser = this.getUserById(user.sponsorId);
     const placementParentUser = this.getUserById(user.placementParentId);
     const uplines = this.getUplineLineage(user.id);
 
-    const directBonus = directReferrals.reduce(
-      (acc, d) => acc + (d.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100),
-      0
-    );
-    const computedTotalEarnings = Math.round((rel20.totalCommissionUsdt + directBonus) * 100) / 100;
+    const computedTotalEarnings = userComm
+      ? round2(userComm.totalCommissionUsdt)
+      : round2(rel20.totalCommissionUsdt);
+
+    // "Network Profit" = the share of network copy-trade profit that actually accrues to THIS
+    // user (direct referral bonus + 20-level matrix + leadership pool) — based on eligible
+    // positive realized profit only. Never falls back to stale DB values over live calculation.
+    const networkProfitUsdt = computedTotalEarnings;
+    // "Network Capital" = capital circulating in the user's downline only (excludes own capital).
+    const networkVolumeUsdt = Math.round(subtreeUsers.reduce((acc, u) => acc + (u.volumeUsdt || 0), 0) * 100) / 100;
 
     return {
       user,
@@ -1799,12 +2033,13 @@ class DatabaseService {
       inactiveNetworkCount,
       networkProfitUsdt,
       networkVolumeUsdt,
-      totalEarningsUsdt: user.totalEarningsUsdt || computedTotalEarnings,
-      currentMonthEarningsUsdt: user.currentMonthEarningsUsdt || computedTotalEarnings,
+      totalEarningsUsdt: computedTotalEarnings,
+      currentMonthEarningsUsdt: computedTotalEarnings,
       relative20Levels: rel20,
       tree,
       sponsorUser,
       placementParentUser,
+      placementUser: placementParentUser,
       uplines
     };
   }
@@ -1864,24 +2099,20 @@ class DatabaseService {
 
     // Clean up stored login credentials and active session if this user was logged in
     try {
-      const rawCreds = localStorage.getItem('tgex_user_credentials');
-      if (rawCreds) {
-        const creds = JSON.parse(rawCreds);
-        if (creds && typeof creds === 'object') {
-          delete creds[target.email.toLowerCase()];
-          localStorage.setItem('tgex_user_credentials', JSON.stringify(creds));
-        }
+      const creds = getDoc<Record<string, any>>('user_credentials', {});
+      if (creds && typeof creds === 'object' && creds[target.email.toLowerCase()]) {
+        delete creds[target.email.toLowerCase()];
+        setDoc('user_credentials', creds);
       }
-      const rawSession = localStorage.getItem('tgex_auth_session');
-      if (rawSession) {
-        const session = JSON.parse(rawSession);
-        if (
-          session?.user?.email?.toLowerCase() === target.email.toLowerCase() ||
-          session?.user?.id === target.id
-        ) {
-          localStorage.removeItem('tgex_auth_session');
-        }
+      const session = getDoc<any>('auth_session', null);
+      if (
+        session?.user?.email?.toLowerCase() === target.email.toLowerCase() ||
+        session?.user?.id === target.id
+      ) {
+        setDoc('auth_session', null);
       }
+      // Clear this user's session on every browser profile, not just the shared key.
+      clearSessionsForUser(target.email, target.id);
     } catch (e) {
       console.error('Failed to clean up auth artifacts for deleted user', e);
     }
@@ -1907,7 +2138,7 @@ class DatabaseService {
     return users.map(u => {
       const directs = users.filter(c => c.sponsorId === u.id).length;
       const subtree = this.getSubtreeUsers(u.id);
-      const activeCount = subtree.filter(s => s.accountStatus === 'active' && s.kycStatus === 'approved').length;
+      const activeCount = subtree.filter(s => defaultIsEligible(s)).length;
       const totalProfit = subtree.reduce((acc, s) => acc + (s.profitUsdt || 0), 0) + (u.profitUsdt || 0);
       const relData = this.getRelative20LevelsForUser(u.id);
 
@@ -1928,7 +2159,6 @@ class DatabaseService {
         placementId: u.placementParentId,
         rank: u.rank,
         level: u.level,
-        kycStatus: u.kycStatus,
         accountStatus: mappedAccountStatus,
         networkSize: subtree.length,
         activeUsers: activeCount,
@@ -1941,10 +2171,15 @@ class DatabaseService {
         walletAddress: u.walletAddress,
         accountMode: u.accountMode || 'live',
         callexDepositsUsdt: u.callexDepositsUsdt ?? u.volumeUsdt ?? 0,
-        callexCopyProfitUsdt: u.callexCopyProfitUsdt ?? u.profitUsdt ?? 0,
+        callexCopyProfitUsdt: u.callexCumulativeProfitUsdt ?? u.callexCopyProfitUsdt ?? 0,
+        callexWeekProfitUsdt: u.callexWeekProfitUsdt ?? u.profitUsdt ?? 0,
+        callexWeekKey: u.callexWeekKey ?? null,
+        callexWeeklyProfitUsdt: u.callexWeeklyProfitUsdt ?? 0,
         callexTotalBalanceUsdt: u.callexTotalBalanceUsdt ?? ((u.volumeUsdt || 0) + (u.profitUsdt || 0)),
         callexSyncedAt: u.callexSyncedAt,
         callexRegistered: u.callexRegistered,
+        callexSyncStatus: u.callexSyncStatus ?? null,
+        callexPendingReviewProfitUsdt: u.callexPendingReviewProfitUsdt ?? 0,
         levelBreakdown: relData.levels.map(l => ({
           levelLetter: l.letter,
           levelNumber: l.levelNumber,
@@ -1984,19 +2219,63 @@ class DatabaseService {
     }
 
     const deposits = Math.round((Number(summary.total_deposits) || 0) * 100) / 100;
-    const copyProfit = Math.round((Number(summary.total_copytrade_profit) || 0) * 100) / 100;
+    const cumulativeNow = Math.round((Number(summary.total_copytrade_profit) || 0) * 100) / 100;
     const totalBalance =
       summary.total_balance !== undefined
         ? Math.round((Number(summary.total_balance) || 0) * 100) / 100
-        : Math.round((deposits + copyProfit) * 100) / 100;
+        : Math.round((deposits + cumulativeNow) * 100) / 100;
+
+    const periodKey = settlementPeriodKey();
+    const boundary = classifyPeriodBoundary(users[idx].callexLastPeriodKey, periodKey);
+    const { periodProfit: computedPeriodProfit, prevCumulative } = computePeriodProfit(
+      cumulativeNow,
+      users[idx].callexPrevCumulativeUsdt ?? users[idx].callexCumulativeProfitUsdt ?? 0,
+      users[idx].callexWeekProfitUsdt ?? 0,
+      users[idx].callexLastPeriodKey,
+      periodKey
+    );
+
+    // Boundary handling mirrors the server: a 'gap' (unknown cross-month delta) is
+    // held out of the period instead of being silently attributed to this month.
+    const prevBase = users[idx].callexPrevCumulativeUsdt ?? users[idx].callexCumulativeProfitUsdt ?? 0;
+    let periodProfit = computedPeriodProfit;
+    let pendingReview = Math.round((users[idx].callexPendingReviewProfitUsdt || 0) * 100) / 100;
+    let syncStatus = boundary === 'same' ? 'ok' : boundary; // 'initial' | 'carryover'
+    if (boundary === 'gap') {
+      const rawDelta = Math.max(0, Math.round((cumulativeNow - Math.max(0, Math.round(prevBase * 100) / 100)) * 100) / 100);
+      periodProfit = 0;
+      pendingReview = Math.round((pendingReview + rawDelta) * 100) / 100;
+      syncStatus = 'gap_review';
+    }
+
+    // Weekly "سود هفته" = cumulative now − cumulative at the last WEEKLY sync.
+    // Kept SEPARATE from the monthly commission basis so the admin can fire the
+    // sync every week; within the same week the advanced previous cumulative makes
+    // the delta 0, so re-pressing the button never double-counts.
+    const weekKey = settlementWeekKey();
+    const { periodProfit: weeklyProfit } = computePeriodProfit(
+      cumulativeNow,
+      users[idx].callexPrevCumulativeUsdt ?? users[idx].callexCumulativeProfitUsdt ?? 0,
+      users[idx].callexWeeklyProfitUsdt ?? 0,
+      users[idx].callexWeekKey,
+      weekKey
+    );
 
     users[idx] = {
       ...users[idx],
       accountMode: 'live',
       volumeUsdt: deposits,
-      profitUsdt: copyProfit,
+      profitUsdt: periodProfit,
       callexDepositsUsdt: deposits,
-      callexCopyProfitUsdt: copyProfit,
+      callexCopyProfitUsdt: cumulativeNow,
+      callexCumulativeProfitUsdt: cumulativeNow,
+      callexWeekProfitUsdt: periodProfit,
+      callexWeekKey: weekKey,
+      callexWeeklyProfitUsdt: weeklyProfit,
+      callexPrevCumulativeUsdt: prevCumulative,
+      callexLastPeriodKey: periodKey,
+      callexSyncStatus: syncStatus,
+      callexPendingReviewProfitUsdt: pendingReview,
       callexTotalBalanceUsdt: totalBalance,
       callexSyncedAt: summary.syncedAt || new Date().toISOString(),
       callexRegistered: summary.registered ?? false
@@ -2004,6 +2283,7 @@ class DatabaseService {
 
     this.saveUsers(users);
     this.recalculateAllNetworkEarnings();
+    this.syncServerRecalculate();
     return this.getUserByEmail(cleanEmail) || users[idx];
   }
 
@@ -2015,9 +2295,12 @@ class DatabaseService {
     results: Array<{
       email: string;
       registered?: boolean;
+      total_deposits?: number;
+      total_copytrade_profit?: number;
+      total_balance?: number;
       data?: {
-        total_deposits: number;
-        total_copytrade_profit: number;
+        total_deposits?: number;
+        total_copytrade_profit?: number;
         total_balance?: number;
       };
       syncedAt?: string;
@@ -2035,20 +2318,62 @@ class DatabaseService {
       if (idx === undefined) continue;
       if (users[idx].accountMode === 'test') continue;
 
-      const deposits = Math.round((Number(item.data?.total_deposits) || 0) * 100) / 100;
-      const copyProfit = Math.round((Number(item.data?.total_copytrade_profit) || 0) * 100) / 100;
+      const rawDeposits = item.total_deposits ?? item.data?.total_deposits;
+      const rawCumulative = item.total_copytrade_profit ?? item.data?.total_copytrade_profit;
+      const rawBalance = item.total_balance ?? item.data?.total_balance;
+      const deposits = Math.round((Number(rawDeposits) || 0) * 100) / 100;
+      const cumulativeNow = Math.round((Number(rawCumulative) || 0) * 100) / 100;
       const totalBalance =
-        item.data?.total_balance !== undefined
-          ? Math.round((Number(item.data.total_balance) || 0) * 100) / 100
-          : Math.round((deposits + copyProfit) * 100) / 100;
+        rawBalance !== undefined
+          ? Math.round((Number(rawBalance) || 0) * 100) / 100
+          : Math.round((deposits + cumulativeNow) * 100) / 100;
+
+      const periodKey = settlementPeriodKey();
+      const boundary = classifyPeriodBoundary(users[idx].callexLastPeriodKey, periodKey);
+      const { periodProfit: computedPeriodProfit, prevCumulative } = computePeriodProfit(
+        cumulativeNow,
+        users[idx].callexPrevCumulativeUsdt ?? users[idx].callexCumulativeProfitUsdt ?? 0,
+        users[idx].callexWeekProfitUsdt ?? 0,
+        users[idx].callexLastPeriodKey,
+        periodKey
+      );
+
+      const prevBase = users[idx].callexPrevCumulativeUsdt ?? users[idx].callexCumulativeProfitUsdt ?? 0;
+      let periodProfit = computedPeriodProfit;
+      let pendingReview = Math.round((users[idx].callexPendingReviewProfitUsdt || 0) * 100) / 100;
+      let syncStatus = boundary === 'same' ? 'ok' : boundary; // 'initial' | 'carryover'
+      if (boundary === 'gap') {
+        const rawDelta = Math.max(0, Math.round((cumulativeNow - Math.max(0, Math.round(prevBase * 100) / 100)) * 100) / 100);
+        periodProfit = 0;
+        pendingReview = Math.round((pendingReview + rawDelta) * 100) / 100;
+        syncStatus = 'gap_review';
+      }
+
+      // Weekly "سود هفته" (see applyCallexSummary): independent weekly delta.
+      const weekKey = settlementWeekKey();
+      const { periodProfit: weeklyProfit } = computePeriodProfit(
+        cumulativeNow,
+        users[idx].callexPrevCumulativeUsdt ?? users[idx].callexCumulativeProfitUsdt ?? 0,
+        users[idx].callexWeeklyProfitUsdt ?? 0,
+        users[idx].callexWeekKey,
+        weekKey
+      );
 
       users[idx] = {
         ...users[idx],
         accountMode: 'live',
         volumeUsdt: deposits,
-        profitUsdt: copyProfit,
+        profitUsdt: periodProfit,
         callexDepositsUsdt: deposits,
-        callexCopyProfitUsdt: copyProfit,
+        callexCopyProfitUsdt: cumulativeNow,
+        callexCumulativeProfitUsdt: cumulativeNow,
+        callexWeekProfitUsdt: periodProfit,
+        callexWeekKey: weekKey,
+        callexWeeklyProfitUsdt: weeklyProfit,
+        callexPrevCumulativeUsdt: prevCumulative,
+        callexLastPeriodKey: periodKey,
+        callexSyncStatus: syncStatus,
+        callexPendingReviewProfitUsdt: pendingReview,
         callexTotalBalanceUsdt: totalBalance,
         callexSyncedAt: item.syncedAt || new Date().toISOString(),
         callexRegistered: item.registered ?? false
@@ -2059,23 +2384,64 @@ class DatabaseService {
     if (updatedCount > 0) {
       this.saveUsers(users);
       this.recalculateAllNetworkEarnings();
+      this.syncServerRecalculate();
     }
     return updatedCount;
   }
 
   /**
-   * Recalculates 20-level matrix + direct sponsor commissions for every user from live copy-trade profit
+   * ماده ۱۸ (مرز دوره): an admin decision on a held-out cross-month Callex delta
+   * (sync status 'gap_review'). 'accept' attributes the pending amount to the
+   * CURRENT monthly period and recalculates; 'dismiss' clears it without
+   * attributing it. Both reset the sync status to 'ok'. The authoritative
+   * decision is persisted server-side; this keeps the local cache in step.
+   */
+  resolveCallexPendingReview(email: string, action: 'accept' | 'dismiss'): DbUserEntity | null {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) return null;
+    const users = this.getUsers();
+    const idx = users.findIndex(u => u.email.toLowerCase() === cleanEmail);
+    if (idx === -1) return null;
+
+    const pending = Math.round((users[idx].callexPendingReviewProfitUsdt || 0) * 100) / 100;
+    const periodKey = settlementPeriodKey();
+
+    if (action === 'accept') {
+      const newPeriodProfit = Math.round(((users[idx].callexWeekProfitUsdt || 0) + pending) * 100) / 100;
+      users[idx] = {
+        ...users[idx],
+        profitUsdt: newPeriodProfit,
+        callexWeekProfitUsdt: newPeriodProfit,
+        callexPendingReviewProfitUsdt: 0,
+        callexSyncStatus: 'ok',
+        callexLastPeriodKey: periodKey
+      };
+    } else {
+      users[idx] = {
+        ...users[idx],
+        callexPendingReviewProfitUsdt: 0,
+        callexSyncStatus: 'ok'
+      };
+    }
+
+    this.saveUsers(users);
+    this.recalculateAllNetworkEarnings();
+    if (_cache.hydrated) void dbClient.resolveCallexPending(cleanEmail, action);
+    this.syncServerRecalculate();
+    return this.getUserByEmail(cleanEmail) || users[idx];
+  }
+
+  /**
+   * Recalculates direct + 20-level matrix + leadership-pool commissions for
+   * every user from live copy-trade profit. Delegates to the shared pure engine
+   * so the browser cache can never diverge from the server ledger.
    */
   recalculateAllNetworkEarnings(): void {
     const users = this.getUsers();
+    const result = computeSystemCommissions(users, this.buildEngineConfig());
     const updated = users.map(u => {
-      const rel20 = this.getRelative20LevelsForUser(u.id);
-      const directs = this.getDirectReferrals(u.id);
-      const directBonus = directs.reduce(
-        (acc, d) => acc + (d.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100),
-        0
-      );
-      const totalEarnings = Math.round((rel20.totalCommissionUsdt + directBonus) * 100) / 100;
+      const c = result.users.get(u.id);
+      const totalEarnings = c ? c.totalCommissionUsdt : 0;
       return {
         ...u,
         totalEarningsUsdt: totalEarnings,
@@ -2083,6 +2449,19 @@ class DatabaseService {
       };
     });
     this.saveUsers(updated);
+  }
+
+  /**
+   * Admin "branch & network earnings" table. For every member it reports who
+   * they sit under (sponsor + placement branch), their branch depth, direct
+   * referrals, subtree size, and the commission they earn FROM the network —
+   * computed by the SAME shared engine that writes the ledger, so the numbers
+   * are consistent with `totalEarningsUsdt` and the commission report.
+   */
+  getNetworkEarningsTable(): NetworkEarningsRow[] {
+    const users = this.getUsers();
+    const result = computeSystemCommissions(users, this.buildEngineConfig());
+    return buildNetworkEarningsRows(users, result);
   }
 
   /**
@@ -2112,50 +2491,44 @@ class DatabaseService {
 
     this.saveUsers(users);
     this.recalculateAllNetworkEarnings();
+    this.syncServerRecalculate();
     return this.getUserByEmail(cleanEmail) || users[idx];
   }
 
   getDirectReferralsForDashboard(userId: string): DirectReferralUser[] {
+    const owner = this.getUserById(userId);
+    const ownerEligible = owner ? defaultIsEligible(owner) : false;
     const directs = this.getDirectReferrals(userId);
-    return directs.map(d => ({
-      id: d.id,
-      email: d.email,
-      name: d.fullName,
-      joinDate: d.registrationDate.split(' ')[0],
-      kycStatus: d.kycStatus,
-      level: d.level,
-      volumeUsdt: d.volumeUsdt,
-      commissionEarnedUsdt: Math.round((d.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100) * 100) / 100,
-      isActive: d.accountStatus === 'active'
-    }));
+    return directs.map(d => {
+      const eligible = ownerEligible && defaultIsEligible(d);
+      const baseProfit = eligible ? commissionableProfit(d) : 0;
+      return {
+        id: d.id,
+        email: d.email,
+        name: d.fullName,
+        joinDate: d.registrationDate.split(' ')[0],
+        level: d.level,
+        volumeUsdt: d.volumeUsdt,
+        commissionEarnedUsdt: round2(baseProfit * (DIRECT_REFERRAL_BONUS_PERCENT / 100)),
+        isActive: defaultIsEligible(d)
+      };
+    });
   }
 
   // ==========================================
   // Withdrawal Requests Management
   // ==========================================
   getWithdrawalRequests(): WithdrawalRequest[] {
-    try {
-      const stored = localStorage.getItem(STORAGE_WITHDRAWALS_KEY);
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
-        }
-      }
-    } catch (e) {
-      console.error('Failed to load withdrawal requests from localStorage', e);
-    }
-    this.saveWithdrawalRequests(SEED_WITHDRAWAL_REQUESTS);
+    if (_cache.hydrated) return _cache.withdrawals;
     return SEED_WITHDRAWAL_REQUESTS;
   }
 
   saveWithdrawalRequests(requests: WithdrawalRequest[]): void {
-    try {
-      localStorage.setItem(STORAGE_WITHDRAWALS_KEY, JSON.stringify(requests));
+    _cache.withdrawals = requests;
+    if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('tgex_withdrawals_updated'));
-    } catch (e) {
-      console.error('Failed to save withdrawal requests', e);
     }
+    if (_cache.hydrated) void dbClient.pushWithdrawals(requests);
   }
 
   addWithdrawalRequest(req: {
@@ -2195,7 +2568,7 @@ class DatabaseService {
     requests[idx].status = 'approved';
     requests[idx].reviewedByAdminEmail = adminEmail;
     requests[idx].reviewedAtPersian = getPersianDateTimeNow();
-    requests[idx].txHash = txHash || '0x' + Math.random().toString(16).substring(2, 10) + '...' + Math.random().toString(16).substring(2, 6);
+    requests[idx].txHash = txHash || '';
     this.saveWithdrawalRequests(requests);
     return true;
   }
@@ -2286,7 +2659,6 @@ CREATE TABLE \`users\` (
   \`placement_side\` ENUM('left','center','right') NOT NULL DEFAULT 'left' COMMENT 'Hybrid Branch Side',
   \`rank\` VARCHAR(50) NOT NULL DEFAULT 'Member' COMMENT 'Organizational Rank Title',
   \`level\` VARCHAR(50) NOT NULL DEFAULT 'سطح ۱ (Level A)' COMMENT 'Current Hybrid Level',
-  \`kyc_status\` ENUM('not_submitted','pending','approved','rejected') NOT NULL DEFAULT 'not_submitted',
   \`account_status\` ENUM('active','suspended','pending') NOT NULL DEFAULT 'active',
   \`volume_usdt\` DECIMAL(14,2) NOT NULL DEFAULT 0.00 COMMENT 'Trading volume in USDT',
   \`profit_usdt\` DECIMAL(14,2) NOT NULL DEFAULT 0.00 COMMENT 'Generated profit in USDT',
@@ -2302,7 +2674,6 @@ CREATE TABLE \`users\` (
   UNIQUE KEY \`idx_email\` (\`email\`),
   KEY \`idx_sponsor\` (\`sponsor_id\`),
   KEY \`idx_placement\` (\`placement_parent_id\`),
-  KEY \`idx_kyc\` (\`kyc_status\`),
   KEY \`idx_status\` (\`account_status\`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Core user accounts & hybrid system placement table';
 
@@ -2323,7 +2694,7 @@ CREATE TABLE \`hybrid_levels_config\` (
 -- Seed 20 Levels Commission Config
 -- -------------------------------------------------------
 INSERT INTO \`hybrid_levels_config\` (\`level_number\`, \`letter\`, \`commission_rate_percent\`, \`tier_group\`, \`qualification_desc\`) VALUES
-(1, 'A', 3.00, 'پایه‌ای (Foundation)', '۱ معرف مستقیم با احراز هویت'),
+(1, 'A', 3.00, 'پایه‌ای (Foundation)', '۱ معرف مستقیم فعال'),
 (2, 'B', 2.00, 'پایه‌ای (Foundation)', '۲ معرف مستقیم'),
 (3, 'C', 1.60, 'پایه‌ای (Foundation)', '۳ معرف مستقیم فعال'),
 (4, 'D', 1.20, 'پایه‌ای (Foundation)', '۵ معرف مستقیم'),
@@ -2350,7 +2721,7 @@ INSERT INTO \`hybrid_levels_config\` (\`level_number\`, \`letter\`, \`commission
 INSERT INTO \`users\` (
   \`id\`, \`full_name\`, \`username\`, \`email\`, \`phone\`, \`sponsor_id\`, \`sponsor_name\`,
   \`placement_parent_id\`, \`placement_name\`, \`placement_side\`, \`rank\`, \`level\`,
-  \`kyc_status\`, \`account_status\`, \`volume_usdt\`, \`profit_usdt\`, \`total_earnings_usdt\`,
+  \`account_status\`, \`volume_usdt\`, \`profit_usdt\`, \`total_earnings_usdt\`,
   \`current_month_earnings_usdt\`, \`wallet_address\`, \`two_factor_enabled\`, \`country\`,
   \`registration_date\`, \`last_login\`
 ) VALUES
@@ -2358,7 +2729,7 @@ INSERT INTO \`users\` (
 
     const userRows = users.map(u => {
       const esc = (s?: string) => s ? `'${s.replace(/'/g, "\\'")}'` : 'NULL';
-      return `(${esc(u.id)}, ${esc(u.fullName)}, ${esc(u.username)}, ${esc(u.email)}, ${esc(u.phone)}, ${esc(u.sponsorId)}, ${esc(u.sponsorName)}, ${esc(u.placementParentId)}, ${esc(u.placementName)}, '${u.placementSide}', ${esc(u.rank)}, ${esc(u.level)}, '${u.kycStatus}', '${u.accountStatus}', ${(u.volumeUsdt || 0).toFixed(2)}, ${(u.profitUsdt || 0).toFixed(2)}, ${(u.totalEarningsUsdt || 0).toFixed(2)}, ${(u.currentMonthEarningsUsdt || 0).toFixed(2)}, ${esc(u.walletAddress)}, ${u.twoFactorEnabled ? 1 : 0}, ${esc(u.country)}, '${u.registrationDate}', '${u.lastLogin}')`;
+      return `(${esc(u.id)}, ${esc(u.fullName)}, ${esc(u.username)}, ${esc(u.email)}, ${esc(u.phone)}, ${esc(u.sponsorId)}, ${esc(u.sponsorName)}, ${esc(u.placementParentId)}, ${esc(u.placementName)}, '${u.placementSide}', ${esc(u.rank)}, ${esc(u.level)}, '${u.accountStatus}', ${(u.volumeUsdt || 0).toFixed(2)}, ${(u.profitUsdt || 0).toFixed(2)}, ${(u.totalEarningsUsdt || 0).toFixed(2)}, ${(u.currentMonthEarningsUsdt || 0).toFixed(2)}, ${esc(u.walletAddress)}, ${u.twoFactorEnabled ? 1 : 0}, ${esc(u.country)}, '${u.registrationDate}', '${u.lastLogin}')`;
     }).join(',\n');
 
     sql += userRows + ';\n\nSET FOREIGN_KEY_CHECKS = 1;\n-- End of Export Script\n';

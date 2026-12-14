@@ -4,7 +4,7 @@
  * and optionally remove the guarded block in RegisterPage.tsx.
  */
 export const PLATFORM_MODE_CONFIG = {
-  ENABLE_SIGNUP_TEST_MODE: true,
+  ENABLE_SIGNUP_TEST_MODE: false,
   DEFAULT_ACCOUNT_MODE: 'live' as 'live' | 'test',
   CALLEX_PROXY_STATUS_URL: '/api/exchange/status',
   CALLEX_PROXY_SUMMARY_URL: '/api/exchange/user-summary',

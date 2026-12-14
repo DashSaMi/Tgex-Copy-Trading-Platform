@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { SupportTicket, TicketMessage } from '../../types';
 import { ticketService } from '../../services/ticketService';
 import { 
@@ -15,7 +15,9 @@ import {
   CheckCircle2,
   X,
   Mail,
-  UserCheck
+  UserCheck,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 export const AdminTicketsPage: React.FC = () => {
@@ -32,6 +34,10 @@ export const AdminTicketsPage: React.FC = () => {
   
   // Zoom image URL
   const [previewImage, setPreviewImage] = useState<string | null>(null);
+
+  // Pagination (10 items per page)
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const PAGE_SIZE = 10;
 
   const fetchTickets = () => {
     const all = ticketService.getAllTickets();
@@ -83,7 +89,7 @@ export const AdminTicketsPage: React.FC = () => {
   };
 
   // Filter logic
-  const filteredTickets = tickets.filter(t => {
+  const filteredTickets = useMemo(() => tickets.filter(t => {
     const matchesSearch = 
       t.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
       t.userFullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -94,7 +100,15 @@ export const AdminTicketsPage: React.FC = () => {
     const matchesCategory = categoryFilter === 'all' || t.category === categoryFilter;
 
     return matchesSearch && matchesStatus && matchesCategory;
-  });
+  }), [tickets, searchQuery, statusFilter, categoryFilter]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, statusFilter, categoryFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredTickets.length / PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedTickets = filteredTickets.slice((safeCurrentPage - 1) * PAGE_SIZE, safeCurrentPage * PAGE_SIZE);
 
   return (
     <div className="space-y-6" dir="rtl">
@@ -174,7 +188,7 @@ export const AdminTicketsPage: React.FC = () => {
               <div className="text-xs font-bold text-slate-400">تیکتی پیدا نشد</div>
             </div>
           ) : (
-            filteredTickets.map((t) => {
+            paginatedTickets.map((t) => {
               const isSelected = selectedTicket?.id === t.id;
               return (
                 <button
@@ -220,6 +234,49 @@ export const AdminTicketsPage: React.FC = () => {
                 </button>
               );
             })
+          )}
+
+          {/* Pagination Bar (10 items per page) */}
+          {filteredTickets.length > 0 && (
+            <div className="px-3 py-3 bg-slate-950/90 border border-white/10 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400">
+              <div>
+                نمایش {(safeCurrentPage - 1) * PAGE_SIZE + 1} تا {Math.min(safeCurrentPage * PAGE_SIZE, filteredTickets.length)} از {filteredTickets.length} تیکت
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeCurrentPage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                  <span>قبلی</span>
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => (
+                  <button
+                    key={pageNum}
+                    type="button"
+                    onClick={() => setCurrentPage(pageNum)}
+                    className={`w-8 h-8 rounded-lg font-mono font-bold text-xs transition cursor-pointer ${
+                      pageNum === safeCurrentPage
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-900 border border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {pageNum}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={safeCurrentPage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-slate-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+                >
+                  <span>بعدی</span>
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
           )}
         </div>
 
@@ -281,6 +338,7 @@ export const AdminTicketsPage: React.FC = () => {
                         className="relative rounded-xl overflow-hidden border border-white/10 bg-slate-950 max-w-[240px] h-36 block hover:opacity-85 transition cursor-zoom-in"
                       >
                         <img 
+                          loading="lazy"
                           src={selectedTicket.imageUrl} 
                           alt="User upload" 
                           className="w-full h-full object-cover" 
@@ -388,6 +446,7 @@ export const AdminTicketsPage: React.FC = () => {
               <X className="w-5 h-5" />
             </button>
             <img 
+              loading="lazy"
               src={previewImage} 
               alt="Attachment Full View" 
               className="max-h-[85vh] object-contain rounded-2xl mx-auto shadow-2xl" 

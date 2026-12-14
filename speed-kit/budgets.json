@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "updated": "2026-12-13",
+  "notes": [
+    "Thresholds are regression guards, not aspirations. They sit slightly above the",
+    "current measured values so `npm run check` stays green, and they fail loudly when",
+    "a change makes the site meaningfully heavier. Tighten them deliberately."
+  ],
+  "offline": {
+    "maxSingleAssetBytes": 450000,
+    "maxSingleBuildFileBytes": 700000,
+    "maxTotalBuildBytes": 6000000,
+    "initialPayloadBytes": 1100000,
+    "initialPayloadCompressedBytes": 320000,
+    "minCompressionSavingRatio": 0.30,
+    "precompressMinBytes": 1024
+  },
+  "live": {
+    "ttfbMs": 1200,
+    "htmlTransferBytes": 120000,
+    "totalTransferBytes": 1500000,
+    "requestCount": 45,
+    "assetTtfbMs": 1500,
+    "maxLargestAssetTransferBytes": 400000,
+    "requireContentEncoding": true,
+    "requireImmutableCacheOnHashedAssets": true
+  }
+}

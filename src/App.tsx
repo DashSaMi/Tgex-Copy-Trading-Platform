@@ -8,34 +8,34 @@ import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { LanguageLoadingOverlay } from './components/LanguageLoadingOverlay';
 
 // Pages
+// HomePage stays eager for a fast first paint; every other route is code-split
+// via React.lazy so the initial bundle only ships what the landing page needs.
 import { HomePage } from './components/pages/HomePage';
-import { AboutPage } from './components/pages/AboutPage';
-import { LevelsPage } from './components/pages/LevelsPage';
-import { RanksPage } from './components/pages/RanksPage';
-import { FaqPage } from './components/pages/FaqPage';
-import { BlogPage } from './components/pages/BlogPage';
-import { BlogDetailPage } from './components/pages/BlogDetailPage';
-import { TermsPage } from './components/pages/TermsPage';
-import { PrivacyPage } from './components/pages/PrivacyPage';
-import { RiskDisclosurePage } from './components/pages/RiskDisclosurePage';
 
-// Authentication Pages
-import { LoginPage } from './components/auth/LoginPage';
-import { RegisterPage } from './components/auth/RegisterPage';
-import { VerifyEmailPage } from './components/auth/VerifyEmailPage';
-import { ForgotPasswordPage } from './components/auth/ForgotPasswordPage';
-import { ResetPasswordPage } from './components/auth/ResetPasswordPage';
-import { AuthFlowDiagram } from './components/auth/AuthFlowDiagram';
+// Public Pages (lazy)
+const AboutPage = lazy(() => import('./components/pages/AboutPage').then((m) => ({ default: m.AboutPage })));
+const RanksPage = lazy(() => import('./components/pages/RanksPage').then((m) => ({ default: m.RanksPage })));
+const FaqPage = lazy(() => import('./components/pages/FaqPage').then((m) => ({ default: m.FaqPage })));
+const BlogPage = lazy(() => import('./components/pages/BlogPage').then((m) => ({ default: m.BlogPage })));
+const BlogDetailPage = lazy(() => import('./components/pages/BlogDetailPage').then((m) => ({ default: m.BlogDetailPage })));
+const TermsPage = lazy(() => import('./components/pages/TermsPage').then((m) => ({ default: m.TermsPage })));
+const PrivacyPage = lazy(() => import('./components/pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
+const RiskDisclosurePage = lazy(() => import('./components/pages/RiskDisclosurePage').then((m) => ({ default: m.RiskDisclosurePage })));
 
-// Dashboard & KYC & Dedicated Pages
-import { UserDashboard } from './components/dashboard/UserDashboard';
-import { UserNetworkPage } from './components/network/UserNetworkPage';
-import { TwentyLevelsPage } from './components/levels/TwentyLevelsPage';
-import { UserEarningsPage } from './components/earnings/UserEarningsPage';
-import { UserRankPage } from './components/rank/UserRankPage';
-import { KycAdminPanel } from './components/kyc/KycAdminPanel';
-import { AdCanvasPage } from './components/dashboard/AdCanvasPage';
+// Authentication Pages (lazy)
+const LoginPage = lazy(() => import('./components/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
+const RegisterPage = lazy(() => import('./components/auth/RegisterPage').then((m) => ({ default: m.RegisterPage })));
+const VerifyEmailPage = lazy(() => import('./components/auth/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage })));
+const ForgotPasswordPage = lazy(() => import('./components/auth/ForgotPasswordPage').then((m) => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazy(() => import('./components/auth/ResetPasswordPage').then((m) => ({ default: m.ResetPasswordPage })));
+const AuthFlowDiagram = lazy(() => import('./components/auth/AuthFlowDiagram').then((m) => ({ default: m.AuthFlowDiagram })));
+
+// Dashboard & Dedicated Pages (lazy)
+const UserDashboard = lazy(() => import('./components/dashboard/UserDashboard').then((m) => ({ default: m.UserDashboard })));
+const TwentyLevelsPage = lazy(() => import('./components/levels/TwentyLevelsPage').then((m) => ({ default: m.TwentyLevelsPage })));
+const AdCanvasPage = lazy(() => import('./components/dashboard/AdCanvasPage').then((m) => ({ default: m.AdCanvasPage })));
 import { adminAuthService } from './services/adminAuthService';
+import { hydrateDatabase, isDatabaseHydrated } from './services/db/databaseService';
 import { useCmsContent } from './services/cmsService';
 import { seoService } from './services/seoService';
 import { Megaphone, ArrowLeft, ArrowRight } from 'lucide-react';
@@ -45,6 +45,22 @@ const AdminLayout = lazy(() => import('./components/admin/AdminLayout').then((m)
 const AdminLoginPage = lazy(() => import('./components/admin/AdminLoginPage').then((m) => ({ default: m.AdminLoginPage })));
 
 const SECRET_ADMIN_LOGIN_PATH = 'cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login';
+
+const PUBLIC_FAST_PAGES = new Set<PageId>([
+  'home',
+  'about',
+  'blog',
+  'blog-detail',
+  'copy-trading',
+  'levels',
+  'ranks',
+  'faq',
+  'contact',
+  'support',
+  'terms',
+  'privacy',
+  'risk',
+]);
 
 const resolveRouteFromPathname = (pathname: string): { page: PageId; blogSlug?: string; shouldReplaceHome?: boolean } => {
   const cleanPath = pathname.replace(/^\/+|\/+$/g, '');
@@ -65,24 +81,50 @@ const resolveRouteFromPathname = (pathname: string): { page: PageId; blogSlug?: 
 function AppContent() {
   const { language, dir, t } = useLanguage();
   const cms = useCmsContent();
-  const [currentPage, setCurrentPage] = useState<PageId>('home');
+  const [currentPage, setCurrentPage] = useState<PageId>(() => resolveRouteFromPathname(window.location.pathname).page);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [pendingEmail, setPendingEmail] = useState<string>('');
   const [referralCode, setReferralCode] = useState<string>('DX-482917');
-  const [selectedBlogSlug, setSelectedBlogSlug] = useState<string>('complete-guide-to-20-level-matrix-rewards');
+  const [selectedBlogSlug, setSelectedBlogSlug] = useState<string>(
+    () => resolveRouteFromPathname(window.location.pathname).blogSlug || 'complete-guide-to-20-level-matrix-rewards'
+  );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [sharedAdUserId, setSharedAdUserId] = useState<string | null>(null);
   const [dashboardInitialTab, setDashboardInitialTab] = useState<DashboardTab>('overview');
   const [authTransitionDir, setAuthTransitionDir] = useState<number>(0);
+  const [dbReady, setDbReady] = useState<boolean>(() => isDatabaseHydrated());
+
+  // Hydrate the in-memory mirror from the server SQL store before rendering.
+  useEffect(() => {
+    if (isDatabaseHydrated()) {
+      setDbReady(true);
+      return;
+    }
+    let cancelled = false;
+    hydrateDatabase()
+      .catch((e) => console.warn('[db] hydration failed, using fallback', e))
+      .finally(() => {
+        if (!cancelled) setDbReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Restore the persisted login session AFTER the SQL snapshot is hydrated.
+  // getCurrentSession() reads the docStore, which is empty until hydration
+  // completes, so this must depend on dbReady (otherwise a fresh page load
+  // would always appear logged out).
+  useEffect(() => {
+    if (!dbReady) return;
+    const session = authService.getCurrentSession();
+    if (session && session.user) {
+      setCurrentUser((prev) => prev || session.user);
+    }
+  }, [dbReady]);
 
   // Initialize session and URL params
   useEffect(() => {
-    // Check local session
-    const session = authService.getCurrentSession();
-    if (session && session.user) {
-      setCurrentUser(session.user);
-    }
-
     // Set initial page from path
     const initialRoute = resolveRouteFromPathname(window.location.pathname);
     setCurrentPage(initialRoute.page);
@@ -253,6 +295,19 @@ function AppContent() {
     handleNavigate('home');
   };
 
+  // Marketing pages paint immediately. Login, dashboard, and admin wait for the SQL snapshot
+  // because those screens read the hydrated user store.
+  if (!dbReady && !PUBLIC_FAST_PAGES.has(currentPage)) {
+    return (
+      <div className="fixed inset-0 z-[9998] bg-[#05070A] flex items-center justify-center" dir="ltr">
+        <div className="text-center space-y-3">
+          <div className="w-10 h-10 mx-auto rounded-full border-2 border-blue-500/30 border-t-cyan-400 animate-spin" />
+          <p className="text-xs font-mono text-slate-400">Syncing database…</p>
+        </div>
+      </div>
+    );
+  }
+
   const activeUser = currentUser || MOCK_USER_AUTHENTICATED;
   const isAdminRoute = currentPage === 'admin' || currentPage.startsWith('admin-');
 
@@ -277,7 +332,9 @@ function AppContent() {
             <span className="text-xs text-slate-500 font-mono">TGEX AdSpace # {sharedAdUserId}</span>
           </div>
 
-          <AdCanvasPage userId={sharedAdUserId} isPublicShared={true} />
+          <Suspense fallback={<div className="min-h-[40vh] flex items-center justify-center" dir="ltr"><div className="w-9 h-9 rounded-full border-2 border-blue-500/30 border-t-cyan-400 animate-spin" /></div>}>
+            <AdCanvasPage userId={sharedAdUserId} isPublicShared={true} />
+          </Suspense>
         </div>
       </div>
     );
@@ -381,6 +438,7 @@ function AppContent() {
 
       {/* Main Page Content Body */}
       <main className="flex-1 overflow-x-clip">
+        <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center" dir="ltr"><div className="w-9 h-9 rounded-full border-2 border-blue-500/30 border-t-cyan-400 animate-spin" /></div>}>
         <AnimatePresence
           mode="wait"
           custom={{ authDir: authTransitionDir, isRtl: dir === 'rtl' }}
@@ -508,18 +566,20 @@ function AppContent() {
             {currentPage === 'forgot-password' && (
               <ForgotPasswordPage
                 onNavigate={handleNavigate}
-                onResetLinkSent={(email) => {
-                  showToast(t('auth.forgot.success_msg').replace('{email}', email));
-                  handleNavigate('login');
+                onVerified={(email) => {
+                  setPendingEmail(email);
+                  handleNavigate('reset-password');
                 }}
               />
             )}
 
             {currentPage === 'reset-password' && (
               <ResetPasswordPage
+                email={pendingEmail}
                 onNavigate={handleNavigate}
                 onResetComplete={() => {
                   showToast(t('auth.reset.success_msg'));
+                  setPendingEmail('');
                   handleNavigate('login');
                 }}
               />
@@ -529,7 +589,7 @@ function AppContent() {
               <AuthFlowDiagram onNavigate={handleNavigate} />
             )}
 
-            {/* Dashboard & KYC Views */}
+            {/* Dashboard View */}
             {currentPage === 'dashboard' && (
               (currentUser || authService.getCurrentSession()?.user) ? (
                 <UserDashboard
@@ -552,33 +612,13 @@ function AppContent() {
               )
             )}
 
-            {currentPage === 'kyc' && (
-              (currentUser || authService.getCurrentSession()?.user) ? (
-                <UserDashboard
-                  user={currentUser || authService.getCurrentSession()!.user}
-                  onNavigatePage={handleNavigate}
-                  onLogout={handleLogout}
-                  onUserUpdate={(updated) => setCurrentUser(updated)}
-                  initialTab={dashboardInitialTab}
-                />
-              ) : (
-                <LoginPage
-                  onNavigate={handleNavigate}
-                  onLoginSuccess={handleLoginSuccess}
-                  currentUser={currentUser}
-                  onEmailVerificationNeeded={(email) => {
-                    setPendingEmail(email);
-                    handleNavigate('verify-email');
-                  }}
-                />
-              )
-            )}
 
             {(isAdminRoute || currentPage === 'admin-login') && !adminAuthService.isAuthenticated() && (
               <HomePage onNavigate={handleNavigate} />
             )}
           </motion.div>
         </AnimatePresence>
+        </Suspense>
       </main>
 
       {/* Global Footer */}

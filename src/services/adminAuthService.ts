@@ -3,6 +3,7 @@
 
 import { AdminRoleType, AdminTab } from '../types';
 import { adminService } from './adminService';
+import { getDoc, setDoc } from './db/docStore';
 
 export interface AdminAccount {
   id: string;
@@ -29,7 +30,7 @@ export interface AdminSession {
 }
 
 const STORAGE_ADMIN_SESSION_KEY = 'tgex_admin_secure_session_vault';
-const STORAGE_ADMIN_ACCOUNTS_KEY = 'tgex_admin_accounts_registry';
+const DOC_ADMIN_ACCOUNTS_KEY = 'admin_accounts_registry';
 
 // Role permissions matrix
 export const ROLE_PERMISSIONS: Record<AdminRoleType, { title: string; permissions: string[] }> = {
@@ -123,19 +124,12 @@ export class AdminAuthService {
   }
 
   private getStoredAccounts(): AdminAccount[] {
-    try {
-      const data = localStorage.getItem(STORAGE_ADMIN_ACCOUNTS_KEY);
-      if (data) return JSON.parse(data);
-    } catch {}
-    return [];
+    const data = getDoc<AdminAccount[] | null>(DOC_ADMIN_ACCOUNTS_KEY, null);
+    return Array.isArray(data) ? data : [];
   }
 
   private saveAccounts(accounts: AdminAccount[]) {
-    try {
-      localStorage.setItem(STORAGE_ADMIN_ACCOUNTS_KEY, JSON.stringify(accounts));
-    } catch (e) {
-      console.error('Failed to save admin accounts', e);
-    }
+    setDoc(DOC_ADMIN_ACCOUNTS_KEY, accounts);
   }
 
   /**
@@ -295,7 +289,7 @@ export class AdminAuthService {
       createdAt: new Date().toISOString().slice(0, 10),
       permissions: ROLE_PERMISSIONS[role].permissions,
       avatar: fullName.slice(0, 2).toUpperCase(),
-      allowedTabs: allowedTabs || ['dashboard', 'users', 'kyc', 'withdrawals'],
+      allowedTabs: allowedTabs || ['dashboard', 'users', 'withdrawals'],
       permissionLevel: permissionLevel || 'write'
     };
 

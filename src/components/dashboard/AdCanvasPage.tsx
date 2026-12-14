@@ -3,6 +3,7 @@ import adSticker1 from '../../assets/images/ad_sticker_1.jpg';
 import adSticker2 from '../../assets/images/ad_sticker_2.jpg';
 import adSticker3 from '../../assets/images/ad_sticker_3.jpg';
 import adSticker4 from '../../assets/images/ad_sticker_4_1795338480255.jpg';
+import { getDoc, setDoc } from '../../services/db/docStore';
 
 const REMOTE_STICKER_MAP: Array<[string, string]> = [
   ['photo-1618005182384-a83a8bd57fbe', adSticker1],
@@ -104,7 +105,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   } | null>(null);
 
   const boardKey = (userId || '').trim();
-  const getBoardStorageKey = (id: string) => `tgex_user_board_${id}`;
+  const getBoardStorageKey = (id: string) => `user_board_${id}`;
 
   // Share, copy, and save status states
   const [copied, setCopied] = useState(false);
@@ -235,9 +236,9 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
 
     let localParsed: any = null;
     try {
-      const saved = localStorage.getItem(getBoardStorageKey(boardKey));
+      const saved = getDoc<any>(getBoardStorageKey(boardKey), null);
       if (saved) {
-        localParsed = JSON.parse(saved);
+        localParsed = saved;
         applyBoardData(localParsed);
       }
     } catch (err) {
@@ -262,7 +263,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
             if (!localParsed || (isPublicShared ? remoteTime >= localTime : remoteTime > localTime)) {
               applyBoardData(json.board);
               try {
-                localStorage.setItem(getBoardStorageKey(boardKey), JSON.stringify(json.board));
+                setDoc(getBoardStorageKey(boardKey), json.board);
               } catch {
                 // ignore storage quota errors
               }
@@ -608,7 +609,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
     };
 
     try {
-      localStorage.setItem(getBoardStorageKey(boardKey), JSON.stringify(dataToSave));
+      setDoc(getBoardStorageKey(boardKey), dataToSave);
     } catch (err) {
       console.warn('LocalStorage save warning:', err);
     }
@@ -884,7 +885,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                   className="rounded-lg overflow-hidden border border-white/10 bg-slate-950 w-8 h-8 hover:scale-110 transition shrink-0"
                   title="افزودن استیکر به صفحه"
                 >
-                  <img src={st} className="w-full h-full object-cover" alt="sticker" />
+                  <img loading="lazy" src={st} className="w-full h-full object-cover" alt="sticker" />
                 </button>
               ))}
             </div>
@@ -1108,6 +1109,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                   }`}
                 >
                   <img
+                    loading="lazy"
                     src={img.url}
                     alt="Ad Graphic"
                     className="w-full h-full object-contain rounded-xl pointer-events-none"

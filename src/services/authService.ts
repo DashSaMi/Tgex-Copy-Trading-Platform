@@ -13,6 +13,7 @@ import { databaseService, DbUserEntity, getLayerFromSponsor, formatReferralCode 
 import { emailService } from './emailService';
 import { callexService } from './callexService';
 import { PLATFORM_MODE_CONFIG } from '../config/platformMode';
+import { getDoc, setDoc, getSessionDocKey } from './db/docStore';
 
 /**
  * Interface representing the TGEX Authentication Provider Contract.
@@ -33,15 +34,14 @@ export interface IAuthService {
   validateUserCredentials(email: string, password: string): { valid: boolean; user?: User; error?: string; status?: 'not_found' | 'invalid_password' | 'suspended' | 'ok' };
   isEmailRegistered(email: string): boolean;
   saveRegisteredCredentials(email: string, password: string): void;
-  syncUserKycStatus(userId: string, email: string, status: any, rejectionReason?: string): User | null;
 }
 
-const STORAGE_CREDENTIALS_KEY = 'tgex_user_credentials';
+const DOC_CREDENTIALS = 'user_credentials';
 
 export function getStoredCredentials(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(STORAGE_CREDENTIALS_KEY);
-    return raw ? JSON.parse(raw) : {};
+    const raw = getDoc<Record<string, string> | null>(DOC_CREDENTIALS, null);
+    return raw || {};
   } catch {
     return {};
   }
@@ -51,10 +51,76 @@ export function saveStoredCredential(email: string, password: string): void {
   try {
     const creds = getStoredCredentials();
     creds[email.trim().toLowerCase()] = password;
-    localStorage.setItem(STORAGE_CREDENTIALS_KEY, JSON.stringify(creds));
+    setDoc(DOC_CREDENTIALS, creds);
   } catch (e) {
     console.error('Failed to save credentials', e);
   }
+}
+
+const DOC_PENDING_REG = 'pending_registrations';
+
+export interface PendingRegistration {
+  mode?: 'live' | 'test';
+  testbal?: { deposits?: number; profit?: number };
+  sponsor?: string;
+  username?: string;
+}
+
+/**
+ * Normalises a user-chosen username (trim, spaces→underscore, strip illegal
+ * characters) so it is safe to persist in the SQL `username` column.
+ */
+export function sanitizeUsername(raw?: string): string {
+  return (raw || '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-zA-Z0-9_.]/g, '')
+    .slice(0, 30);
+}
+
+/**
+ * Guarantees the desired username is unique against the roster so the SQL
+ * `UNIQUE(username)` constraint can never reject the insert. Falls back to
+ * `base`, then `base_1`, `base_2`, ... until a free name is found.
+ */
+export function ensureUniqueUsername(desired: string, excludeKeys: string[] = []): string {
+  const base = (desired || '').trim() || 'user';
+  const exclude = excludeKeys.map(k => (k || '').toLowerCase());
+  const taken = new Set(
+    databaseService
+      .getUsers()
+      .filter(u => !exclude.includes((u.id || '').toLowerCase()) && !exclude.includes((u.email || '').toLowerCase()))
+      .map(u => (u.username || '').toLowerCase())
+  );
+  if (!taken.has(base.toLowerCase())) return base;
+  let n = 1;
+  let candidate = `${base}_${n}`;
+  while (taken.has(candidate.toLowerCase())) {
+    n++;
+    candidate = `${base}_${n}`;
+  }
+  return candidate;
+}
+
+export function getPendingRegistration(email: string): PendingRegistration | null {
+  if (!email) return null;
+  const all = getDoc<Record<string, PendingRegistration> | null>(DOC_PENDING_REG, null) || {};
+  return all[email.trim().toLowerCase()] || null;
+}
+
+export function setPendingRegistration(email: string, patch: Partial<PendingRegistration>): void {
+  if (!email) return;
+  const all = getDoc<Record<string, PendingRegistration> | null>(DOC_PENDING_REG, null) || {};
+  const key = email.trim().toLowerCase();
+  all[key] = { ...(all[key] || {}), ...patch };
+  setDoc(DOC_PENDING_REG, all);
+}
+
+export function clearPendingRegistration(email: string): void {
+  if (!email) return;
+  const all = getDoc<Record<string, PendingRegistration> | null>(DOC_PENDING_REG, null) || {};
+  delete all[email.trim().toLowerCase()];
+  setDoc(DOC_PENDING_REG, all);
 }
 
 // Initial Mock Test Accounts
@@ -64,14 +130,13 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
     user: {
       id: 'usr_892174',
       email: 'trader@tgex.io',
-      fullName: 'سامان کریمیان',
-      username: 'saman_trader',
+      fullName: 'TGEX Demo Trader',
+      username: 'demo_trader',
       role: 'leader',
       isVerified: true,
-      kycStatus: 'approved',
       referralCode: 'DX-892174',
-      sponsorId: 'ROOT_SAMAN',
-      placementParentId: 'NODE_ALPHA',
+      sponsorId: 'DX-482917',
+      placementParentId: 'DX-482917',
       networkLevel: 'سطح ۱ (Level A)',
       rankName: 'استارتر (Starter)',
       directReferralsCount: 0,
@@ -101,7 +166,6 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
       username: 'farhad_nasiri',
       role: 'user',
       isVerified: false,
-      kycStatus: 'not_submitted',
       referralCode: 'DX-809531',
       sponsorId: 'DX-551029',
       placementParentId: 'DX-551029',
@@ -133,9 +197,7 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
       username: 'banned_user',
       role: 'user',
       isVerified: true,
-      kycStatus: 'rejected',
       referralCode: 'DX-999000',
-      kycRejectionReason: 'تصویر مدارک تار بوده و با مشخصات ثبت شده همخوانی ندارد.',
       sponsorId: 'ROOT',
       placementParentId: 'NODE_GAMMA',
       networkLevel: 'سطح ۱ (Level A)',
@@ -174,12 +236,12 @@ function buildUserFromDbEntity(dbUser: DbUserEntity, overrides?: Partial<User>):
     username: dbUser.username,
     role: dbUser.id === 'DX-482917' ? 'leader' : 'user',
     isVerified: dbUser.accountStatus === 'active',
-    kycStatus: dbUser.kycStatus,
     referralCode: formatReferralCode(dbUser.id),
     sponsorId: dbUser.sponsorId,
     sponsorName: dbUser.sponsorName,
     placementParentId: dbUser.placementParentId,
     networkLevel: dbUser.level,
+    globalPosition: dbUser.globalPosition || undefined,
     rankName: dbUser.rank,
     directReferralsCount: directsCount,
     activeNetworkCount: activeCount,
@@ -202,8 +264,8 @@ function buildUserFromDbEntity(dbUser: DbUserEntity, overrides?: Partial<User>):
   };
 }
 
-const STORAGE_SESSION_KEY = 'tgex_auth_session';
-const STORAGE_PENDING_REG_KEY = 'tgex_pending_verifications';
+// Session is stored per browser profile (see docStore.getSessionDocKey) so
+// different Chrome profiles keep independent logged-in accounts.
 
 /**
  * Current Mock Authentication Service Implementation
@@ -496,10 +558,13 @@ export class MockAuthService implements IAuthService {
     const dbUserId = 'DX-' + randomNum;
     const userReferralCode = dbUserId;
 
-    // Generate unique username using email prefix (name) and password
+    // Prefer the username the member chose at sign-up; otherwise derive one from
+    // the email prefix + password hash. Always normalised + de-duplicated so the
+    // SQL UNIQUE(username) constraint is honoured.
     const namePrefix = email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
     const passHash = Math.abs(payload.password.split('').reduce((a, b) => { a = ((a << 5) - a) + b.charCodeAt(0); return a & a; }, 0)).toString(36);
-    const generatedUsername = `${namePrefix}_${passHash}_${Math.floor(100 + Math.random() * 900)}`;
+    const desiredUsername = sanitizeUsername(payload.username) || `${namePrefix}_${passHash}_${Math.floor(100 + Math.random() * 900)}`;
+    const generatedUsername = ensureUniqueUsername(desiredUsername, [email, userId, dbUserId]);
 
     const isTestMode = PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE && payload.accountMode === 'test';
     const pendingUser: User = {
@@ -509,7 +574,6 @@ export class MockAuthService implements IAuthService {
       username: generatedUsername,
       role: 'user',
       isVerified: true,
-      kycStatus: 'approved',
       referralCode: userReferralCode,
       sponsorId: resolvedSp.sponsorId,
       sponsorName: resolvedSp.sponsorName,
@@ -546,7 +610,7 @@ export class MockAuthService implements IAuthService {
       placementSide: resolvedSp.placementSide,
       rank: 'استارتر (Starter)',
       level: layerInfo.networkLevel,
-      kycStatus: 'approved',
+      globalPosition: layerInfo.levelLetter,
       accountStatus: 'active',
       volumeUsdt: 0,
       profitUsdt: 0,
@@ -631,9 +695,9 @@ export class MockAuthService implements IAuthService {
       };
     }
 
-    // Verify OTP through emailService (supports generated code, backend verification, and fallback 123456)
+    // Verify OTP through emailService (client cache + backend verification)
     const otpVerification = await emailService.verifyOtp(email, code);
-    if (!otpVerification.success && code !== '123456') {
+    if (!otpVerification.success) {
       return {
         success: false,
         state: 'server_error',
@@ -645,21 +709,13 @@ export class MockAuthService implements IAuthService {
     let pendingMode: 'live' | 'test' | null = null;
     let pendingTestDeposit = 0;
     let pendingTestProfit = 0;
-    if (PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE && typeof window !== 'undefined') {
-      const modeVal = localStorage.getItem('tgex_pending_reg_mode_' + email);
-      if (modeVal === 'test') {
+    if (PLATFORM_MODE_CONFIG.ENABLE_SIGNUP_TEST_MODE) {
+      const pending = getPendingRegistration(email);
+      if (pending?.mode === 'test') {
         pendingMode = 'test';
-        try {
-          const rawBal = localStorage.getItem('tgex_pending_reg_testbal_' + email);
-          if (rawBal) {
-            const parsed = JSON.parse(rawBal);
-            pendingTestDeposit = Number(parsed?.deposits) || 0;
-            pendingTestProfit = Number(parsed?.profit) || 0;
-          }
-        } catch {
-          // ignore malformed storage
-        }
-      } else if (modeVal === 'live') {
+        pendingTestDeposit = Number(pending.testbal?.deposits) || 0;
+        pendingTestProfit = Number(pending.testbal?.profit) || 0;
+      } else if (pending?.mode === 'live') {
         pendingMode = 'live';
       }
     }
@@ -674,18 +730,22 @@ export class MockAuthService implements IAuthService {
       const userReferralCode = dbUserId;
       const namePrefix = email.split('@')[0].replace(/[^a-zA-Z0-9]/g, '');
 
-      const pendingSponsor = localStorage.getItem('tgex_pending_reg_sponsor_' + email) || 'DX-482917';
+      const pendingReg = getPendingRegistration(email);
+      const pendingSponsor = pendingReg?.sponsor || 'DX-482917';
       const resolvedSp = databaseService.resolveSponsorAndPlacement(pendingSponsor);
       const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
+
+      // Use the username chosen on the sign-up form; fall back to a derived one.
+      const desiredUsername = sanitizeUsername(pendingReg?.username) || `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`;
+      const chosenUsername = ensureUniqueUsername(desiredUsername, [email, userId, dbUserId]);
 
       const newUser: User = {
         id: userId,
         email,
         fullName: email.split('@')[0],
-        username: `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`,
+        username: chosenUsername,
         role: 'user',
         isVerified: true,
-        kycStatus: 'approved',
         referralCode: userReferralCode,
         sponsorId: resolvedSp.sponsorId,
         sponsorName: resolvedSp.sponsorName,
@@ -723,7 +783,7 @@ export class MockAuthService implements IAuthService {
         placementSide: resolvedSp.placementSide,
         rank: 'استارتر (Starter)',
         level: layerInfo.networkLevel,
-        kycStatus: 'approved',
+        globalPosition: layerInfo.levelLetter,
         accountStatus: 'active',
         volumeUsdt: 0,
         profitUsdt: 0,
@@ -747,7 +807,6 @@ export class MockAuthService implements IAuthService {
 
     if (dbUser) {
       dbUser.accountStatus = 'active';
-      dbUser.kycStatus = 'approved';
       dbUser.lastLogin = new Date().toISOString().replace('T', ' ').slice(0, 19);
       if (pendingMode) {
         dbUser.accountMode = pendingMode;
@@ -770,14 +829,10 @@ export class MockAuthService implements IAuthService {
       }
     }
 
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('tgex_pending_reg_mode_' + email);
-      localStorage.removeItem('tgex_pending_reg_testbal_' + email);
-      localStorage.removeItem('tgex_pending_reg_sponsor_' + email);
-    }
+    clearPendingRegistration(email);
 
     const finalUser = dbUser
-      ? buildUserFromDbEntity(dbUser, { isVerified: true, kycStatus: 'approved', lastLoginAt: new Date().toISOString() })
+      ? buildUserFromDbEntity(dbUser, { isVerified: true, lastLoginAt: new Date().toISOString() })
       : MOCK_USERS[email]?.user;
 
     if (finalUser) {
@@ -828,23 +883,68 @@ export class MockAuthService implements IAuthService {
   }
 
   async forgotPassword(payload: ForgotPasswordPayload): Promise<AuthResult> {
-    await this.simulateDelay(700);
+    await this.simulateDelay(500);
     const email = payload.email.trim().toLowerCase();
-    
+
+    if (!email || !email.includes('@')) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'لطفاً یک آدرس ایمیل معتبر وارد نمایید.'
+      };
+    }
+
+    // Only registered emails may start a password reset
+    if (!this.isEmailRegistered(email)) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'این ایمیل در وب‌سایت ثبت‌نام نشده است. لطفاً ابتدا با این ایمیل ثبت‌نام کنید.'
+      };
+    }
+
+    // Dispatch a real OTP code to the user's inbox
+    const otpRes = await emailService.sendOtp(email, 'reset_password');
+    if (!otpRes.success) {
+      return {
+        success: false,
+        state: 'server_error',
+        message: otpRes.message || 'ارسال کد بازیابی با خطا مواجه شد. لطفاً مجدداً تلاش فرمایید.'
+      };
+    }
+
     return {
       success: true,
       state: 'success',
-      message: `لینک بازیابی رمز عبور به ایمیل ${email} ارسال گردید. لطفاً صندوق ورودی و اسپم را بررسی کنید.`
+      message: `کد ۶ رقمی بازیابی رمز عبور به ایمیل ${email} ارسال گردید. لطفاً صندوق ورودی و اسپم را بررسی کنید.`
     };
   }
 
   async resetPassword(payload: ResetPasswordPayload): Promise<AuthResult> {
     await this.simulateDelay(800);
+    const email = (payload.email || '').trim().toLowerCase();
+
+    if (!email || !email.includes('@')) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'ایمیل بازیابی نامعتبر است. لطفاً فرایند را از ابتدا آغاز فرمایید.'
+      };
+    }
+
     if (!payload.password || payload.password.length < 8) {
       return {
         success: false,
         state: 'invalid_credentials',
         message: 'کلمه عبور جدید باید حداقل ۸ کاراکتر باشد.'
+      };
+    }
+
+    if (!/[a-zA-Z]/.test(payload.password) || !/\d/.test(payload.password)) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'کلمه عبور جدید باید شامل حروف و اعداد باشد.'
       };
     }
 
@@ -854,6 +954,25 @@ export class MockAuthService implements IAuthService {
         state: 'invalid_credentials',
         message: 'تکرار کلمه عبور با کلمه عبور اصلی همخوانی ندارد.'
       };
+    }
+
+    if (!this.isEmailRegistered(email)) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'کاربری با این ایمیل یافت نشد. لطفاً فرایند را از ابتدا آغاز فرمایید.'
+      };
+    }
+
+    // Persist the new password into the SQL-backed credential store so login uses it
+    saveStoredCredential(email, payload.password);
+    if (MOCK_USERS[email]) {
+      MOCK_USERS[email].passwordHash = payload.password;
+    }
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('tgex_database_updated'));
+      window.dispatchEvent(new Event('tgex_db_updated'));
     }
 
     return {
@@ -878,10 +997,9 @@ export class MockAuthService implements IAuthService {
       username: 'google_trader',
       role: 'user',
       isVerified: true,
-      kycStatus: 'approved',
       referralCode: 'DX-892174',
       sponsorId: 'DX-482917',
-      sponsorName: 'سامان کریمیان',
+      sponsorName: 'TGEX Head',
       placementParentId: 'DX-482917',
       networkLevel: 'سطح ۱ (Level A)',
       rankName: 'استارتر (Starter)',
@@ -924,11 +1042,11 @@ export class MockAuthService implements IAuthService {
 
   getCurrentSession(): AuthSession | null {
     try {
-      const data = localStorage.getItem(STORAGE_SESSION_KEY);
-      if (!data) return null;
-      const session: AuthSession = JSON.parse(data);
+      const key = getSessionDocKey();
+      const session = getDoc<AuthSession | null>(key, null);
+      if (!session) return null;
       if (session.expiresAt && Date.now() > session.expiresAt) {
-        localStorage.removeItem(STORAGE_SESSION_KEY);
+        setDoc(key, null);
         return null;
       }
       return session;
@@ -938,7 +1056,7 @@ export class MockAuthService implements IAuthService {
   }
 
   async logout(): Promise<void> {
-    localStorage.removeItem(STORAGE_SESSION_KEY);
+    setDoc(getSessionDocKey(), null);
   }
 
   async validateReferralCode(code: string): Promise<{ valid: boolean; sponsorName?: string }> {
@@ -951,7 +1069,7 @@ export class MockAuthService implements IAuthService {
       return { valid: true, sponsorName: `${matched.fullName} (@${matched.username})` };
     }
     if (trimmed === '482917635' || trimmed.toLowerCase() === 'saman' || trimmed === 'ROOT' || trimmed === '482917') {
-      return { valid: true, sponsorName: 'سامان کریمیان (Master Sponsor)' };
+      return { valid: true, sponsorName: 'TGEX Head (Master Sponsor)' };
     }
     if (trimmed.length >= 4) {
       return { valid: true, sponsorName: `حامی تایید شده (${trimmed})` };
@@ -959,56 +1077,11 @@ export class MockAuthService implements IAuthService {
     return { valid: false };
   }
 
-  syncUserKycStatus(userId: string, email: string, status: any, rejectionReason?: string): User | null {
-    const normalizedEmail = email?.toLowerCase()?.trim();
-    let updatedUser: User | null = null;
-
-    // Update in MOCK_USERS if present
-    if (normalizedEmail && MOCK_USERS[normalizedEmail]) {
-      MOCK_USERS[normalizedEmail].user.kycStatus = status;
-      MOCK_USERS[normalizedEmail].user.isVerified = status === 'approved';
-      MOCK_USERS[normalizedEmail].user.kycRejectionReason = rejectionReason;
-      updatedUser = MOCK_USERS[normalizedEmail].user;
-    } else {
-      // Find by user id in MOCK_USERS
-      const key = Object.keys(MOCK_USERS).find(k => MOCK_USERS[k].user.id === userId);
-      if (key) {
-        MOCK_USERS[key].user.kycStatus = status;
-        MOCK_USERS[key].user.isVerified = status === 'approved';
-        MOCK_USERS[key].user.kycRejectionReason = rejectionReason;
-        updatedUser = MOCK_USERS[key].user;
-      }
-    }
-
-    // Update active session in localStorage if active user matches
-    try {
-      const activeSession = this.getCurrentSession();
-      if (activeSession && activeSession.user && (activeSession.user.id === userId || activeSession.user.email?.toLowerCase() === normalizedEmail)) {
-        activeSession.user.kycStatus = status;
-        activeSession.user.isVerified = status === 'approved';
-        activeSession.user.kycRejectionReason = rejectionReason;
-        this.saveSession(activeSession);
-        updatedUser = activeSession.user;
-      }
-    } catch {}
-
-    // Update in Admin database as well
-    adminService.updateUserKycStatus(userId, email, status);
-
-    // Dispatch global event for instant reactive update across tabs/components
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('tgex_user_updated', { detail: updatedUser || { id: userId, email, kycStatus: status, isVerified: status === 'approved', kycRejectionReason: rejectionReason } }));
-      window.dispatchEvent(new CustomEvent('tgex_kyc_status_changed', { detail: { userId, email, status } }));
-    }
-
-    return updatedUser;
-  }
-
   private saveSession(session: AuthSession) {
     try {
-      localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(session));
+      setDoc(getSessionDocKey(), session);
     } catch (e) {
-      console.error('Failed to save session to localStorage', e);
+      console.error('Failed to save auth session', e);
     }
   }
 }
@@ -1084,8 +1157,7 @@ export class ExchangeAuthService implements IAuthService {
 
   getCurrentSession(): AuthSession | null {
     try {
-      const data = localStorage.getItem(STORAGE_SESSION_KEY);
-      return data ? JSON.parse(data) : null;
+      return getDoc<AuthSession | null>(getSessionDocKey(), null);
     } catch {
       return null;
     }
@@ -1093,15 +1165,7 @@ export class ExchangeAuthService implements IAuthService {
 
   async logout(): Promise<void> {
     await fetch(`${this.apiBaseUrl}/logout`, { method: 'POST' });
-    localStorage.removeItem(STORAGE_SESSION_KEY);
-  }
-
-  syncUserKycStatus(userId: string, email: string, status: any, rejectionReason?: string): User | null {
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('tgex_user_updated', { detail: { id: userId, email, kycStatus: status, isVerified: status === 'approved', kycRejectionReason: rejectionReason } }));
-      window.dispatchEvent(new CustomEvent('tgex_kyc_status_changed', { detail: { userId, email, status } }));
-    }
-    return null;
+    setDoc(getSessionDocKey(), null);
   }
 
   async validateReferralCode(code: string): Promise<{ valid: boolean; sponsorName?: string }> {

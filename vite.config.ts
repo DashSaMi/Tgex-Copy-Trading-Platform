@@ -12,18 +12,30 @@ export default defineConfig(() => {
       },
     },
     build: {
-      target: 'es2020',
+      target: 'es2022',
       cssCodeSplit: true,
+      cssMinify: true,
       sourcemap: false,
       chunkSizeWarningLimit: 700,
+      modulePreload: { polyfill: false },
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('node_modules')) {
-              if (id.includes('react') || id.includes('react-dom')) return 'vendor-react';
-              if (id.includes('recharts') || id.includes('d3-')) return 'vendor-charts';
-              if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
-              if (id.includes('lucide-react')) return 'vendor-icons';
+            const norm = id.replace(/\\/g, '/');
+            // Match package folders exactly. A substring check for "react" or "motion"
+            // pulled lucide-react and motion into both chunks and crashed production
+            // with "Cannot read properties of undefined (reading 'createContext')".
+            if (/\/node_modules\/(react|react-dom|scheduler)\//.test(norm)) {
+              return 'vendor-react';
+            }
+            if (/\/node_modules\/(recharts|victory-vendor|d3-[^/]+)\//.test(norm)) {
+              return 'vendor-charts';
+            }
+            if (/\/node_modules\/lucide-react\//.test(norm)) {
+              return 'vendor-icons';
+            }
+            if (/\/node_modules\/(motion|framer-motion)\//.test(norm)) {
+              return 'vendor-motion';
             }
           },
         },

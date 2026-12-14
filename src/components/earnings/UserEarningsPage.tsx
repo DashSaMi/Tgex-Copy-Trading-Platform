@@ -404,7 +404,7 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                   <Tooltip 
                     contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
                     formatter={(val: any, name: any) => [`$${Number(val).toLocaleString()} USDT`, t('dash.earnings.earned_label')]}
-                    labelFormatter={(label) => t('dash.earnings.matrix_level_label').replace('{label}', label)}
+                    labelFormatter={(label) => String(t('dash.earnings.matrix_level_label') ?? '').replace('{label}', String(label))}
                   />
                   <Bar dataKey="amountUsdt" name={t('common.commission')} fill="#3b82f6" radius={[6, 6, 0, 0]}>
                     {levelDistribution.map((entry, index) => (
@@ -498,7 +498,7 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                     <h3 className="font-bold text-white text-sm">{t('dash.earnings.copy_trading_title')}</h3>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[10px] font-bold">
-                    {isRtl ? 'سود کلیکس' : 'Callex Live'}
+                    {isRtl ? 'سود کلکس' : 'Callex Live'}
                   </span>
                 </div>
                 <p className="text-xs text-slate-400">

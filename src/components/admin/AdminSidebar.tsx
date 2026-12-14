@@ -18,6 +18,7 @@ import {
   FileText, 
   UserCheck, 
   Settings, 
+  HelpCircle,
   ChevronLeft,
   ChevronRight,
   LogOut, 
@@ -25,7 +26,9 @@ import {
   CheckCircle2,
   ExternalLink,
   Wallet,
-  MessageSquare
+  MessageSquare,
+  Trophy,
+  GitFork
 } from 'lucide-react';
 
 interface AdminSidebarProps {
@@ -66,6 +69,16 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       badge: 'Active' 
     },
     { 
+      id: 'top-users', 
+      label: 'برترین کاربران', 
+      icon: Trophy 
+    },
+    { 
+      id: 'top-networks', 
+      label: 'بزرگترین شبکه‌ها', 
+      icon: GitFork 
+    },
+    { 
       id: 'withdrawals', 
       label: 'درخواست‌های تسویه و ولت', 
       icon: Wallet, 
@@ -78,7 +91,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     },
     { 
       id: 'levels', 
-      label: 'سیستم هیبرید ۲۰ سطحی', 
+      label: 'جایگاه سراسری (A → Z)', 
       icon: Layers 
     },
     { 
@@ -93,13 +106,18 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     },
     { 
       id: 'api', 
-      label: 'مدیریت API و کلیکس', 
+      label: 'مدیریت API و کلکس', 
       icon: Terminal 
     },
     { 
       id: 'cms', 
       label: 'مدیریت صفحات عمومی وب‌سایت', 
       icon: FileEdit 
+    },
+    { 
+      id: 'faqs', 
+      label: 'مدیریت سوالات متداول (FAQ)', 
+      icon: HelpCircle 
     },
     { 
       id: 'blog', 

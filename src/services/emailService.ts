@@ -48,14 +48,13 @@ export const emailService = {
     }
 
     // 2. Client-side fallback generator
-    // Generates a 6-digit code (e.g. 849201) while still accepting standard mock 123456
     const generatedCode = Math.floor(100000 + Math.random() * 900000).toString();
     clientOtpStore.set(cleanEmail, {
       code: generatedCode,
       expiresAt: Date.now() + 5 * 60 * 1000 // 5 minutes
     });
 
-    console.info(`%c[TGEX Email OTP] Code for ${cleanEmail}: ${generatedCode} (or fallback 123456)`, 'color: #38bdf8; font-weight: bold;');
+    console.info(`%c[TGEX Email OTP] Code for ${cleanEmail}: ${generatedCode}`, 'color: #38bdf8; font-weight: bold;');
 
     return {
       success: true,
@@ -71,11 +70,6 @@ export const emailService = {
   async verifyOtp(email: string, code: string): Promise<VerifyOtpResponse> {
     const cleanEmail = email.trim().toLowerCase();
     const cleanCode = code.trim();
-
-    // Always accept universal test code 123456 for seamless development
-    if (cleanCode === '123456') {
-      return { success: true, message: 'کد تأیید با موفقیت تأیید گردید.' };
-    }
 
     // Check stored OTP
     const record = clientOtpStore.get(cleanEmail);
@@ -112,7 +106,7 @@ export const emailService = {
   },
 
   /**
-   * Retrieves active test OTP if available in client memory
+   * Retrieves the active OTP from client memory if available
    */
   getStoredOtp(email: string): string | null {
     const cleanEmail = email.trim().toLowerCase();
@@ -120,6 +114,6 @@ export const emailService = {
     if (record && Date.now() <= record.expiresAt) {
       return record.code;
     }
-    return '123456';
+    return null;
   }
 };
