@@ -37,6 +37,13 @@ export default defineConfig(() => {
             if (/\/node_modules\/(motion|framer-motion)\//.test(norm)) {
               return 'vendor-motion';
             }
+            // Keep the landing page in its own parallel-loaded chunk so the entry
+            // bundle stays under the single-asset performance budget and long-term
+            // caching is finer-grained (HomePage changes no longer invalidate the
+            // entry chunk, and vice versa).
+            if (/\/src\/components\/pages\/HomePage\.tsx$/.test(norm)) {
+              return 'page-home';
+            }
           },
         },
       },

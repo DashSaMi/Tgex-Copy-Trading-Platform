@@ -574,7 +574,7 @@ function getDefaultBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin.replace(/\/+$/, '');
   }
-  return 'https://tgex.io';
+  return 'https://tgex.online';
 }
 
 class SeoService {

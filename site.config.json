@@ -1,8 +1,8 @@
 {
   "siteName": "تیجکس (TGEX)",
   "siteShortName": "TGEX",
-  "domain": "tgex.io",
-  "baseUrl": "https://tgex.io",
+  "domain": "tgex.online",
+  "baseUrl": "https://tgex.online",
   "defaultLocale": "fa",
   "locales": ["fa", "en"],
   "contactEmail": "support@tgex.io",
@@ -51,8 +51,8 @@
   ],
   "budgets": "speed-kit/budgets.json",
   "monitoring": {
-    "uptimeUrl": "https://tgex.io/",
-    "sitemapUrl": "https://tgex.io/sitemap.xml",
-    "weeklyPerfAuditUrl": "https://tgex.io/"
+    "uptimeUrl": "https://tgex.online/",
+    "sitemapUrl": "https://tgex.online/sitemap.xml",
+    "weeklyPerfAuditUrl": "https://tgex.online/"
   }
 }

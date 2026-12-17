@@ -1,73 +1,73 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://tgex.io/</loc>
+    <loc>https://tgex.online/</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>daily</changefreq>
     <priority>1.0</priority>
   </url>
   <url>
-    <loc>https://tgex.io/about</loc>
+    <loc>https://tgex.online/about</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://tgex.io/levels</loc>
+    <loc>https://tgex.online/levels</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://tgex.io/ranks</loc>
+    <loc>https://tgex.online/ranks</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://tgex.io/blog</loc>
+    <loc>https://tgex.online/blog</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>daily</changefreq>
     <priority>0.9</priority>
   </url>
   <url>
-    <loc>https://tgex.io/blog/complete-guide-to-20-level-matrix-rewards</loc>
+    <loc>https://tgex.online/blog/complete-guide-to-20-level-matrix-rewards</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://tgex.io/blog/risk-management-in-copy-trading</loc>
+    <loc>https://tgex.online/blog/risk-management-in-copy-trading</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://tgex.io/blog/tgex-security-and-read-only-api</loc>
+    <loc>https://tgex.online/blog/tgex-security-and-read-only-api</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://tgex.io/faq</loc>
+    <loc>https://tgex.online/faq</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
   </url>
   <url>
-    <loc>https://tgex.io/terms</loc>
+    <loc>https://tgex.online/terms</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
-    <loc>https://tgex.io/privacy</loc>
+    <loc>https://tgex.online/privacy</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
   </url>
   <url>
-    <loc>https://tgex.io/risk</loc>
+    <loc>https://tgex.online/risk</loc>
     <lastmod>2026-12-14</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>

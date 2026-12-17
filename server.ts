@@ -92,6 +92,87 @@ function precompressedStatic(distPath: string) {
   };
 }
 
+// Known SPA routes mirrored from src/App.tsx `resolveRouteFromPathname` and the
+// public/non-index paths in serverSeoState. Used to distinguish real client
+// routes (serve the SPA shell) from unknown URLs (return a real HTTP 404 so
+// crawlers and AI agents never see a soft-404).
+const KNOWN_SPA_STATIC_ROUTES = new Set<string>([
+  '/',
+  '/about',
+  '/blog',
+  '/copy-trading',
+  '/levels',
+  '/ranks',
+  '/faq',
+  '/contact',
+  '/support',
+  '/support-tickets',
+  '/terms',
+  '/privacy',
+  '/risk',
+  '/login',
+  '/signup',
+  '/register',
+  '/forgot-password',
+  '/reset-password',
+  '/verify-email',
+  '/auth-architecture',
+  '/dashboard',
+  '/dashboard-network',
+  '/dashboard-levels',
+  '/dashboard-earnings',
+  '/dashboard-withdrawals',
+  '/dashboard-rank',
+  '/admin',
+  '/admin-login',
+  '/admin-dashboard',
+  '/admin-users',
+  '/admin-withdrawals',
+  '/admin-network',
+  '/admin-levels',
+  '/admin-ranks',
+  '/admin-commissions',
+  '/admin-copy-trading',
+  '/admin-api',
+  '/admin-cms',
+  '/admin-blog',
+  '/admin-notifications',
+  '/admin-audit-logs',
+  '/admin-roles',
+  '/admin-admins',
+  '/admin-settings',
+  '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login'
+]);
+
+function isKnownSpaRoute(pathname: string): boolean {
+  const clean = ('/' + pathname.replace(/^\/+/, '')).replace(/\/+$/, '') || '/';
+  if (clean === '/') return true;
+  if (KNOWN_SPA_STATIC_ROUTES.has(clean)) return true;
+  if (clean.startsWith('/blog/')) return true;
+  if (clean.startsWith('/dashboard')) return true;
+  if (clean.startsWith('/admin')) return true;
+  if (clean.startsWith('/cwpm0idm203idm0i2c2i0m/')) return true;
+  return false;
+}
+
+const NOT_FOUND_HTML = `<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<meta name="robots" content="noindex, follow" />
+<title>صفحه یافت نشد | تیجکس</title>
+<style>body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0b1020;color:#e8ecff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}.box{text-align:center;padding:2rem}.code{font-size:4rem;font-weight:700;margin:0}.msg{margin:.5rem 0 1.5rem}a{color:#7cc6ff;text-decoration:none}</style>
+</head>
+<body>
+<div class="box">
+<p class="code">۴۰۴</p>
+<p class="msg">صفحه مورد نظر یافت نشد.</p>
+<a href="/">بازگشت به صفحه اصلی</a>
+</div>
+</body>
+</html>`;
+
 async function startServer() {
   const app = express();
   // Phusion Passenger (Apache/cPanel) passes either a TCP port or a Unix domain
@@ -894,7 +975,7 @@ async function startServer() {
     if (hostHeader) {
       return `${protoHeader}://${hostHeader}`.replace(/\/+$/, '');
     }
-    return 'https://tgex.io';
+    return 'https://tgex.online';
   };
 
   let serverSeoState: {
@@ -905,7 +986,7 @@ async function startServer() {
     pages: ServerSeoEntry[];
   } = {
     siteName: 'تیجکس (TGEX)',
-    baseUrl: sanitizeAssetOrHttpUrl(process.env.APP_URL || '', 'https://tgex.io'),
+    baseUrl: sanitizeAssetOrHttpUrl(process.env.APP_URL || '', 'https://tgex.online'),
     updatedAt: new Date().toISOString(),
     robots: {
       userAgent: '*',
@@ -995,6 +1076,30 @@ ${urlEntries.join('\n')}
       lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`);
     });
 
+    // Explicitly welcome AI / LLM crawlers so assistants can find and describe the
+    // site. They share the same crawl rules as the wildcard group (public pages
+    // allowed, private paths disallowed).
+    const aiAgents = [
+      'GPTBot',
+      'OAI-SearchBot',
+      'ChatGPT-User',
+      'ClaudeBot',
+      'Claude-Web',
+      'anthropic-ai',
+      'PerplexityBot',
+      'Google-Extended',
+      'Applebot-Extended',
+      'CCBot',
+      'cohere-ai',
+      'meta-externalagent'
+    ];
+    lines.push('');
+    lines.push('# AI / LLM assistants — explicitly welcome to read public content');
+    aiAgents.forEach((agent) => lines.push(`User-agent: ${agent}`));
+    lines.push(robots.allowAllPublic ? 'Allow: /' : 'Disallow: /');
+    lines.push('Disallow: /api/');
+    noindexPaths.forEach((p) => lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`));
+
     if (robots.customRules && robots.customRules.trim()) {
       lines.push('');
       lines.push('# Custom Directives');
@@ -1008,6 +1113,7 @@ ${urlEntries.join('\n')}
     if (robots.includeSitemap) {
       lines.push('');
       lines.push(`Sitemap: ${base}/sitemap.xml`);
+      lines.push(`# AI guidance: ${base}/llms.txt`);
     }
 
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -1442,8 +1548,16 @@ ${urlEntries.join('\n')}
       index: false
     }));
     
-    // SPA Fallback with no-cache on index.html
+    // SPA Fallback with no-cache on index.html.
+    // Real client routes get the SPA shell; unknown URLs get a genuine HTTP 404
+    // (with X-Robots-Tag noindex) instead of a soft-404 returning 200.
     app.get('*', (req, res) => {
+      if (!isKnownSpaRoute(req.path)) {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        res.setHeader('X-Robots-Tag', 'noindex, follow');
+        res.status(404).setHeader('Content-Type', 'text/html; charset=utf-8');
+        return res.send(NOT_FOUND_HTML);
+      }
       res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.join(distPath, 'index.html'));
     });

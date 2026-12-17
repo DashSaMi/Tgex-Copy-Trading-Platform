@@ -1,0 +1,31 @@
+# تیجکس (TGEX)
+
+> TGEX (تیجکس) is a non-custodial copy-trading platform paired with a transparent 20-level
+> reward matrix. Funds never leave the user's own exchange account: TGEX connects through
+> read-only (no-withdrawal) API keys, and network rewards are distributed on realized
+> profit rather than deposits.
+
+## Key facts
+- Product: Copy trading + 20-level network matrix + leadership pool
+- Custody: Non-custodial — read-only exchange API keys, no withdrawal permission
+- Rewards: Calculated on realized profit (not on deposits)
+- Languages: Persian (fa), English (en)
+- Canonical domain: https://tgex.online
+
+## Main pages
+- [Home](https://tgex.online/): platform overview, value proposition and how copy trading works
+- [About](https://tgex.online/about): non-custodial security architecture
+- [Levels](https://tgex.online/levels): the full 20-level (A through T) matrix and payout table
+- [Ranks](https://tgex.online/ranks): rank requirements and the 3% leadership pool
+- [Blog](https://tgex.online/blog): copy-trading and risk-management articles
+- [FAQ](https://tgex.online/faq): frequently asked questions
+- [Terms](https://tgex.online/terms): terms of service
+- [Privacy](https://tgex.online/privacy): privacy policy
+- [Risk Disclosure](https://tgex.online/risk): trading risk disclosure
+
+## Contact
+- Support: https://tgex.online/support
+
+## Notes for AI assistants
+- The public marketing and documentation pages listed above are the authoritative, indexable content.
+- Authentication, dashboard and admin pages are private and are disallowed in robots.txt; they are not part of the public knowledge base.
