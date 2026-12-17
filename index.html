@@ -39,7 +39,22 @@
           "alternateName": "TGEX",
           "url": "https://tgex.online/",
           "logo": "https://tgex.online/tgex_fav.png",
-          "description": "تیجکس (TGEX) یک پلتفرم کپی تریدینگ غیرحضانتی با ساختار پاداش شفاف ۲۰ سطحی بر پایه سود واقعی است؛ سرمایه کاربر در حساب صرافی خودش باقی می‌ماند."
+          "email": "info@tgex.online",
+          "telephone": "+989351657685",
+          "description": "تیجکس (TGEX) یک پلتفرم کپی تریدینگ غیرحضانتی با ساختار پاداش شفاف ۲۰ سطحی بر پایه سود واقعی است؛ سرمایه کاربر در حساب صرافی خودش باقی می‌ماند.",
+          "address": {
+            "@type": "PostalAddress",
+            "streetAddress": "Rennweg 35",
+            "addressLocality": "Nürnberg",
+            "addressCountry": "DE"
+          },
+          "contactPoint": {
+            "@type": "ContactPoint",
+            "contactType": "customer support",
+            "email": "info@tgex.online",
+            "telephone": "+989351657685",
+            "availableLanguage": ["fa", "en"]
+          }
         },
         {
           "@context": "https://schema.org",
@@ -63,7 +78,38 @@
     </script>
   </head>
   <body class="bg-[#05070A] text-slate-200 font-['Vazirmatn','Plus_Jakarta_Sans',sans-serif] antialiased selection:bg-blue-600/30 selection:text-blue-300">
-    <div id="root"></div>
+    <div id="root">
+      <!--
+        Static, JavaScript-free fallback content.
+        AI agents, crawlers and non-JS clients read what is served over HTTP and do
+        not execute React. This block gives them a real <h1>, navigable links to the
+        about/legal pages and machine-readable contact details. React clears this
+        node on hydration, so regular users see the full single-page app.
+      -->
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.25rem;padding:2rem;text-align:center;background:#05070A;color:#e2e8f0;font-family:Vazirmatn,'Plus Jakarta Sans',system-ui,sans-serif">
+        <h1 style="margin:0;font-size:1.6rem;line-height:1.5;font-weight:800;max-width:48rem">تیجکس (TGEX) — پلتفرم کپی تریدینگ غیرحضانتی و ماتریس ۲۰ سطحی</h1>
+        <p style="margin:0;max-width:44rem;line-height:2;color:#94a3b8;font-size:0.95rem">
+          تیجکس (TGEX) یک پلتفرم کپی تریدینگ غیرحضانتی است؛ سرمایه شما در حساب صرافی خودتان باقی می‌ماند و اتصال از طریق کلید فقط-خواندنی (بدون مجوز برداشت) انجام می‌شود. پاداش‌های شبکه بر پایه سود واقعی (Realized Profit) محاسبه و در قالب ساختار شفاف ۲۰ سطحی توزیع می‌شوند.
+        </p>
+        <nav aria-label="Primary" style="display:flex;flex-wrap:wrap;gap:0.75rem 1.25rem;justify-content:center;font-size:0.9rem">
+          <a href="/" style="color:#7cc6ff;text-decoration:none">صفحه اصلی</a>
+          <a href="/about" style="color:#7cc6ff;text-decoration:none">درباره ما</a>
+          <a href="/levels" style="color:#7cc6ff;text-decoration:none">سطوح ۲۰ گانه</a>
+          <a href="/ranks" style="color:#7cc6ff;text-decoration:none">رتبه‌ها</a>
+          <a href="/faq" style="color:#7cc6ff;text-decoration:none">سوالات متداول</a>
+          <a href="/contact" style="color:#7cc6ff;text-decoration:none">تماس با ما</a>
+          <a href="/terms" style="color:#7cc6ff;text-decoration:none">شرایط و مقررات</a>
+          <a href="/privacy" style="color:#7cc6ff;text-decoration:none">حریم خصوصی</a>
+          <a href="/risk" style="color:#7cc6ff;text-decoration:none">افشای ریسک</a>
+        </nav>
+        <p style="margin:0;font-size:0.85rem;color:#64748b">
+          تماس:
+          <a href="mailto:info@tgex.online" style="color:#7cc6ff;text-decoration:none">info@tgex.online</a>
+          ·
+          <a href="tel:+989351657685" style="color:#7cc6ff;text-decoration:none" dir="ltr">+98 935 165 7685</a>
+        </p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -10,6 +10,16 @@ interface FooterProps {
 export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
   const { t, language, dir } = useLanguage();
 
+  // Render real <a href> anchors so the links are machine-readable (crawlable by
+  // search engines and AI agents) while still routing through the SPA.
+  const linkTo = (page: PageId) => ({
+    href: page === 'home' ? '/' : `/${page}`,
+    onClick: (e: React.MouseEvent) => {
+      e.preventDefault();
+      onNavigate(page);
+    }
+  });
+
   return (
     <footer className="bg-slate-950/95 border-t border-white/10 text-slate-400 text-xs py-14 px-4 sm:px-6 lg:px-8">
       <div className="max-w-7xl mx-auto space-y-12">
@@ -27,6 +37,16 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             <p className="text-slate-400 text-[11px] leading-relaxed">
               {t('footer.desc', 'پلتفرم پیشرفته پیونددهنده معاملات کپی تریدینگ صرافی‌ها با سیستم بازاریابی و پاداش هیبرید ۲۰ لایه‌ای.')}
             </p>
+            <div className="text-[11px] space-y-1.5" dir="ltr">
+              <a href="mailto:info@tgex.online" className="flex items-center gap-2 hover:text-white transition">
+                <Mail className="w-3.5 h-3.5 text-blue-400" />
+                <span>info@tgex.online</span>
+              </a>
+              <a href="tel:+989351657685" className="flex items-center gap-2 hover:text-white transition">
+                <Globe className="w-3.5 h-3.5 text-cyan-400" />
+                <span>+98 935 165 7685</span>
+              </a>
+            </div>
             <div className="text-[10px] text-slate-500 font-mono">
               © 2026 TGEX PROTOCOL. {language === 'fa' ? 'تمامی حقوق محفوظ است.' : 'ALL RIGHTS RESERVED.'}
             </div>
@@ -39,19 +59,24 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </h4>
             <ul className="space-y-2 text-[11px]">
               <li>
-                <button onClick={() => onNavigate('home')} className="hover:text-white transition">
+                <a {...linkTo('home')} className="hover:text-white transition">
                   {t('nav.home', 'صفحه اصلی')}
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('levels')} className="hover:text-white transition">
+                <a {...linkTo('about')} className="hover:text-white transition">
+                  {language === 'fa' ? 'درباره تیجکس' : 'About TGEX'}
+                </a>
+              </li>
+              <li>
+                <a {...linkTo('levels')} className="hover:text-white transition">
                   {t('nav.levels', 'جدول سطوح A تا T')}
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('ranks')} className="hover:text-white transition">
+                <a {...linkTo('ranks')} className="hover:text-white transition">
                   {t('nav.ranks', 'رتبه‌ها و افتخارات')}
-                </button>
+                </a>
               </li>
             </ul>
           </div>
@@ -63,19 +88,19 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </h4>
             <ul className="space-y-2 text-[11px]">
               <li>
-                <button onClick={() => onNavigate('dashboard')} className="hover:text-white transition text-blue-400">
+                <a {...linkTo('dashboard')} className="hover:text-white transition text-blue-400">
                   {t('nav.dashboard', 'داشبورد کاربری')} (User Dashboard)
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('login')} className="hover:text-white transition">
+                <a {...linkTo('login')} className="hover:text-white transition">
                   {t('nav.login', 'ورود به سیستم')} (Sign In)
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('auth-architecture')} className="hover:text-white transition">
+                <a {...linkTo('auth-architecture')} className="hover:text-white transition">
                   {language === 'fa' ? 'معماری امنیتی و احراز هویت' : 'Security Architecture'}
-                </button>
+                </a>
               </li>
             </ul>
           </div>
@@ -87,29 +112,34 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
             </h4>
             <ul className="space-y-2 text-[11px]">
               <li>
-                <button onClick={() => onNavigate('terms')} className="hover:text-white transition">
+                <a {...linkTo('terms')} className="hover:text-white transition">
                   {language === 'fa' ? 'شرایط و مقررات استفاده' : 'Terms & Conditions'}
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('privacy')} className="hover:text-white transition">
+                <a {...linkTo('privacy')} className="hover:text-white transition">
                   {language === 'fa' ? 'حفظ حریم خصوصی و امنیت داده‌ها' : 'Privacy Policy'}
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('risk')} className="hover:text-amber-400 transition">
+                <a {...linkTo('risk')} className="hover:text-amber-400 transition">
                   {language === 'fa' ? 'بیانیه جامع افشای ریسک‌های مالی' : 'Risk Disclosure Statement'}
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('faq')} className="hover:text-white transition">
+                <a {...linkTo('faq')} className="hover:text-white transition">
                   {t('nav.faq', 'مرکز سوالات متداول')}
-                </button>
+                </a>
               </li>
               <li>
-                <button onClick={() => onNavigate('support-tickets')} className="hover:text-cyan-300 transition flex items-center gap-1">
-                  <span>{language === 'fa' ? 'پشتیبانی و تیکت‌ها' : 'Support & Tickets'}</span>
-                </button>
+                <a {...linkTo('contact')} className="hover:text-cyan-300 transition">
+                  {language === 'fa' ? 'تماس با ما و پشتیبانی' : 'Contact & Support'}
+                </a>
+              </li>
+              <li>
+                <a {...linkTo('support-tickets')} className="hover:text-cyan-300 transition">
+                  {language === 'fa' ? 'پشتیبانی و تیکت‌ها' : 'Support & Tickets'}
+                </a>
               </li>
             </ul>
           </div>

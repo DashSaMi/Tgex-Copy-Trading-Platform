@@ -173,6 +173,46 @@ const NOT_FOUND_HTML = `<!DOCTYPE html>
 </body>
 </html>`;
 
+// Version advertised in the MCP Server Card and the machine-readable endpoints.
+const SITE_VERSION = '1.0.0';
+
+// Machine-readable Markdown representation of the homepage. Served when an agent
+// requests `Accept: text/markdown` or fetches /index.md directly, so the content
+// costs far fewer tokens than parsing the HTML SPA shell.
+function renderHomepageMarkdown(base: string): string {
+  return `# تیجکس (TGEX) — پلتفرم کپی تریدینگ غیرحضانتی و ماتریس ۲۰ سطحی
+
+> TGEX (تیجکس) is a non-custodial copy-trading platform paired with a transparent
+> 20-level reward matrix. Funds never leave the user's own exchange account: TGEX
+> connects through read-only (no-withdrawal) API keys, and network rewards are paid
+> on realized profit — not on deposits.
+
+## Key facts
+- Product: Copy trading + 20-level network matrix + 3% leadership pool
+- Custody: Non-custodial — read-only exchange API keys, no withdrawal permission
+- Rewards: Calculated on realized profit (Realized Profit), never on deposits
+- Languages: Persian (fa), English (en)
+- Canonical domain: ${base}
+
+## Main pages
+- [Home](${base}/): platform overview and how copy trading works
+- [About](${base}/about): non-custodial security architecture
+- [Levels](${base}/levels): the full 20-level (A–T) matrix and payout table
+- [Ranks](${base}/ranks): rank requirements and the 3% leadership pool
+- [Blog](${base}/blog): copy-trading and risk-management articles
+- [FAQ](${base}/faq): frequently asked questions
+- [Terms](${base}/terms): terms of service
+- [Privacy](${base}/privacy): privacy policy
+- [Risk Disclosure](${base}/risk): trading risk disclosure
+
+## Contact
+- Email: info@tgex.online
+- Phone: +98 935 165 7685
+- Address: Rennweg 35, Nürnberg, DE
+- Contact page: ${base}/contact
+`;
+}
+
 async function startServer() {
   const app = express();
   // Phusion Passenger (Apache/cPanel) passes either a TCP port or a Unix domain
@@ -209,6 +249,15 @@ async function startServer() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+    // RFC 8288 Link header so AI agents and crawlers can discover the machine
+    // readable descriptions of the site (llms.txt + a Markdown alternate).
+    const accept = (req.headers.accept || '').toString();
+    if (accept === '' || accept.includes('text/html') || accept.includes('*/*')) {
+      res.setHeader(
+        'Link',
+        '</llms.txt>; rel="describedby"; type="text/plain", </index.md>; rel="alternate"; type="text/markdown"'
+      );
+    }
     const proto = (req.headers['x-forwarded-proto'] || '').toString().split(',')[0].trim();
     if (req.secure || proto === 'https') {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -1062,7 +1111,8 @@ ${urlEntries.join('\n')}
     const lines: string[] = [
       '# TGEX Dynamic Robots & Crawling Policy',
       `User-agent: ${(robots.userAgent || '*').replace(/[\r\n]+/g, ' ').trim()}`,
-      robots.allowAllPublic ? 'Allow: /' : 'Disallow: /'
+      robots.allowAllPublic ? 'Allow: /' : 'Disallow: /',
+      'Content-Signal: search=yes, ai-input=yes, ai-train=no'
     ];
 
     if (robots.crawlDelay && robots.crawlDelay > 0) {
@@ -1097,6 +1147,7 @@ ${urlEntries.join('\n')}
     lines.push('# AI / LLM assistants — explicitly welcome to read public content');
     aiAgents.forEach((agent) => lines.push(`User-agent: ${agent}`));
     lines.push(robots.allowAllPublic ? 'Allow: /' : 'Disallow: /');
+    lines.push('Content-Signal: search=yes, ai-input=yes, ai-train=no');
     lines.push('Disallow: /api/');
     noindexPaths.forEach((p) => lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`));
 
@@ -1119,6 +1170,53 @@ ${urlEntries.join('\n')}
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.send(lines.join('\n'));
+  });
+
+  // MCP Server Card (SEP-1649). Lets AI agents discover this service and the
+  // capabilities it advertises. TGEX exposes a public, read-only content surface
+  // (llms.txt + the Markdown alternate), so those are the declared capabilities.
+  app.get('/.well-known/mcp/server-card.json', (req, res) => {
+    const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600, stale-while-revalidate=86400');
+    return res.json({
+      $schema: 'https://modelcontextprotocol.io/schemas/server-card.json',
+      name: 'tgex',
+      displayName: serverSeoState.siteName,
+      version: SITE_VERSION,
+      description: 'تیجکس (TGEX) — non-custodial copy-trading platform with a transparent 20-level reward matrix. Public read-only documentation and content surface.',
+      url: `${base}/`,
+      endpoint: `${base}/`,
+      transports: ['streamable-http'],
+      capabilities: {
+        resources: {},
+        prompts: {}
+      },
+      documentation: `${base}/llms.txt`,
+      contact: 'info@tgex.online',
+      homepage: `${base}/`
+    });
+  });
+
+  // Markdown representation of the homepage (explicit path).
+  app.get('/index.md', (req, res) => {
+    const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Vary', 'Accept');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.send(renderHomepageMarkdown(base));
+  });
+
+  // Content negotiation: return Markdown when an agent asks for it on the root,
+  // otherwise fall through to the normal HTML SPA shell.
+  app.get('/', (req, res, next) => {
+    const accept = (req.headers.accept || '').toString();
+    if (!accept.includes('text/markdown')) return next();
+    const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Vary', 'Accept');
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
+    return res.send(renderHomepageMarkdown(base));
   });
 
   app.get('/api/seo/public', (req, res) => {

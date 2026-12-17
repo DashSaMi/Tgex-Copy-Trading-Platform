@@ -2,6 +2,7 @@
 # Search engines
 User-agent: *
 Allow: /
+Content-Signal: search=yes, ai-input=yes, ai-train=no
 Disallow: /api/
 Disallow: /login
 Disallow: /signup
@@ -27,6 +28,7 @@ User-agent: CCBot
 User-agent: cohere-ai
 User-agent: meta-externalagent
 Allow: /
+Content-Signal: search=yes, ai-input=yes, ai-train=no
 Disallow: /api/
 Disallow: /login
 Disallow: /signup

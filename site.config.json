@@ -5,7 +5,7 @@
   "baseUrl": "https://tgex.online",
   "defaultLocale": "fa",
   "locales": ["fa", "en"],
-  "contactEmail": "support@tgex.io",
+  "contactEmail": "info@tgex.online",
   "build": {
     "command": "npm run build",
     "outputDir": "dist",

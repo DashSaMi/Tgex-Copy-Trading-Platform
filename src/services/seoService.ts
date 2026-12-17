@@ -1045,7 +1045,15 @@ ${urlNodes.join('\n')}
       publisher: {
         '@type': 'Organization',
         name: this.state.siteName,
-        url: base
+        url: base,
+        email: 'info@tgex.online',
+        telephone: '+989351657685',
+        address: {
+          '@type': 'PostalAddress',
+          streetAddress: 'Rennweg 35',
+          addressLocality: 'Nürnberg',
+          addressCountry: 'DE'
+        }
       }
     };
 
