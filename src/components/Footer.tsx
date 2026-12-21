@@ -1,7 +1,7 @@
 import React from 'react';
 import { PageId } from '../types';
 import { useLanguage } from '../context/LanguageContext';
-import { ShieldCheck, Mail, Globe, Lock, ArrowUpRight } from 'lucide-react';
+import { ShieldCheck, Mail, Lock, ArrowUpRight } from 'lucide-react';
 
 interface FooterProps {
   onNavigate: (page: PageId) => void;
@@ -41,10 +41,6 @@ export const Footer: React.FC<FooterProps> = ({ onNavigate }) => {
               <a href="mailto:info@tgex.online" className="flex items-center gap-2 hover:text-white transition">
                 <Mail className="w-3.5 h-3.5 text-blue-400" />
                 <span>info@tgex.online</span>
-              </a>
-              <a href="tel:+989351657685" className="flex items-center gap-2 hover:text-white transition">
-                <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                <span>+98 935 165 7685</span>
               </a>
             </div>
             <div className="text-[10px] text-slate-500 font-mono">
