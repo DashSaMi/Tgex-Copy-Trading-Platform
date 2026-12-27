@@ -11,14 +11,18 @@ import { dbClient } from '../../services/db/dbClient';
 import { rankService } from '../../services/rankService';
 import { callexService } from '../../services/callexService';
 import { DashboardSidebar } from './DashboardSidebar';
+import { LanguageSwitcher } from '../LanguageSwitcher';
 import { UserNetworkPage } from '../network/UserNetworkPage';
 import { TwentyLevelsPage } from '../levels/TwentyLevelsPage';
 import { UserEarningsPage } from '../earnings/UserEarningsPage';
 import { UserRankPage } from '../rank/UserRankPage';
 import { UserWithdrawalsSection } from './UserWithdrawalsSection';
 import { UserSupportTicketsSection } from './UserSupportTicketsSection';
+import { PendingReferralsSection } from './PendingReferralsSection';
+import { HybridNetworkTreeCard } from './HybridNetworkTreeCard';
 import { AdCanvasPage } from './AdCanvasPage';
 import { useLanguage } from '../../context/LanguageContext';
+import { useChartTheme } from '../../context/ThemeContext';
 import {
   Users,
   Layers,
@@ -27,6 +31,7 @@ import {
   Copy,
   Check,
   ShieldCheck,
+  Clock,
   ChevronRight,
   ChevronLeft,
   PanelLeftOpen,
@@ -35,7 +40,8 @@ import {
   Wallet,
   CheckCircle2,
   UserPlus,
-  RefreshCw
+  RefreshCw,
+  Settings
 } from 'lucide-react';
 import {
   AreaChart,
@@ -63,6 +69,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   initialTab
 }) => {
   const { language, dir, t } = useLanguage();
+  const chartTheme = useChartTheme();
   const isFa = language === 'fa';
   const [dbTick, setDbTick] = useState(0);
 
@@ -139,10 +146,14 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     globalPosition: (() => {
       const n = resolveGlobalPositionNumber({
         globalPosition: (relationalData?.user as any)?.globalPosition || (user as any).globalPosition,
+        placementDepth: (relationalData?.user as any)?.placementDepth ?? (user as any).placementDepth,
+        placementStatus: (relationalData?.user as any)?.placementStatus || (user as any).placementStatus,
         level: relationalData?.user?.level || user.networkLevel
       } as any);
       return n > 0 ? globalPositionLetterFromNumber(n) : '';
     })(),
+    placementStatus: (((relationalData?.user as any)?.placementStatus || (user as any).placementStatus || 'ACTIVE') as 'PENDING_PLACEMENT' | 'ACTIVE'),
+    placementDepth: ((relationalData?.user as any)?.placementDepth ?? (user as any).placementDepth ?? null) as number | null,
     referralCode: userReferralCode,
     placementParentId: userPlacementId,
     totalNetworkCount: totalNet,
@@ -444,6 +455,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     notifications: t('dash.nav.notifications'),
     'support-tickets': t('dash.nav.support_tickets', 'تیکت‌های پشتیبانی'),
     ads: t('dash.nav.ads', 'تبلیغات و بورد شخصی'),
+    settings: t('dash.nav.settings', isFa ? 'تنظیمات' : 'Settings'),
     profile: isFa ? 'پروفایل' : 'Profile'
   };
 
@@ -566,6 +578,26 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
             </div>
           </header>
 
+          {/* Pending Placement banner — the sponsor has not assigned this member's seat yet */}
+          {activeUser.placementStatus === 'PENDING_PLACEMENT' && (
+            <div
+              data-testid="pending-placement-banner"
+              className="flex items-start gap-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-amber-100"
+            >
+              <Clock className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+              <div className="text-xs sm:text-sm leading-6">
+                <div className="font-bold text-amber-200 mb-0.5">
+                  {isFa ? 'جایگاه کمیسیون‌دهی شما در حال تعیین است' : 'Your commission placement is being assigned'}
+                </div>
+                <p>
+                  {isFa
+                    ? 'جایگاه کمیسیون‌دهی شما توسط فرد بالادستی در حال تعیین است. پس از تعیین جایگاه، ساختار شبکه و وضعیت کمیسیون شما به‌روزرسانی خواهد شد.'
+                    : 'Your commission seat is being assigned by your sponsor. Once the placement is confirmed, your network structure and commission status will be updated.'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Animated Tab Views */}
           <AnimatePresence mode="wait">
             <motion.div
@@ -579,6 +611,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               {/* TAB 1: OVERVIEW */}
               {activeTab === 'overview' && (
                 <div className="space-y-6">
+                  {/* Pending Referrals — sponsor assigns seats for new sign-ups */}
+                  <PendingReferralsSection user={activeUser} />
+
                   {/* 4 High-Signal Primary KPIs */}
                   <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                     {/* KPI 1: Callex Account Balance (Live Deposits + Copy-Trade Profit) */}
@@ -717,6 +752,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     </div>
                   </section>
 
+                  {/* Hybrid Network Tree — upline, referral code/link, network KPIs */}
+                  <HybridNetworkTreeCard
+                    user={activeUser}
+                    onOpenNetwork={() => setActiveTab('network')}
+                  />
+
                   {/* 12-Column Main Bento Workspace: Chart (8) + Invite & Activity (4) */}
                   <section className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-stretch">
                     {/* Earnings Chart (8 cols) */}
@@ -774,27 +815,24 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                 <stop offset="95%" stopColor="#06b6d4" stopOpacity={0} />
                               </linearGradient>
                             </defs>
-                            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                            <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
                             <XAxis
                               dataKey="period"
-                              stroke="#64748b"
-                              tick={{ fontSize: 11, fill: '#94a3b8' }}
+                              stroke={chartTheme.axis}
+                              tick={{ fontSize: 11, fill: chartTheme.axis }}
                               axisLine={false}
                               tickLine={false}
                             />
                             <YAxis
-                              stroke="#64748b"
-                              tick={{ fontSize: 11, fill: '#94a3b8' }}
+                              stroke={chartTheme.axis}
+                              tick={{ fontSize: 11, fill: chartTheme.axis }}
                               axisLine={false}
                               tickLine={false}
                             />
                             <Tooltip
                               contentStyle={{
-                                backgroundColor: '#0f172a',
-                                borderColor: 'rgba(255,255,255,0.12)',
-                                borderRadius: '10px',
-                                fontSize: '12px',
-                                color: '#f8fafc'
+                                ...chartTheme.tooltip,
+                                borderRadius: '10px'
                               }}
                             />
                             <Area
@@ -960,7 +998,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
               {/* TAB 3: MY REFERRALS */}
               {activeTab === 'referrals' && (
-                <div className="p-5 sm:p-6 rounded-2xl bg-[#0B0F17] border border-white/[0.08] space-y-5">
+                <div className="space-y-5">
+                  <div className="p-5 sm:p-6 rounded-2xl bg-[#0B0F17] border border-white/[0.08]">
+                    <PendingReferralsSection user={activeUser} compact />
+                  </div>
+                  <div className="p-5 sm:p-6 rounded-2xl bg-[#0B0F17] border border-white/[0.08] space-y-5">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/[0.06]">
                     <div>
                       <h2 className="text-lg font-bold text-white">{t('dash.referrals.title')}</h2>
@@ -1033,6 +1075,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         )}
                       </tbody>
                     </table>
+                  </div>
                   </div>
                 </div>
               )}
@@ -1149,7 +1192,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         </div>
                         <p className="text-slate-400 leading-relaxed">{t('dash.security.recovery_key_desc')}</p>
                         <div className="font-mono text-xs text-slate-200 bg-slate-950 px-3.5 py-2 rounded-lg border border-white/10 w-fit" dir="ltr">
-                          {t('dash.security.recovery_key_label')} TGEX-8921-74GA
+                          {t('dash.security.recovery_key_label')} TA-8921-74GA
                         </div>
                       </div>
                     ) : (
@@ -1189,6 +1232,29 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         <p className="text-slate-400 text-xs leading-relaxed">{act.description}</p>
                       </div>
                     ))}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB: SETTINGS (language switcher lives here) */}
+              {activeTab === 'settings' && (
+                <div className="max-w-2xl space-y-5">
+                  <div className="p-5 sm:p-6 rounded-2xl bg-[#0B0F17] border border-white/[0.08] space-y-4">
+                    <h2 className="text-base font-bold text-white flex items-center gap-2 pb-3 border-b border-white/[0.06]">
+                      <Settings className="w-4 h-4 text-blue-400" />
+                      <span>{t('dash.nav.settings', isFa ? 'تنظیمات' : 'Settings')}</span>
+                    </h2>
+                    <div className="space-y-1.5">
+                      <div className="text-sm font-semibold text-white">
+                        {isFa ? 'زبان نمایش' : 'Display Language'}
+                      </div>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        {isFa
+                          ? 'زبان کل رابط کاربری پلتفرم را انتخاب کنید. این تنظیم در همه صفحه‌ها اعمال می‌شود.'
+                          : 'Choose the language for the entire platform interface. This preference applies across the site.'}
+                      </p>
+                    </div>
+                    <LanguageSwitcher variant="mobile" />
                   </div>
                 </div>
               )}

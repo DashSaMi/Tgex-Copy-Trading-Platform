@@ -1,19 +1,25 @@
 import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { PageId, User, DashboardTab } from './types';
 import { authService } from './services/authService';
+import { notificationService } from './services/notificationService';
 import { motion, AnimatePresence } from 'motion/react';
 import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { ThemeProvider } from './context/ThemeContext';
 import { LanguageLoadingOverlay } from './components/LanguageLoadingOverlay';
+import { TopLoadingBar } from './components/TopLoadingBar';
 
 // Pages
-// HomePage stays eager for a fast first paint; every other route is code-split
-// via React.lazy so the initial bundle only ships what the landing page needs.
+// MainPage/HomePage stay eager for a fast first paint; every other route is
+// code-split via React.lazy so the initial bundle only ships what the landing
+// page needs. `HomePage` content is now served at the "همکاری در فروش" route.
+import { MainPage } from './components/pages/MainPage';
 import { HomePage } from './components/pages/HomePage';
 
 // Public Pages (lazy)
 const AboutPage = lazy(() => import('./components/pages/AboutPage').then((m) => ({ default: m.AboutPage })));
+const EducationPage = lazy(() => import('./components/pages/EducationPage').then((m) => ({ default: m.EducationPage })));
 const RanksPage = lazy(() => import('./components/pages/RanksPage').then((m) => ({ default: m.RanksPage })));
 const FaqPage = lazy(() => import('./components/pages/FaqPage').then((m) => ({ default: m.FaqPage })));
 const BlogPage = lazy(() => import('./components/pages/BlogPage').then((m) => ({ default: m.BlogPage })));
@@ -21,6 +27,7 @@ const BlogDetailPage = lazy(() => import('./components/pages/BlogDetailPage').th
 const TermsPage = lazy(() => import('./components/pages/TermsPage').then((m) => ({ default: m.TermsPage })));
 const PrivacyPage = lazy(() => import('./components/pages/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
 const RiskDisclosurePage = lazy(() => import('./components/pages/RiskDisclosurePage').then((m) => ({ default: m.RiskDisclosurePage })));
+const Web3Page = lazy(() => import('./components/pages/Web3Page').then((m) => ({ default: m.Web3Page })));
 
 // Authentication Pages (lazy)
 const LoginPage = lazy(() => import('./components/auth/LoginPage').then((m) => ({ default: m.LoginPage })));
@@ -60,6 +67,9 @@ const PUBLIC_FAST_PAGES = new Set<PageId>([
   'terms',
   'privacy',
   'risk',
+  'affiliate',
+  'education',
+  'web3',
 ]);
 
 const resolveRouteFromPathname = (pathname: string): { page: PageId; blogSlug?: string; shouldReplaceHome?: boolean } => {
@@ -84,7 +94,7 @@ function AppContent() {
   const [currentPage, setCurrentPage] = useState<PageId>(() => resolveRouteFromPathname(window.location.pathname).page);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [pendingEmail, setPendingEmail] = useState<string>('');
-  const [referralCode, setReferralCode] = useState<string>('DX-482917');
+  const [referralCode, setReferralCode] = useState<string>('');
   const [selectedBlogSlug, setSelectedBlogSlug] = useState<string>(
     () => resolveRouteFromPathname(window.location.pathname).blogSlug || 'complete-guide-to-20-level-matrix-rewards'
   );
@@ -93,6 +103,20 @@ function AppContent() {
   const [dashboardInitialTab, setDashboardInitialTab] = useState<DashboardTab>('overview');
   const [authTransitionDir, setAuthTransitionDir] = useState<number>(0);
   const [dbReady, setDbReady] = useState<boolean>(() => isDatabaseHydrated());
+  const [barActive, setBarActive] = useState<boolean>(true);
+
+  // Drive the transparent fixed top loading bar. It stays on while the SQL
+  // snapshot is still hydrating, then completes and fades on every route
+  // change — no overlay, no background, just the bar.
+  useEffect(() => {
+    if (!dbReady) {
+      setBarActive(true);
+      return;
+    }
+    setBarActive(true);
+    const id = window.setTimeout(() => setBarActive(false), 420);
+    return () => window.clearTimeout(id);
+  }, [dbReady, currentPage]);
 
   // Hydrate the in-memory mirror from the server SQL store before rendering.
   useEffect(() => {
@@ -163,6 +187,8 @@ function AppContent() {
       try {
         const params = new URLSearchParams(window.location.search);
         setSharedAdUserId(params.get('shareAds'));
+        const ref = params.get('ref');
+        if (ref) setReferralCode(ref);
       } catch {
         // ignore
       }
@@ -272,6 +298,15 @@ function AppContent() {
 
   const handleLoginSuccess = (user: User) => {
     setCurrentUser(user);
+    notificationService.add(user.id, {
+      category: 'account',
+      tone: 'success',
+      title: language === 'fa' ? 'ورود موفق به حساب' : 'Successful sign-in',
+      message: language === 'fa'
+        ? 'شما با موفقیت وارد حساب کاربری خود شدید.'
+        : 'You signed in to your account successfully.',
+      actionPage: 'dashboard'
+    });
     showToast(t('auth.login.success_msg').replace('{name}', user.fullName || user.email));
     handleNavigate('dashboard', user);
   };
@@ -284,11 +319,30 @@ function AppContent() {
 
   const handleVerificationComplete = (user: User) => {
     setCurrentUser(user);
+    notificationService.add(user.id, {
+      category: 'academy',
+      tone: 'success',
+      title: language === 'fa' ? 'خوش آمدید به آکادمی تیجکس' : 'Welcome to Tgex Academy',
+      message: language === 'fa'
+        ? 'ایمیل شما تأیید و حساب کاربری‌تان فعال شد. سفر یادگیری و درآمد شما آغاز شد.'
+        : 'Your email was verified and your account is now active. Your learning journey has begun.',
+      actionPage: 'dashboard'
+    });
     showToast(t('auth.verify.success_msg'));
     handleNavigate('dashboard', user);
   };
 
   const handleLogout = async () => {
+    if (currentUser) {
+      notificationService.add(currentUser.id, {
+        category: 'account',
+        tone: 'info',
+        title: language === 'fa' ? 'خروج از حساب' : 'Signed out',
+        message: language === 'fa'
+          ? 'از حساب کاربری خود خارج شدید. تاریخچه فعالیت شما محفوظ است و در ورود بعدی نمایش داده می‌شود.'
+          : 'You signed out. Your activity history is preserved and will reappear on your next sign-in.'
+      });
+    }
     await authService.logout();
     setCurrentUser(null);
     showToast(t('auth.logout.success_msg'));
@@ -296,15 +350,14 @@ function AppContent() {
   };
 
   // Marketing pages paint immediately. Login, dashboard, and admin wait for the SQL snapshot
-  // because those screens read the hydrated user store.
+  // because those screens read the hydrated user store. While waiting we only
+  // paint the transparent top loading bar — no full-screen background overlay.
   if (!dbReady && !PUBLIC_FAST_PAGES.has(currentPage)) {
     return (
-      <div className="fixed inset-0 z-[9998] bg-[#05070A] flex items-center justify-center" dir="ltr">
-        <div className="text-center space-y-3">
-          <div className="w-10 h-10 mx-auto rounded-full border-2 border-blue-500/30 border-t-cyan-400 animate-spin" />
-          <p className="text-xs font-mono text-slate-400">Syncing database…</p>
-        </div>
-      </div>
+      <>
+        <TopLoadingBar active={barActive} />
+        <div className="min-h-screen bg-[#05070A]" dir="ltr" />
+      </>
     );
   }
 
@@ -315,6 +368,7 @@ function AppContent() {
   if (sharedAdUserId) {
     return (
       <div className="min-h-screen bg-[#05070A] text-slate-100 flex flex-col p-3 sm:p-6 lg:p-8 selection:bg-blue-600/30 selection:text-blue-300 antialiased" dir={dir}>
+        <TopLoadingBar active={barActive} />
         <div className="max-w-7xl mx-auto w-full space-y-6">
           <div className="flex justify-between items-center">
             <button
@@ -326,13 +380,13 @@ function AppContent() {
               }}
               className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/10 text-xs text-slate-400 hover:text-white transition cursor-pointer"
             >
-              ← {language === 'fa' ? 'بازگشت به صفحه اصلی پلتفرم' : 'Back to Platform Home'}
+              ← {language === 'fa' ? 'بازگشت به صفحه اصلی آکادمی' : 'Back to Academy Home'}
             </button>
 
-            <span className="text-xs text-slate-500 font-mono">TGEX AdSpace # {sharedAdUserId}</span>
+            <span className="text-xs text-slate-500 font-mono">Tgex Academy AdSpace # {sharedAdUserId}</span>
           </div>
 
-          <Suspense fallback={<div className="min-h-[40vh] flex items-center justify-center" dir="ltr"><div className="w-9 h-9 rounded-full border-2 border-blue-500/30 border-t-cyan-400 animate-spin" /></div>}>
+          <Suspense fallback={null}>
             <AdCanvasPage userId={sharedAdUserId} isPublicShared={true} />
           </Suspense>
         </div>
@@ -343,15 +397,18 @@ function AppContent() {
   // Dedicated Secret Admin Login Route (only accessible via exact secret path)
   if (currentPage === SECRET_ADMIN_LOGIN_PATH) {
     return (
-      <Suspense fallback={<div className="min-h-screen bg-[#05070A] flex items-center justify-center text-xs text-slate-400">در حال بارگذاری...</div>}>
-        <AdminLoginPage
-          onNavigate={handleNavigate}
-          onAdminLoginSuccess={() => {
-            showToast(t('admin.login.success_msg'));
-            handleNavigate('admin');
-          }}
-        />
-      </Suspense>
+      <>
+        <TopLoadingBar active={barActive} />
+        <Suspense fallback={<div className="min-h-screen bg-[#05070A]" />}>
+          <AdminLoginPage
+            onNavigate={handleNavigate}
+            onAdminLoginSuccess={() => {
+              showToast(t('admin.login.success_msg'));
+              handleNavigate('admin');
+            }}
+          />
+        </Suspense>
+      </>
     );
   }
 
@@ -359,6 +416,7 @@ function AppContent() {
   if (isAdminRoute && adminAuthService.isAuthenticated()) {
     return (
       <div className="min-h-screen overflow-x-hidden bg-[#05070A] text-slate-100 selection:bg-blue-600/30 selection:text-blue-300 antialiased" dir={dir}>
+        <TopLoadingBar active={barActive} />
         {toastMessage && (
           <div className={`fixed bottom-6 ${dir === 'rtl' ? 'left-6' : 'right-6'} z-50 p-4 rounded-2xl bg-blue-600 text-white text-xs font-bold shadow-2xl shadow-blue-600/40 animate-in slide-in-from-bottom-5 duration-200 flex items-center gap-3 border border-white/15`}>
             <span className="w-2 h-2 rounded-full bg-white animate-pulse"></span>
@@ -371,7 +429,7 @@ function AppContent() {
             </button>
           </div>
         )}
-        <Suspense fallback={<div className="min-h-screen bg-[#05070A] flex items-center justify-center text-xs text-slate-400">در حال بارگذاری پنل مدیریت...</div>}>
+        <Suspense fallback={<div className="min-h-screen bg-[#05070A]" />}>
           <AdminLayout
             currentUser={currentUser}
             onNavigatePage={handleNavigate}
@@ -389,6 +447,9 @@ function AppContent() {
   return (
     <div className="min-h-screen overflow-x-clip bg-[#05070A] text-slate-100 flex flex-col selection:bg-blue-600/30 selection:text-blue-300 antialiased" dir={dir}>
       
+      {/* Transparent fixed page-loading bar (no background, just the bar) */}
+      <TopLoadingBar active={barActive} />
+
       {/* Toast Notification */}
       {toastMessage && (
         <div className={`fixed bottom-6 ${dir === 'rtl' ? 'left-6' : 'right-6'} z-50 p-4 rounded-2xl bg-blue-600 text-white text-xs font-bold shadow-2xl shadow-blue-600/40 animate-in slide-in-from-bottom-5 duration-200 flex items-center gap-3 border border-white/15`}>
@@ -438,7 +499,7 @@ function AppContent() {
 
       {/* Main Page Content Body */}
       <main className="flex-1 overflow-x-clip">
-        <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center" dir="ltr"><div className="w-9 h-9 rounded-full border-2 border-blue-500/30 border-t-cyan-400 animate-spin" /></div>}>
+        <Suspense fallback={null}>
         <AnimatePresence
           mode="wait"
           custom={{ authDir: authTransitionDir, isRtl: dir === 'rtl' }}
@@ -498,7 +559,11 @@ function AppContent() {
             exit="exit"
             className="w-full h-full"
           >
-            {currentPage === 'home' && <HomePage onNavigate={handleNavigate} />}
+            {currentPage === 'home' && <MainPage onNavigate={handleNavigate} />}
+            {currentPage === 'affiliate' && <HomePage onNavigate={handleNavigate} />}
+            {currentPage === 'education' && (
+              <EducationPage currentUser={currentUser} onNavigate={handleNavigate} />
+            )}
             {currentPage === 'about' && <AboutPage onNavigate={handleNavigate} />}
             {currentPage === 'blog' && (
               <BlogPage
@@ -531,6 +596,7 @@ function AppContent() {
             {currentPage === 'terms' && <TermsPage onNavigate={handleNavigate} />}
             {currentPage === 'privacy' && <PrivacyPage onNavigate={handleNavigate} />}
             {currentPage === 'risk' && <RiskDisclosurePage onNavigate={handleNavigate} />}
+            {currentPage === 'web3' && <Web3Page onNavigate={handleNavigate} />}
 
             {/* Authentication Pages */}
             {currentPage === 'login' && (
@@ -548,6 +614,7 @@ function AppContent() {
             {(currentPage === 'signup' || currentPage === 'register') && (
               <RegisterPage
                 onNavigate={handleNavigate}
+                initialReferralCode={referralCode}
                 onEmailVerificationNeeded={(email) => {
                   setPendingEmail(email);
                   handleNavigate('verify-email');
@@ -614,7 +681,7 @@ function AppContent() {
 
 
             {(isAdminRoute || currentPage === 'admin-login') && !adminAuthService.isAuthenticated() && (
-              <HomePage onNavigate={handleNavigate} />
+              <MainPage onNavigate={handleNavigate} />
             )}
           </motion.div>
         </AnimatePresence>
@@ -630,10 +697,12 @@ function AppContent() {
 
 export function App() {
   return (
-    <LanguageProvider>
-      <LanguageLoadingOverlay />
-      <AppContent />
-    </LanguageProvider>
+    <ThemeProvider>
+      <LanguageProvider>
+        <LanguageLoadingOverlay />
+        <AppContent />
+      </LanguageProvider>
+    </ThemeProvider>
   );
 }
 

@@ -93,7 +93,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
             تنظیم کلمه عبور جدید
           </h1>
           <p className="text-xs text-slate-400">
-            کلمه عبور جدید و مستحکمی برای حساب تیجکس (Tgex) خود انتخاب فرمایید.
+            کلمه عبور جدید و مستحکمی برای حساب آکادمی تیجکس (Tgex Academy) خود انتخاب فرمایید.
           </p>
           {email && (
             <p className="text-[11px] text-emerald-400 font-semibold" dir="ltr">{email}</p>

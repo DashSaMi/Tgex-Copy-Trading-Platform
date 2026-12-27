@@ -13,6 +13,9 @@ export type PageId =
   | 'terms'
   | 'privacy'
   | 'risk'
+  | 'affiliate'
+  | 'education'
+  | 'web3'
   // Dedicated Authentication Pages
   | 'login'
   | 'signup'
@@ -62,7 +65,8 @@ export type DashboardTab =
   | 'security'
   | 'notifications'
   | 'support-tickets'
-  | 'ads';
+  | 'ads'
+  | 'settings';
 
 export interface NavItem {
   id: PageId;
@@ -150,6 +154,14 @@ export interface User {
   placementParentId: string;
   networkLevel: string;
   /**
+   * Positioning lifecycle: new registrations start as 'PENDING_PLACEMENT' until
+   * their sponsor assigns a placement seat through the backend.
+   */
+  placementStatus?: 'PENDING_PLACEMENT' | 'ACTIVE';
+  /** Canonical numeric global depth (weighted placement path). */
+  placementDepth?: number | null;
+  placementOffset?: number;
+  /**
    * Global Position (A..Z, no 20-layer cap): the member's absolute seat in the
    * WHOLE TGEX Hybrid System. Distinct from `networkLevel`/Local Network Level,
    * which is the relative 1..20 depth inside a member's own downline.
@@ -187,6 +199,8 @@ export interface AuthSession {
   token: string;
   refreshToken: string;
   expiresAt: number;
+  /** Server-issued session token used by authenticated backend endpoints (placement ops). */
+  serverToken?: string;
 }
 
 export interface LoginPayload {
@@ -484,7 +498,8 @@ export type AdminTab =
   | 'admins'
   | 'roles'
   | 'settings'
-  | 'tickets';
+  | 'tickets'
+  | 'education';
 
 export interface BlogAuthor {
   name: string;

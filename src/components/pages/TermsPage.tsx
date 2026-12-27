@@ -17,7 +17,7 @@ export const TermsPage: React.FC<TermsPageProps> = ({ onNavigate }) => {
           LEGAL & TERMS OF SERVICE
         </div>
         <h1 className="text-2xl sm:text-4xl font-black text-white">
-          {language === 'fa' ? 'شرایط و قوانین استفاده از تیجکس (TGEX)' : 'Terms & Conditions of Service'}
+          {language === 'fa' ? 'شرایط و قوانین استفاده از آکادمی تیجکس (Tgex Academy)' : 'Terms & Conditions of Service'}
         </h1>
         <p className="text-xs text-slate-400">{language === 'fa' ? 'آخرین بازنگری: فوریه ۲۰۲۵' : 'Last Updated: February 2025'}</p>
       </div>
@@ -27,8 +27,8 @@ export const TermsPage: React.FC<TermsPageProps> = ({ onNavigate }) => {
           <h2 className="text-base font-bold text-white">{language === 'fa' ? '۱. ماهیت خدمات پلتفرم' : '1. Nature of Platform Services'}</h2>
           <p className="text-slate-400">
             {language === 'fa'
-              ? 'پلتفرم تیجکس صرفاً یک ارایه‌دهنده فناوری و زیرساخت نرم‌افزاری بازاریابی شبکه است. تیجکس صرافی، کارگزار یا مشاور مالی دارای مجوز مدیریت دارایی شخص ثالث نمی‌باشد. تمامی تصمیمات سرمایه‌گذاری با مسئولیت شخصی کاربران اتخاذ می‌گردد.'
-              : 'Tgex is exclusively a technology provider and network marketing software infrastructure. Tgex is not an exchange, broker, or licensed third-party asset manager financial advisor. All investment decisions are made entirely at the user’s own risk.'}
+              ? 'پلتفرم آکادمی تیجکس صرفاً یک ارایه‌دهنده فناوری و زیرساخت نرم‌افزاری بازاریابی شبکه است. آکادمی تیجکس صرافی، کارگزار یا مشاور مالی دارای مجوز مدیریت دارایی شخص ثالث نمی‌باشد. تمامی تصمیمات سرمایه‌گذاری با مسئولیت شخصی کاربران اتخاذ می‌گردد.'
+              : 'Tgex Academy is exclusively a technology provider and network marketing software infrastructure. Tgex Academy is not an exchange, broker, or licensed third-party asset manager financial advisor. All investment decisions are made entirely at the user’s own risk.'}
           </p>
         </section>
 
@@ -36,8 +36,8 @@ export const TermsPage: React.FC<TermsPageProps> = ({ onNavigate }) => {
           <h2 className="text-base font-bold text-white">{language === 'fa' ? '۲. عدم تصدی و مسئولیت دارایی‌ها (Non-Custodial)' : '2. Non-Custodial Nature of Assets'}</h2>
           <p className="text-slate-400">
             {language === 'fa'
-              ? 'دارایی‌های نقدی و ارزی کاربران در حساب‌های شخصی ایشان نزد کارگزاران یا صرافی‌های طرف ثالث نگهداری شده و تیجکس فاقد هرگونه دسترسی به کلیدهای خصوصی یا امکان برداشت وجه می‌باشد.'
-              : 'User fiat and digital assets are maintained in their personal accounts with third-party brokers or exchanges. Tgex has no access to private keys or withdrawal capabilities.'}
+              ? 'دارایی‌های نقدی و ارزی کاربران در حساب‌های شخصی ایشان نزد کارگزاران یا صرافی‌های طرف ثالث نگهداری شده و آکادمی تیجکس فاقد هرگونه دسترسی به کلیدهای خصوصی یا امکان برداشت وجه می‌باشد.'
+              : 'User fiat and digital assets are maintained in their personal accounts with third-party brokers or exchanges. Tgex Academy has no access to private keys or withdrawal capabilities.'}
           </p>
         </section>
 

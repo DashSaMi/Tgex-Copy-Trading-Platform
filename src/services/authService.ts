@@ -9,14 +9,17 @@ import {
   AuthResult 
 } from '../types';
 import { adminService } from './adminService';
-import { databaseService, DbUserEntity, getLayerFromSponsor, formatReferralCode } from './db/databaseService';
+import { databaseService, hydrateDatabase, DbUserEntity, getLayerFromSponsor, formatReferralCode } from './db/databaseService';
+import { dbClient, setAuthToken } from './db/dbClient';
+import { PLACEMENT_STATUS } from './db/positioning';
 import { emailService } from './emailService';
 import { callexService } from './callexService';
 import { PLATFORM_MODE_CONFIG } from '../config/platformMode';
 import { getDoc, setDoc, getSessionDocKey } from './db/docStore';
+import { notificationService } from './notificationService';
 
 /**
- * Interface representing the TGEX Authentication Provider Contract.
+ * Interface representing the Tgex Academy Authentication Provider Contract.
  * Allows seamless hot-swapping between MockAuthService (current) 
  * and ExchangeAuthService (future production) without modifying any UI components.
  */
@@ -54,6 +57,23 @@ export function saveStoredCredential(email: string, password: string): void {
     setDoc(DOC_CREDENTIALS, creds);
   } catch (e) {
     console.error('Failed to save credentials', e);
+  }
+}
+
+/**
+ * Server-authoritative credential check (scrypt in `user_credentials` table).
+ * Used by the login screen before the OTP step; when the SQL backend is absent
+ * (static hosting) the caller falls back to the local browser credential store.
+ */
+export async function verifyServerCredentials(
+  email: string,
+  password: string
+): Promise<{ ok: boolean; status: 'ok' | 'invalid_password' | 'unavailable' }> {
+  try {
+    const session = await dbClient.createSession(email, password);
+    return session ? { ok: true, status: 'ok' } : { ok: false, status: 'invalid_password' };
+  } catch {
+    return { ok: false, status: 'unavailable' };
   }
 }
 
@@ -130,7 +150,7 @@ const MOCK_USERS: Record<string, { passwordHash: string; user: User }> = {
     user: {
       id: 'usr_892174',
       email: 'trader@tgex.io',
-      fullName: 'TGEX Demo Trader',
+      fullName: 'Tgex Academy Demo Trader',
       username: 'demo_trader',
       role: 'leader',
       isVerified: true,
@@ -274,6 +294,22 @@ function buildUserFromDbEntity(dbUser: DbUserEntity, overrides?: Partial<User>):
 export class MockAuthService implements IAuthService {
   private simulateDelay(ms = 600): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Exchanges the user's credentials for a server-issued session token
+   * (required by the placement endpoints). The document store write of a new
+   * password is fire-and-forget, so one short retry avoids a race right after
+   * sign-up. Never throws — failure only means placement actions stay locked.
+   */
+  private async obtainServerSession(email: string, password?: string): Promise<string | undefined> {
+    if (!password) return undefined;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await dbClient.createSession(email, password).catch(() => null);
+      if (res?.token) return res.token;
+      await new Promise(r => setTimeout(r, 200));
+    }
+    return undefined;
   }
 
   private determinePlacementLevel(placementCode: string, sponsorCode: string): { networkLevel: string; rankName: string; levelLetter: string; levelNumber: number } {
@@ -429,19 +465,30 @@ export class MockAuthService implements IAuthService {
     const email = payload.email.trim().toLowerCase();
     const password = payload.password;
 
-    // Strict validation
-    const credCheck = this.validateUserCredentials(email, password);
-    if (!credCheck.valid || !credCheck.user) {
+    // Server-authoritative credential check first (scrypt). Local validation is
+    // only a fallback for static/serverless hosting without the SQL backend.
+    const serverSession = await dbClient.createSession(email, password);
+    const credCheck = serverSession
+      ? { valid: true, status: 'ok' as const, user: undefined }
+      : this.validateUserCredentials(email, password);
+    if (!credCheck.valid) {
       return {
         success: false,
         state: credCheck.status === 'suspended' ? 'account_disabled' : 'invalid_credentials',
         message: credCheck.error || 'اطلاعات ورود نادرست است.'
       };
     }
+    if (serverSession && !databaseService.getUserByEmail(email)) {
+      // Server-backed account whose full profile was not hydrated locally:
+      // hydrate the scoped server snapshot so the dashboard has the user row.
+      await hydrateDatabase();
+    }
 
     let dbUser = databaseService.getUserByEmail(email);
     let updatedUser: User = {
-      ...credCheck.user,
+      ...(credCheck.user || (dbUser ? buildUserFromDbEntity(dbUser) : ({} as User))),
+      id: credCheck.user?.id || dbUser?.id || serverSession?.user.id || '',
+      email,
       lastLoginAt: new Date().toISOString()
     };
 
@@ -489,6 +536,11 @@ export class MockAuthService implements IAuthService {
       refreshToken: 'tgex_refresh_' + Math.random().toString(36).substring(2),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
     };
+
+    // Use the server-issued session minted above (or fall back on static hosting).
+    const serverToken = serverSession?.token || (await this.obtainServerSession(email, password));
+    if (serverToken) session.serverToken = serverToken;
+    setAuthToken(serverToken || null);
 
     this.saveSession(session);
 
@@ -546,12 +598,10 @@ export class MockAuthService implements IAuthService {
       };
     }
 
-    // Resolve sponsor and placement
+    // Resolve the permanent sponsor from the referral code. Placement is NO
+    // LONGER decided at registration: the new member enters PENDING_PLACEMENT
+    // and the sponsor assigns a seat later through the backend.
     const resolvedSp = databaseService.resolveSponsorAndPlacement(payload.referralCode, payload.placementCode);
-    
-    // Inherit the exact layer: 1 level deeper than the sponsor
-    // E.g., if sponsor is in Layer B, new user becomes Layer C with Level C's commission rate
-    const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
 
     const randomNum = Math.floor(100000 + Math.random() * 900000);
     const userId = 'usr_' + randomNum;
@@ -577,9 +627,10 @@ export class MockAuthService implements IAuthService {
       referralCode: userReferralCode,
       sponsorId: resolvedSp.sponsorId,
       sponsorName: resolvedSp.sponsorName,
-      placementParentId: resolvedSp.placementParentId,
-      networkLevel: layerInfo.networkLevel,
-      rankName: layerInfo.rankName,
+      placementParentId: '',
+      placementStatus: PLACEMENT_STATUS.PENDING,
+      networkLevel: 'در انتظار تعیین جایگاه (Pending Placement)',
+      rankName: 'استارتر (Starter)',
       directReferralsCount: 0,
       activeNetworkCount: 0,
       totalNetworkCount: 0,
@@ -605,12 +656,14 @@ export class MockAuthService implements IAuthService {
       phone: '+989' + Math.floor(100000000 + Math.random() * 900000000),
       sponsorId: resolvedSp.sponsorId,
       sponsorName: resolvedSp.sponsorName,
-      placementParentId: resolvedSp.placementParentId,
-      placementName: resolvedSp.placementName,
-      placementSide: resolvedSp.placementSide,
+      placementParentId: '',
+      placementName: '',
+      placementSide: 'center',
+      placementStatus: PLACEMENT_STATUS.PENDING,
+      placementOffset: 1,
       rank: 'استارتر (Starter)',
-      level: layerInfo.networkLevel,
-      globalPosition: layerInfo.levelLetter,
+      level: '',
+      globalPosition: undefined,
       accountStatus: 'active',
       volumeUsdt: 0,
       profitUsdt: 0,
@@ -627,8 +680,26 @@ export class MockAuthService implements IAuthService {
       lastLogin: new Date().toISOString().replace('T', ' ').slice(0, 19)
     };
 
-    databaseService.upsertUser(dbUser);
-    adminService.registerNewUser(pendingUser, resolvedSp.sponsorName, resolvedSp.placementName);
+    // Server-side registration: creates the user with PENDING_PLACEMENT and zero
+    // financial fields, stores a scrypt credential and mints a session token.
+    // No plaintext password is ever written to the generic documents store.
+    const serverRegistration = await dbClient.registerAccount({
+      id: dbUserId,
+      email,
+      password: payload.password,
+      fullName: pendingUser.fullName,
+      username: generatedUsername,
+      sponsorId: resolvedSp.sponsorId,
+      sponsorName: resolvedSp.sponsorName
+    });
+    if (serverRegistration) {
+      dbUser = databaseService.getUserByEmail(email) || dbUser;
+    } else {
+      // Static/serverless hosting fallback only.
+      databaseService.upsertUser(dbUser);
+      this.saveRegisteredCredentials(email, payload.password);
+    }
+    adminService.registerNewUser(pendingUser, resolvedSp.sponsorName, '');
 
     if (isTestMode) {
       dbUser = databaseService.seedTestAccountBalance(email, payload.testBalanceUsdt ?? 0, 0) || dbUser;
@@ -665,6 +736,9 @@ export class MockAuthService implements IAuthService {
       refreshToken: 'tgex_refresh_' + Math.random().toString(36).substring(2),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
     };
+    const serverToken = serverRegistration?.token || (await this.obtainServerSession(email, payload.password));
+    if (serverToken) session.serverToken = serverToken;
+    setAuthToken(serverToken || null);
 
     this.saveSession(session);
 
@@ -732,8 +806,8 @@ export class MockAuthService implements IAuthService {
 
       const pendingReg = getPendingRegistration(email);
       const pendingSponsor = pendingReg?.sponsor || 'DX-482917';
+      // Sponsor only — placement is assigned later by the sponsor (PENDING_PLACEMENT).
       const resolvedSp = databaseService.resolveSponsorAndPlacement(pendingSponsor);
-      const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
 
       // Use the username chosen on the sign-up form; fall back to a derived one.
       const desiredUsername = sanitizeUsername(pendingReg?.username) || `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`;
@@ -749,8 +823,9 @@ export class MockAuthService implements IAuthService {
         referralCode: userReferralCode,
         sponsorId: resolvedSp.sponsorId,
         sponsorName: resolvedSp.sponsorName,
-        placementParentId: resolvedSp.placementParentId,
-        networkLevel: layerInfo.networkLevel,
+        placementParentId: '',
+        placementStatus: PLACEMENT_STATUS.PENDING,
+        networkLevel: 'در انتظار تعیین جایگاه (Pending Placement)',
         rankName: 'استارتر (Starter)',
         directReferralsCount: 0,
         activeNetworkCount: 0,
@@ -778,12 +853,14 @@ export class MockAuthService implements IAuthService {
         phone: '+989' + Math.floor(100000000 + Math.random() * 900000000),
         sponsorId: resolvedSp.sponsorId,
         sponsorName: resolvedSp.sponsorName,
-        placementParentId: resolvedSp.placementParentId,
-        placementName: resolvedSp.placementName,
-        placementSide: resolvedSp.placementSide,
+        placementParentId: '',
+        placementName: '',
+        placementSide: 'center',
+        placementStatus: PLACEMENT_STATUS.PENDING,
+        placementOffset: 1,
         rank: 'استارتر (Starter)',
-        level: layerInfo.networkLevel,
-        globalPosition: layerInfo.levelLetter,
+        level: '',
+        globalPosition: undefined,
         accountStatus: 'active',
         volumeUsdt: 0,
         profitUsdt: 0,
@@ -801,8 +878,23 @@ export class MockAuthService implements IAuthService {
       };
 
       databaseService.upsertUser(newDbUser);
-      adminService.registerNewUser(newUser, resolvedSp.sponsorName, resolvedSp.placementName);
+      adminService.registerNewUser(newUser, resolvedSp.sponsorName, '');
       dbUser = databaseService.getUserByEmail(email) || newDbUser;
+
+      // Notify the sponsor that a new member joined their network.
+      const sponsorDb = databaseService.getUserById(resolvedSp.sponsorId);
+      if (sponsorDb && sponsorDb.id !== newDbUser.id) {
+        const sponsorAppId = sponsorDb.id.startsWith('DX-')
+          ? `usr_${sponsorDb.id.replace('DX-', '')}`
+          : sponsorDb.id;
+        notificationService.add(sponsorAppId, {
+          category: 'network',
+          tone: 'success',
+          title: 'عضو جدید در شبکه شما',
+          message: `${newUser.fullName} با کد معرف شما در شبکه آکادمی ثبت‌نام کرد.`,
+          actionPage: 'dashboard'
+        });
+      }
     }
 
     if (dbUser) {
@@ -853,6 +945,12 @@ export class MockAuthService implements IAuthService {
         refreshToken: 'tgex_refresh_' + Math.random().toString(36).substring(2),
         expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
       };
+
+      const storedPassword = getStoredCredentials()[email];
+      if (storedPassword) {
+        const serverToken = await this.obtainServerSession(email, storedPassword);
+        if (serverToken) session.serverToken = serverToken;
+      }
 
       this.saveSession(session);
 
@@ -964,10 +1062,15 @@ export class MockAuthService implements IAuthService {
       };
     }
 
-    // Persist the new password into the SQL-backed credential store so login uses it
+    // Server-side OTP-verified password reset updates the scrypt credential in
+    // `user_credentials`. The local browser mirror is only for static hosting.
+    const serverReset = await dbClient.resetPassword(email, payload.password);
     saveStoredCredential(email, payload.password);
     if (MOCK_USERS[email]) {
       MOCK_USERS[email].passwordHash = payload.password;
+    }
+    if (!serverReset) {
+      console.warn('[auth] server password reset unavailable; updated local browser credentials only');
     }
 
     if (typeof window !== 'undefined') {
@@ -993,7 +1096,7 @@ export class MockAuthService implements IAuthService {
     const googleUser: User = {
       id: 'usr_892174',
       email: googleEmail,
-      fullName: 'کاربر گوگل تیجکس',
+      fullName: 'کاربر گوگل آکادمی تیجکس',
       username: 'google_trader',
       role: 'user',
       isVerified: true,
@@ -1049,6 +1152,8 @@ export class MockAuthService implements IAuthService {
         setDoc(key, null);
         return null;
       }
+      // Restore the server-issued token so authenticated endpoints keep working after reload.
+      if (session.serverToken) setAuthToken(session.serverToken);
       return session;
     } catch {
       return null;
@@ -1056,6 +1161,8 @@ export class MockAuthService implements IAuthService {
   }
 
   async logout(): Promise<void> {
+    await dbClient.logoutSession();
+    setAuthToken(null);
     setDoc(getSessionDocKey(), null);
   }
 
@@ -1088,7 +1195,7 @@ export class MockAuthService implements IAuthService {
 
 /**
  * Future Production Authentication Service Implementation
- * Communicates ONLY with TGEX secure backend (/api/auth/*) which in turn 
+ * Communicates ONLY with Tgex Academy secure backend (/api/auth/*) which in turn 
  * securely speaks with the external exchange API without exposing private credentials.
  */
 export class ExchangeAuthService implements IAuthService {

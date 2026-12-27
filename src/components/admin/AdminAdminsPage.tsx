@@ -36,6 +36,7 @@ const ALL_ADMIN_TABS: { id: AdminTab; label: string; color: string }[] = [
   { id: 'api', label: 'کلیدهای API', color: 'bg-slate-500/10 text-slate-400 border border-slate-500/20' },
   { id: 'cms', label: 'مدیریت صفحات', color: 'bg-amber-500/10 text-amber-400 border border-amber-500/20' },
   { id: 'faqs', label: 'سوالات متداول', color: 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20' },
+  { id: 'education', label: 'مدیریت آموزش‌ها', color: 'bg-teal-500/10 text-teal-400 border border-teal-500/20' },
   { id: 'blog', label: 'وبلاگ و سئو', color: 'bg-lime-500/10 text-lime-400 border border-lime-500/20' },
   { id: 'notifications', label: 'اعلان‌ها', color: 'bg-sky-500/10 text-sky-400 border border-sky-500/20' },
   { id: 'audit-logs', label: 'امنیت و لاگ', color: 'bg-red-500/10 text-red-400 border border-red-500/20' },

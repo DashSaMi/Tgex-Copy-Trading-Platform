@@ -163,7 +163,7 @@ export const RanksPage: React.FC<RanksPageProps> = ({ onNavigate }) => {
             <span>{isFa ? 'رتبه‌بندی ۹ مرحله‌ای شایستگی و استخر رهبری ۳٪' : '9 MERIT RANKS · 3% LEADERSHIP POOL'}</span>
           </div>
           <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight text-balance">
-            {isFa ? 'رتبه‌ها و پاداش‌های سازمانی تیجکس' : 'Organizational Ranks & Leadership Rewards'}
+            {isFa ? 'رتبه‌ها و پاداش‌های سازمانی آکادمی تیجکس' : 'Organizational Ranks & Leadership Rewards'}
           </h1>
           <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
             {isFa
@@ -349,7 +349,7 @@ export const RanksPage: React.FC<RanksPageProps> = ({ onNavigate }) => {
             <span>{isFa ? 'شروع از رتبه استارتر' : 'START AT STARTER RANK'}</span>
           </div>
           <h3 className="text-xl sm:text-2xl font-black text-white">
-            {isFa ? 'مسیر حرفه‌ای خود را در ساختار تیجکس آغاز کنید' : 'Launch Your Leadership Progression on TGEX'}
+            {isFa ? 'مسیر حرفه‌ای خود را در ساختار آکادمی تیجکس آغاز کنید' : 'Launch Your Leadership Progression at Tgex Academy'}
           </h3>
         </div>
         <button

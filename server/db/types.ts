@@ -24,6 +24,14 @@ export interface DbUser {
   placementParentId: string;
   placementName: string;
   placementSide: PlacementSide;
+  /** Positioning lifecycle: PENDING_PLACEMENT (awaiting sponsor's seat choice) | ACTIVE. */
+  placementStatus?: 'PENDING_PLACEMENT' | 'ACTIVE';
+  /** Weighted edge length to placementParentId (>= 1, default 1). */
+  placementOffset?: number;
+  /** Canonical numeric global depth from the apex root (null while pending). */
+  placementDepth?: number | null;
+  placedBy?: string;
+  placedAt?: string;
   rank: string;
   level: string;
   levelLetter?: string;
@@ -166,4 +174,22 @@ export interface CommissionLedgerEntry {
   status?: 'pending' | 'paid' | 'processing' | 'cancelled';
   txHash?: string | null;
   createdAt?: string;
+}
+
+/**
+ * آموزش‌ها (Education center) row.
+ * `rankIds` is either `['global']` (visible to every rank) or a list of
+ * contractual rank ids (e.g. `['rank_starter','rank_stager']`).
+ */
+export interface EducationContentRow {
+  id: string;
+  title: string;
+  description: string;
+  type: 'video' | 'pdf';
+  source: 'upload' | 'link';
+  url: string;
+  rankIds: string[];
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
 }

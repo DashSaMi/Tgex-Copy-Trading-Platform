@@ -1,5 +1,5 @@
 export const APACHE_PASSENGER_CONF_TEMPLATE = `# ==============================================================================
-# TGEX Production Apache HTTP Server + Phusion Passenger Configuration
+# Tgex Academy Production Apache HTTP Server + Phusion Passenger Configuration
 # Node.js Application Entrypoint: dist/server.cjs
 # Build command: npm run build
 # ==============================================================================
@@ -69,7 +69,7 @@ export const APACHE_PASSENGER_CONF_TEMPLATE = `# ===============================
 </IfModule>`;
 
 export const APACHE_HTACCESS_TEMPLATE = `# ==============================================================================
-# TGEX Apache + Phusion Passenger .htaccess (cPanel / Shared / Managed Apache)
+# Tgex Academy Apache + Phusion Passenger .htaccess (cPanel / Shared / Managed Apache)
 # ==============================================================================
 
 Options -Indexes +FollowSymLinks

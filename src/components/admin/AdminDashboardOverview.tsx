@@ -9,6 +9,7 @@ import {
 import { adminService } from '../../services/adminService';
 import { callexService } from '../../services/callexService';
 import { adminAuthService } from '../../services/adminAuthService';
+import { useChartTheme } from '../../context/ThemeContext';
 import { databaseService } from '../../services/db/databaseService';
 import { 
   Users, 
@@ -61,6 +62,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
   onSwitchTab,
   onSelectUser
 }) => {
+  const chartTheme = useChartTheme();
   const [kpis, setKpis] = useState<AdminKPISummary | null>(null);
   const [chartsData, setChartsData] = useState<any>(null);
   const [topUsers, setTopUsers] = useState<TopUserAdminItem[]>([]);
@@ -125,7 +127,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `tgex_database_cpanel_export_${new Date().toISOString().slice(0, 10)}.sql`;
+    link.download = `tgex_academy_database_cpanel_export_${new Date().toISOString().slice(0, 10)}.sql`;
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -192,13 +194,13 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-xs font-mono mb-2">
             <Activity className="w-3.5 h-3.5" />
-            <span>نظارت هوشمند و مدیریت متمرکز پلتفرم</span>
+            <span>نظارت هوشمند و مدیریت متمرکز آکادمی</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-white">
-            داشبورد مدیریت کلان سیستم (Tgex Admin Control)
+            داشبورد مدیریت کلان سیستم (Tgex Academy Admin Control)
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
-            نظارت بلادرنگ بر رشد کاربران، جریان مالی، ساختار ماتریسی ۲۰ سطحی و احراز هویت‌های هویتی.
+            نظارت بلادرنگ بر رشد کاربران، جریان مالی، ساختار ماتریسی ۲۰ سطحی آکادمی و احراز هویت‌های هویتی.
           </p>
         </div>
 
@@ -458,11 +460,11 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
                     <stop offset="95%" stopColor="#a855f7" stopOpacity={0}/>
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                <XAxis dataKey="month" stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+                <XAxis dataKey="month" stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
+                <YAxis stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
                 <Tooltip 
-                  contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
+                  contentStyle={chartTheme.tooltip}
                   formatter={(val: any) => [Number(val).toLocaleString(), '']}
                 />
                 <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
@@ -500,11 +502,11 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
                     <stop offset="95%" stopColor="#10b981" stopOpacity={0}/>
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                <XAxis dataKey="month" stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} tickFormatter={(v) => `$${v / 1000}k`} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+                <XAxis dataKey="month" stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
+                <YAxis stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} tickFormatter={(v) => `$${v / 1000}k`} />
                 <Tooltip 
-                  contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
+                  contentStyle={chartTheme.tooltip}
                   formatter={(val: any) => [`$${Number(val).toLocaleString()} USDT`, '']}
                 />
                 <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
@@ -535,11 +537,11 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
           <div className="h-72 w-full pt-4">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartsData.rankDistribution} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                <XAxis dataKey="rank" stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+                <XAxis dataKey="rank" stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
+                <YAxis stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
                 <Tooltip 
-                  contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
+                  contentStyle={chartTheme.tooltip}
                   formatter={(val: any) => [`${Number(val).toLocaleString()} کاربر`, 'جمعیت']}
                 />
                 <Bar dataKey="users" name="تعداد کاربران این رتبه" radius={[6, 6, 0, 0]}>
@@ -557,11 +559,11 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
           <div className="h-72 w-full pt-4">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={chartsData.level20Distribution} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                <XAxis dataKey="level" stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+                <XAxis dataKey="level" stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
+                <YAxis stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
                 <Tooltip 
-                  contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
+                  contentStyle={chartTheme.tooltip}
                   formatter={(val: any, name: any) => [
                     name === 'users' ? `${Number(val).toLocaleString()} کاربر` : `$${Number(val).toLocaleString()} USDT`,
                     name === 'users' ? 'تعداد کاربران' : 'پورسانت کل'
@@ -680,7 +682,7 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
                       <td className="py-3 px-3">
                         <div className="font-bold text-white">{net.userName}</div>
                         <div className="text-[11px] text-slate-400 font-mono">
-                          {net.id} · حامی: {net.sponsorName || 'TGEX Head'}
+                          {net.id} · حامی: {net.sponsorName || 'Tgex Academy Head'}
                         </div>
                       </td>
                       <td className="py-3 px-3 font-mono tabular-nums">

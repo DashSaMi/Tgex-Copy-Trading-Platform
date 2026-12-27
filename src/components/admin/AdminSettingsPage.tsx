@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 
 export const AdminSettingsPage: React.FC<{ onNavigate?: (page: PageId) => void }> = () => {
-  const [platformName, setPlatformName] = useState('TGEX');
+  const [platformName, setPlatformName] = useState('Tgex Academy');
   const [maintenanceMode, setMaintenanceMode] = useState(false);
   const [sessionTimeoutHours, setSessionTimeoutHours] = useState(8);
   const [requireAdmin2FA, setRequireAdmin2FA] = useState(true);

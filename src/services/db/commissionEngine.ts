@@ -29,6 +29,18 @@ import type {
   DashboardLevelCard,
   LevelMember
 } from '../../types';
+import {
+  isPlacementActive,
+  placementOffsetOf,
+  getPlacementChildrenOf,
+  getPlacementAncestors,
+  normalizeMatrixPolicy,
+  LEGACY_MATRIX_POLICY,
+  type MatrixPolicy
+} from './positioning';
+
+export type { MatrixPolicy };
+export { LEGACY_MATRIX_POLICY };
 
 /** Shape shared with the server-side `Relative20LevelsResult`. */
 export interface NetworkResult {
@@ -231,6 +243,12 @@ export interface EngineUser {
   placementParentId?: string;
   placementName?: string;
   placementSide?: string;
+  /** Weighted distance from the placement parent (default 1). */
+  placementOffset?: number;
+  /** Canonical numeric global depth derived from the placement path (display uses the letter label). */
+  placementDepth?: number | null;
+  /** 'PENDING_PLACEMENT' | 'ACTIVE' — pending members never enter commission or rank calculations. */
+  placementStatus?: string | null;
   rank: string;
   level: string;
   accountStatus: string;
@@ -268,6 +286,12 @@ export interface EngineConfig {
   leadershipPoolPercent?: number;
   totalFeePercent?: number;
   maxLevels?: number;
+  /**
+   * Explicit commission interpretation (matrix basis + compression + roll-up).
+   * When omitted the legacy sponsor-chain policy is used so pure-engine callers
+   * keep their historical semantics; production callers pass the persisted policy.
+   */
+  matrixPolicy?: MatrixPolicy;
 }
 
 // ------------------------------------------------------------
@@ -493,17 +517,19 @@ export function effectiveCapitalUsdt(u: Pick<EngineUser, 'activeCapitalUsdt' | '
  * step — identity verification is not part of auth, eligibility, or payout.
  */
 export const defaultIsEligible = (u: EngineUser): boolean =>
-  u.accountStatus === 'active' && effectiveCapitalUsdt(u) >= MIN_ACTIVE_CAPITAL_USDT;
+  isPlacementActive(u) && u.accountStatus === 'active' && effectiveCapitalUsdt(u) >= MIN_ACTIVE_CAPITAL_USDT;
 
 /**
  * Article 6 / Article 16 strict eligibility: active account + at least
  * `minCapital` USDT active capital (default 50 USDT). No KYC requirement.
+ * A member still in PENDING_PLACEMENT is never eligible (cannot generate or
+ * receive commission, cannot count toward rank legs / AUM).
  */
 export const strictContractIsEligible = (
   u: EngineUser,
   minCapital: number = MIN_ACTIVE_CAPITAL_USDT
 ): boolean =>
-  u.accountStatus === 'active' && effectiveCapitalUsdt(u) >= minCapital;
+  isPlacementActive(u) && u.accountStatus === 'active' && effectiveCapitalUsdt(u) >= minCapital;
 
 export function cleanKey(v?: string): string {
   return (v || '').toLowerCase().trim().replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
@@ -549,6 +575,8 @@ export function getDirectReferrals(users: EngineUser[], userId: string): EngineU
 export interface PlacementNode {
   id: string;
   placementParentId?: string;
+  placementOffset?: number;
+  placementStatus?: string | null;
   rank?: string;
   volumeUsdt?: number;
 }
@@ -566,7 +594,10 @@ function sameRef(a?: string, b?: string): boolean {
 
 export function getPlacementChildren<T extends PlacementNode>(users: T[], parentId: string): T[] {
   if (!parentId || isVirtualRootRef(parentId)) return [];
-  return users.filter(u => !isVirtualRootRef(u.id) && u.id !== parentId && sameRef(u.placementParentId, parentId));
+  // Pending-placement members have no structural seat yet and never appear as children.
+  return users.filter(
+    u => !isVirtualRootRef(u.id) && u.id !== parentId && isPlacementActive(u) && sameRef(u.placementParentId, parentId)
+  );
 }
 
 /** All nodes strictly below `rootId` in the placement (structural) tree. */
@@ -730,7 +761,13 @@ export interface Article16Evaluation {
   restoredRankTier: string | null;
   requiresRequalification: boolean;
   outageDays: number | null;
-  reason: 'active' | 'restored_within_30d' | 'requalification_required_over_30d' | 'inactive_within_15d_grace' | 'inactive_grace_expired';
+  reason:
+    | 'active'
+    | 'pending_placement'
+    | 'restored_within_30d'
+    | 'requalification_required_over_30d'
+    | 'inactive_within_15d_grace'
+    | 'inactive_grace_expired';
 }
 
 export function evaluateArticle16UserStatus(
@@ -739,9 +776,27 @@ export function evaluateArticle16UserStatus(
   minCapital: number = MIN_ACTIVE_CAPITAL_USDT
 ): Article16Evaluation {
   const cap = effectiveCapitalUsdt(u);
-  const isActiveNow = u.accountStatus === 'active' && cap >= minCapital;
   const preservedTier = resolveRankTier(u.previousRank || u.rank);
   const nowMs = Date.parse(nowIso) || Date.now();
+
+  // A member still waiting for placement is NOT active in the network yet:
+  // no grace period, no rank, no commission, no legs/AUM contribution.
+  if (!isPlacementActive(u)) {
+    return {
+      userId: u.id,
+      isActiveNow: false,
+      effectiveCapitalUsdt: cap,
+      rankPreservedInDormancy: false,
+      uplineGracePeriodActive: false,
+      restoredWithoutRequalification: false,
+      restoredRankTier: null,
+      requiresRequalification: false,
+      outageDays: null,
+      reason: 'pending_placement'
+    };
+  }
+
+  const isActiveNow = u.accountStatus === 'active' && cap >= minCapital;
 
   if (!isActiveNow) {
     const startMs = u.inactivityStartedAt ? Date.parse(u.inactivityStartedAt) : nowMs;
@@ -859,12 +914,16 @@ export function evaluateAllDynamicRanks(
   const eligibleOrGraceIds = new Set<string>();
   const directActiveMap = new Map<string, number>();
   const legVolMap = new Map<string, LegVolumeResult>();
-  const placementNodes: PlacementNode[] = users.map(u => ({
-    id: u.id,
-    placementParentId: u.placementParentId,
-    rank: u.rank,
-    volumeUsdt: effectiveCapitalUsdt(u)
-  }));
+  const placementNodes: PlacementNode[] = users
+    .filter(u => isPlacementActive(u))
+    .map(u => ({
+      id: u.id,
+      placementParentId: u.placementParentId,
+      placementOffset: placementOffsetOf(u),
+      placementStatus: u.placementStatus,
+      rank: u.rank,
+      volumeUsdt: effectiveCapitalUsdt(u)
+    }));
 
   for (const u of users) {
     const a16 = evaluateArticle16UserStatus(u, nowIso, minCapital);
@@ -1040,6 +1099,8 @@ export interface AuthoritativeEngineOptions {
   leadershipPoolPercent?: number;
   totalFeePercent?: number;
   maxLevels?: number;
+  /** Persisted matrix policy (`platform_settings`); defaults to the legacy sponsor-chain policy. */
+  matrixPolicy?: MatrixPolicy;
 }
 
 /**
@@ -1084,6 +1145,7 @@ export function buildAuthoritativeEngineConfig(
     leadershipPoolPercent: options.leadershipPoolPercent,
     totalFeePercent: options.totalFeePercent,
     maxLevels: options.maxLevels,
+    matrixPolicy: normalizeMatrixPolicy(options.matrixPolicy ?? LEGACY_MATRIX_POLICY),
     unlockedSpanFor: (u: EngineUser, override?: string) => {
       if (!isEligible(u)) return 0;
       if (override) {
@@ -1154,24 +1216,54 @@ export function computeUserNetwork(
 
   if (!root || !root.id || isVirtualRootRef(root.id)) return buildEmpty();
 
-  // --- Compressed relative-depth traversal (by permanent sponsorId) ---
-  // `countsAsHop` is false for members that are skipped (inactive / <$50 capital),
-  // which makes their downline compress up by one level for this beneficiary.
+  const policy = normalizeMatrixPolicy(config.matrixPolicy ?? LEGACY_MATRIX_POLICY);
+
+  // --- Relative-depth traversal (this beneficiary's own window) ---
+  // Sponsor basis (legacy): compressed traversal by permanent sponsorId —
+  //   `countsAsHop` is false for skipped members (inactive / <$50 capital) so
+  //   their downline compresses up by one level for this beneficiary.
+  // Placement basis: weighted traversal along the placement path
+  //   (placementParentId + placementOffset). Pending-placement members never
+  //   appear in any network. Compression, when enabled, skips ineligible nodes.
   const depthMap = new Map<string, number>(); // userId -> relative level (1..20)
   const visited = new Set<string>([root.id]);
-  const queue: { id: string; level: number; countsAsHop: boolean }[] = [
-    { id: root.id, level: 0, countsAsHop: true }
-  ];
 
-  while (queue.length > 0) {
-    const node = queue.shift()!;
-    const childLevel = node.level + (node.countsAsHop ? 1 : 0);
-    if (childLevel > maxLevels) continue;
-    for (const child of getDirectReferrals(users, node.id)) {
-      if (visited.has(child.id)) continue;
-      visited.add(child.id);
-      depthMap.set(child.id, childLevel);
-      queue.push({ id: child.id, level: childLevel, countsAsHop: isEligible(child) });
+  if (policy.basis === 'placement') {
+    const queue: { user: EngineUser; level: number; countsAsHop: boolean }[] = [
+      { user: root, level: 0, countsAsHop: true }
+    ];
+    while (queue.length > 0) {
+      const node = queue.shift()!;
+      for (const child of getPlacementChildrenOf(users, node.user.id)) {
+        if (visited.has(child.id)) continue;
+        if (!isPlacementActive(child)) continue;
+        const edge = policy.compression
+          ? (node.countsAsHop ? placementOffsetOf(child) : 0)
+          : placementOffsetOf(child);
+        const childLevel = node.level + edge;
+        if (childLevel > maxLevels) {
+          visited.add(child.id);
+          continue;
+        }
+        visited.add(child.id);
+        if (childLevel >= 1) depthMap.set(child.id, childLevel);
+        queue.push({ user: child, level: childLevel, countsAsHop: isEligible(child) });
+      }
+    }
+  } else {
+    const queue: { id: string; level: number; countsAsHop: boolean }[] = [
+      { id: root.id, level: 0, countsAsHop: true }
+    ];
+    while (queue.length > 0) {
+      const node = queue.shift()!;
+      const childLevel = node.level + (node.countsAsHop ? 1 : 0);
+      if (childLevel > maxLevels) continue;
+      for (const child of getDirectReferrals(users, node.id)) {
+        if (visited.has(child.id)) continue;
+        visited.add(child.id);
+        depthMap.set(child.id, childLevel);
+        queue.push({ id: child.id, level: childLevel, countsAsHop: isEligible(child) });
+      }
     }
   }
 
@@ -1302,6 +1394,7 @@ export interface UnallocatedCommissionEvent {
     | 'ineligible_sponsor'
     | 'beyond_chain_root'
     | 'no_upline_unlocked_level'
+    | 'ineligible_beneficiary'
     | 'no_pool_qualified_members';
   detail: string;
 }
@@ -1555,34 +1648,123 @@ export function computeSystemCommissions(
   }
   const buckets = new Map<string, PendingMatrixBucket>();
 
+  // --- Matrix traversal under the explicit MatrixPolicy ---
+  // Sponsor basis (legacy): compressed sponsor chain + roll-up (unchanged).
+  // Placement basis: weighted placement ancestry (placementParentId +
+  // placementOffset). Each beneficiary's 20-level window is evaluated
+  // independently: for source S and placement ancestor U the local level is
+  //   L = placementDepth(S) - placementDepth(U)
+  // and U is paid from level L's rate only when 1 <= L <= maxLevels and
+  // L <= unlockedSpan(U) (unless roll-up is explicitly enabled).
+  const policy = normalizeMatrixPolicy(config.matrixPolicy ?? LEGACY_MATRIX_POLICY);
+
+  const resolvePlacementParentUser = (ref?: string): EngineUser | undefined => {
+    if (!ref || isVirtualRootRef(ref)) return undefined;
+    const raw = ref.toLowerCase().trim();
+    const directHit = userMap.get(raw);
+    if (directHit) return directHit;
+    const clean = cleanKey(raw);
+    if (clean.length > 3) {
+      return realUsers.find(x => cleanKey(x.id) === clean);
+    }
+    return undefined;
+  };
+
   for (const sourceUser of realUsers) {
     const p = commissionableProfit(sourceUser);
     if (p <= 0 || !isEligible(sourceUser)) continue;
     const pMicros = toMicros(p);
 
-    const compressedAncestors: EngineUser[] = [];
+    // `searchList` = ancestors ordered nearest-first (candidates for roll-up).
+    // `naturalByLevel` = the natural beneficiary for each level index (1..maxLevels).
+    let searchList: EngineUser[] = [];
+    let naturalByLevel = new Map<number, { user: EngineUser; pos: number }>();
+    let farthestLevel = 0;
     const compressedInactiveByDepth = new Map<number, string[]>();
-    const visited = new Set<string>([sourceUser.id.toLowerCase().trim()]);
-    let cursor = resolveSponsor(sourceUser.sponsorId);
-    let skippedBuffer: string[] = [];
 
-    while (cursor) {
-      const key = cursor.id.toLowerCase().trim();
-      if (visited.has(key)) break;
-      visited.add(key);
-
-      if (isEligible(cursor)) {
-        const depth = compressedAncestors.length + 1;
-        compressedAncestors.push(cursor);
-        if (skippedBuffer.length > 0) {
-          compressedInactiveByDepth.set(depth, skippedBuffer);
-          skippedBuffer = [];
+    if (policy.basis === 'placement') {
+      // Weighted placement chain (nearest-first). Stops at virtual roots,
+      // missing parents, cycles, or once beyond the window.
+      const chain: Array<{ user: EngineUser; level: number }> = [];
+      {
+        let cur: EngineUser | undefined = sourceUser;
+        let dist = 0;
+        let eligibleCount = 0;
+        const seen = new Set<string>([sourceUser.id.toLowerCase().trim()]);
+        let guard = 0;
+        while (cur && guard < realUsers.length + 4) {
+          guard++;
+          const parent = resolvePlacementParentUser(cur.placementParentId);
+          if (!parent) break;
+          const key = parent.id.toLowerCase().trim();
+          if (seen.has(key)) break;
+          seen.add(key);
+          dist += placementOffsetOf(cur);
+          if (dist > maxLevels && !policy.compression) break;
+          chain.push({ user: parent, level: dist });
+          if (isEligible(parent)) eligibleCount++;
+          cur = parent;
+          if (policy.compression && eligibleCount >= maxLevels) break;
         }
-      } else {
-        skippedBuffer.push(cursor.id);
       }
 
-      cursor = resolveSponsor(cursor.sponsorId);
+      if (policy.compression) {
+        // Compressed levels: only eligible ancestors occupy a level; skipped
+        // (ineligible) ancestors are transparent and recorded per level.
+        let skipped: string[] = [];
+        for (const entry of chain) {
+          if (isEligible(entry.user)) {
+            const level = searchList.length + 1;
+            if (level > maxLevels) break;
+            searchList.push(entry.user);
+            naturalByLevel.set(level, { user: entry.user, pos: searchList.length - 1 });
+            if (skipped.length > 0) {
+              compressedInactiveByDepth.set(level, skipped);
+              skipped = [];
+            }
+          } else {
+            skipped.push(entry.user.id);
+          }
+        }
+        farthestLevel = searchList.length;
+      } else {
+        // Structural levels: every placed ancestor sits at its weighted distance.
+        // Ineligible ancestors keep their structural seat (they are NOT compressed).
+        for (const entry of chain) {
+          if (entry.level > maxLevels) break;
+          searchList.push(entry.user);
+          naturalByLevel.set(entry.level, { user: entry.user, pos: searchList.length - 1 });
+        }
+        farthestLevel = chain.length ? Math.min(maxLevels, chain[chain.length - 1].level) : 0;
+      }
+    } else {
+      // Legacy sponsor chain (compressed) — identical to the previous engine.
+      const compressedAncestors: EngineUser[] = [];
+      const visited = new Set<string>([sourceUser.id.toLowerCase().trim()]);
+      let cursor = resolveSponsor(sourceUser.sponsorId);
+      let skippedBuffer: string[] = [];
+
+      while (cursor) {
+        const key = cursor.id.toLowerCase().trim();
+        if (visited.has(key)) break;
+        visited.add(key);
+
+        if (isEligible(cursor)) {
+          const depth = compressedAncestors.length + 1;
+          compressedAncestors.push(cursor);
+          if (skippedBuffer.length > 0) {
+            compressedInactiveByDepth.set(depth, skippedBuffer);
+            skippedBuffer = [];
+          }
+        } else {
+          skippedBuffer.push(cursor.id);
+        }
+
+        cursor = resolveSponsor(cursor.sponsorId);
+      }
+      searchList = compressedAncestors;
+      compressedAncestors.forEach((u, idx) => naturalByLevel.set(idx + 1, { user: u, pos: idx }));
+      farthestLevel = compressedAncestors.length;
     }
 
     for (let d = 1; d <= maxLevels; d++) {
@@ -1593,43 +1775,60 @@ export function computeSystemCommissions(
       if (exactNumer <= 0n) continue;
       const approxSourceCents = divRoundHalfUp(exactNumer, RATE_PERCENT_TO_CENTS_DEN);
 
-      const naturalBeneficiary = compressedAncestors[d - 1];
-      if (!naturalBeneficiary) {
-        unallocatedMatrixCents += approxSourceCents;
-        unallocatedEvents.push({
-          category: 'matrix',
-          sourceUserId: sourceUser.id,
-          sourceProfitUsdt: p,
-          compressedLevel: d,
-          ratePercent: levelDef.rate,
-          theoreticalAmountUsdt: centsToNumber(approxSourceCents),
-          reason: 'beyond_chain_root',
-          detail: `Only ${compressedAncestors.length} eligible uplines above ${sourceUser.id}; no upline exists at compressed L${d}`
-        });
+      const natural = naturalByLevel.get(d);
+      if (!natural) {
+        // Weighted structural gaps (no ancestor sits exactly at this level) are
+        // simply empty seats — only levels beyond the farthest ancestor are
+        // reported as unallocated.
+        if (d > farthestLevel) {
+          unallocatedMatrixCents += approxSourceCents;
+          unallocatedEvents.push({
+            category: 'matrix',
+            sourceUserId: sourceUser.id,
+            sourceProfitUsdt: p,
+            compressedLevel: d,
+            ratePercent: levelDef.rate,
+            theoreticalAmountUsdt: centsToNumber(approxSourceCents),
+            reason: 'beyond_chain_root',
+            detail: `Only ${farthestLevel} ${policy.basis === 'placement' ? 'placement' : 'eligible sponsor-chain'} levels above ${sourceUser.id}; no upline exists at L${d}`
+          });
+        }
         continue;
       }
+      const naturalBeneficiary = natural.user;
 
       const skippedLockedUplineIds: string[] = [];
       let recipient: EngineUser | undefined;
-      for (let idx = d - 1; idx < compressedAncestors.length; idx++) {
-        const candidate = compressedAncestors[idx];
-        // The apex head never receives commission: skip it as a recipient so the
-        // amount is simply not paid out (recorded as unallocated) instead.
-        if (isApexHeadRef(candidate.id)) {
-          skippedLockedUplineIds.push(candidate.id);
-          continue;
-        }
+
+      const isUsableRecipient = (candidate: EngineUser): boolean => {
+        if (isApexHeadRef(candidate.id)) return false;
+        if (!isEligible(candidate)) return false;
         const candOverride = resolveOverride(candidate, config.overrides);
         const candUnlocked = Math.max(0, Math.min(maxLevels, config.unlockedSpanFor(candidate, candOverride)));
-        if (candUnlocked >= d) {
-          recipient = candidate;
-          break;
+        return candUnlocked >= d;
+      };
+
+      if (isUsableRecipient(naturalBeneficiary)) {
+        recipient = naturalBeneficiary;
+      } else {
+        skippedLockedUplineIds.push(naturalBeneficiary.id);
+        // Roll-up is opt-in. When disabled (new default) an ineligible / locked
+        // natural beneficiary simply yields no payout for this level.
+        if (policy.rollUp) {
+          for (let idx = natural.pos + 1; idx < searchList.length; idx++) {
+            const candidate = searchList[idx];
+            if (isUsableRecipient(candidate)) {
+              recipient = candidate;
+              break;
+            }
+            skippedLockedUplineIds.push(candidate.id);
+          }
         }
-        skippedLockedUplineIds.push(candidate.id);
       }
 
       if (!recipient) {
         unallocatedMatrixCents += approxSourceCents;
+        const naturalEligible = isEligible(naturalBeneficiary) && !isApexHeadRef(naturalBeneficiary.id);
         unallocatedEvents.push({
           category: 'matrix',
           sourceUserId: sourceUser.id,
@@ -1637,8 +1836,10 @@ export function computeSystemCommissions(
           compressedLevel: d,
           ratePercent: levelDef.rate,
           theoreticalAmountUsdt: centsToNumber(approxSourceCents),
-          reason: 'no_upline_unlocked_level',
-          detail: `No active upline in [${naturalBeneficiary.id} -> root] unlocked L${d} (checked: ${skippedLockedUplineIds.join(' -> ')})`
+          reason: naturalEligible ? 'no_upline_unlocked_level' : 'ineligible_beneficiary',
+          detail: naturalEligible
+            ? `No active upline in [${naturalBeneficiary.id} -> root] unlocked L${d} (checked: ${skippedLockedUplineIds.join(' -> ')})`
+            : `Natural beneficiary ${naturalBeneficiary.id} at L${d} is not an eligible recipient (status=${naturalBeneficiary.accountStatus}, placement=${naturalBeneficiary.placementStatus || 'ACTIVE'}, cap=${effectiveCapitalUsdt(naturalBeneficiary)})`
         });
         continue;
       }

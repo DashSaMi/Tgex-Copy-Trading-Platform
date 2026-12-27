@@ -10,6 +10,27 @@ import compression from 'compression';
 import { initDatabase } from './server/db/database';
 import { createDbRouter } from './server/db/router';
 import { getRankApprovalRecords, recordRankApproval, applyCallexSummary, recalculateAllNetworkEarnings } from './server/db/repository';
+import { getDb, migrateLegacyCredentials } from './server/db/database';
+import {
+  getAllDocuments,
+  getAllRankOverrides,
+  getUserById,
+  listEducationContent,
+  getEducationContent,
+  listEducationForRank,
+  upsertEducationContent,
+  deleteEducationContent,
+  GLOBAL_RANK_ID,
+  verifyUserPassword,
+  createAuthSession,
+  deleteAuthSession,
+  getAuthSession,
+  getUserByEmail,
+  upsertUser,
+  setUserCredential
+} from './server/db/repository';
+import { RANK_TIER_ORDER, resolveRankTier } from './src/services/db/commissionEngine';
+import type { EducationContentRow } from './server/db/types';
 
 // Load environment variables.
 // `override: false` (the default) means real host environment variables always
@@ -117,6 +138,8 @@ const KNOWN_SPA_STATIC_ROUTES = new Set<string>([
   '/reset-password',
   '/verify-email',
   '/auth-architecture',
+  '/affiliate',
+  '/education',
   '/dashboard',
   '/dashboard-network',
   '/dashboard-levels',
@@ -161,7 +184,7 @@ const NOT_FOUND_HTML = `<!DOCTYPE html>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex, follow" />
-<title>صفحه یافت نشد | تیجکس</title>
+<title>صفحه یافت نشد | آکادمی تیجکس (Tgex Academy)</title>
 <style>body{font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;background:#0b1020;color:#e8ecff;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}.box{text-align:center;padding:2rem}.code{font-size:4rem;font-weight:700;margin:0}.msg{margin:.5rem 0 1.5rem}a{color:#7cc6ff;text-decoration:none}</style>
 </head>
 <body>
@@ -180,30 +203,48 @@ const SITE_VERSION = '1.0.0';
 // requests `Accept: text/markdown` or fetches /index.md directly, so the content
 // costs far fewer tokens than parsing the HTML SPA shell.
 function renderHomepageMarkdown(base: string): string {
-  return `# تیجکس (TGEX) — پلتفرم کپی تریدینگ غیرحضانتی و ماتریس ۲۰ سطحی
+  return `# آکادمی تیجکس (Tgex Academy) — اکوسیستم آموزش، فناوری مالی و Web3
 
-> TGEX (تیجکس) is a non-custodial copy-trading platform paired with a transparent
-> 20-level reward matrix. Funds never leave the user's own exchange account: TGEX
-> connects through read-only (no-withdrawal) API keys, and network rewards are paid
-> on realized profit — not on deposits.
+> Tgex Academy (آکادمی تیجکس) is an ecosystem for rank-based education,
+> non-custodial copy trading with Callex account sync, market analysis, and an
+> integrated user dashboard. It explains the transparent 20-layer commission
+> ("کمیسیون ۲۰ لایه") paid on realized profit, connects members to non-custodial
+> copy trading through read-only (no-withdrawal) exchange API keys, and publishes
+> a transparent roadmap for Web3 and artificial intelligence.
 
 ## Key facts
-- Product: Copy trading + 20-level network matrix + 3% leadership pool
-- Custody: Non-custodial — read-only exchange API keys, no withdrawal permission
-- Rewards: Calculated on realized profit (Realized Profit), never on deposits
+- Brand: آکادمی تیجکس (Tgex Academy)
+- Live today: Academy library (rank-based videos + PDFs), non-custodial copy trading, Callex account sync, market analysis & news, 20-layer commission tools, user dashboard
+- Commission: 20-layer (20-level) network commission — "کمیسیون ۲۰ لایه" — calculated on realized profit of closed trades, not on deposits
+- Custody: Non-custodial — exchange API keys with read and trade permission only, no withdrawal permission
+- On the roadmap (not live yet): investment portfolios, trading signals, Web3 ecosystem (staking, NFT, metaverse, blockchain products, on-chain monitoring) and Tgex Academy AI
 - Languages: Persian (fa), English (en)
 - Canonical domain: ${base}
 
+## Homepage sections (in order)
+1. Introduction — Tgex Academy ecosystem overview
+2. Academy ("آکادمی") — video/PDF library, learning paths, course areas
+3. Financial Products & Services — live services are marked "فعال"; investment portfolios and trading signals are marked "به‌زودی"
+4. Web3 Ecosystem — roadmap only; no live Web3 service is offered
+5. Tgex Academy AI — in development; conceptual preview only
+6. Partnership & Network Growth — brief introduction linking to the affiliate page
+7. User Dashboard — schematic preview of real dashboard sections; no real account data
+8. Trust & Contact — terms, risk disclosure, security architecture, privacy, support, contact
+9. FAQ — 34 questions across 7 categories with an independent multi-open accordion
+
 ## Main pages
-- [Home](${base}/): platform overview and how copy trading works
-- [About](${base}/about): non-custodial security architecture
-- [Levels](${base}/levels): the full 20-level (A–T) matrix and payout table
+- [Home](${base}/): Tgex Academy — ecosystem gateway: academy, financial services, Web3 and AI roadmap, dashboard preview, trust and 34-question FAQ
+- [Affiliate Market — Copy Trading & 20-Layer Commission](${base}/affiliate): copy trading explained + the 20-layer commission ("کمیسیون ۲۰ لایه"), payout model, calculator and FAQ
+- [Education](${base}/education): rank-based video and PDF lessons on copy trading, risk management, technical analysis and market news
+- [Blog](${base}/blog): copy-trading tutorials, market analysis and crypto/financial news
+- [Levels](${base}/levels): the full 20-layer (A–T) commission structure and payout table
 - [Ranks](${base}/ranks): rank requirements and the 3% leadership pool
-- [Blog](${base}/blog): copy-trading and risk-management articles
-- [FAQ](${base}/faq): frequently asked questions
+- [About](${base}/about): about Tgex Academy, its mission and non-custodial security model
+- [FAQ](${base}/faq): frequently asked questions about copy trading and the 20-layer commission
 - [Terms](${base}/terms): terms of service
 - [Privacy](${base}/privacy): privacy policy
 - [Risk Disclosure](${base}/risk): trading risk disclosure
+- [Contact](${base}/contact): official contact channels and support
 
 ## Contact
 - Email: info@tgex.online
@@ -299,9 +340,15 @@ async function startServer() {
   }
 
   // Middleware
+  // The education upload accepts base64 video/PDF payloads, so it gets its own
+  // larger body parser registered BEFORE the global one (body-parser skips a
+  // request whose body was already parsed, so the global 6mb limit never wins).
+  app.use('/api/admin/education/upload', express.json({ limit: '80mb' }));
   app.use(express.json({ limit: '6mb' }));
   const uploadsSeoDir = path.join(process.cwd(), 'uploads', 'seo');
   fs.mkdirSync(uploadsSeoDir, { recursive: true });
+  const uploadsEducationDir = path.join(process.cwd(), 'uploads', 'education');
+  fs.mkdirSync(uploadsEducationDir, { recursive: true });
   app.use('/uploads', express.static(path.join(process.cwd(), 'uploads'), {
     maxAge: '30d',
     index: false
@@ -313,8 +360,23 @@ async function startServer() {
   let databaseReady = false;
   try {
     initDatabase();
+    const credentialMigration = migrateLegacyCredentials(getDb());
+    if (credentialMigration.migrated > 0) {
+      console.log(`[auth] migrated ${credentialMigration.migrated} legacy credential(s) to scrypt; legacy document deleted.`);
+    }
     databaseReady = true;
-    app.use('/api/db', createDbRouter());
+    app.use('/api/db', createDbRouter({
+      // Admin Bearer verification for placement overrides / rules / policy.
+      // `verifyAdminToken` is declared later in this same scope; the closure is
+      // only invoked at request time (after startServer finished booting).
+      verifyAdmin: (req) => {
+        const authHeader = req.headers.authorization || '';
+        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+        if (!token) return null;
+        const verified = verifyAdminToken(token);
+        return verified ? { sub: verified.sub, role: verified.role } : null;
+      }
+    }));
     console.log('[db] SQLite store ready at', process.env.DB_FILE || 'data/tgex.sqlite');
   } catch (e) {
     console.error('[db] Failed to initialise the SQL store:', e);
@@ -326,6 +388,8 @@ async function startServer() {
   
   // In-memory OTP cache for verification (Key: email, Value: { code, expiresAt })
   const otpCache = new Map<string, { code: string; expiresAt: number }>();
+  // Short-lived marker that this email passed OTP verification and may reset its scrypt password.
+  const verifiedPasswordResets = new Map<string, number>();
 
   // Send OTP Email Route
   app.post('/api/auth/send-otp', rateLimit(60_000, 10), async (req, res) => {
@@ -354,7 +418,7 @@ async function startServer() {
         <div dir="rtl" style="font-family: Tahoma, 'Segoe UI', Arial, sans-serif; padding: 32px 20px; background-color: #0b0f19; color: #f8fafc; max-width: 520px; margin: 0 auto; border-radius: 20px; border: 1px solid #1e293b;">
           <div style="text-align: center; margin-bottom: 24px;">
             <div style="display: inline-block; background: linear-gradient(135deg, #2563eb, #4f46e5); padding: 10px 18px; border-radius: 12px; font-weight: 900; font-size: 18px; color: #ffffff; letter-spacing: 1px;">
-              TGEX Exchange
+              آکادمی تیجکس (Tgex Academy)
             </div>
             <h2 style="color: #ffffff; font-size: 20px; margin-top: 18px; margin-bottom: 6px;">کد تأیید ورود و فعال‌سازی حساب کاربری</h2>
             <p style="color: #94a3b8; font-size: 13px; margin: 0;">جهت تکمیل احراز هویت و ورود مستقیم به داشبورد، کد زیر را وارد نمایید:</p>
@@ -369,12 +433,12 @@ async function startServer() {
           </div>
 
           <div style="background-color: #1e293b50; border-radius: 12px; padding: 14px; margin-bottom: 20px; font-size: 12px; color: #cbd5e1; line-height: 1.6;">
-            🔒 <strong>نکته امنیتی:</strong> این کد را در اختیار هیچ فردی قرار ندهید. تیم پشتیبانی TGEX هرگز از شما درخواست کد تأیید نخواهد کرد.
+            🔒 <strong>نکته امنیتی:</strong> این کد را در اختیار هیچ فردی قرار ندهید. تیم پشتیبانی آکادمی تیجکس هرگز از شما درخواست کد تأیید نخواهد کرد.
           </div>
 
           <div style="text-align: center; border-top: 1px solid #1e293b; padding-top: 16px; font-size: 11px; color: #64748b;">
             این ایمیل به درخواست شما برای <span style="color: #94a3b8;">${cleanEmail}</span> ارسال شده است.<br/>
-            © TGEX Financial Network & Exchange Ecosystem
+            © آکادمی تیجکس (Tgex Academy) — Copy Trading Education &amp; Analysis
           </div>
         </div>
       `;
@@ -383,10 +447,10 @@ async function startServer() {
       if (mailTransporter && smtpUser) {
         try {
           await mailTransporter.sendMail({
-            from: `"TGEX Security" <${smtpUser}>`,
+            from: `"Tgex Academy Security" <${smtpUser}>`,
             to: cleanEmail,
-            subject: `🔐 کد تأیید TGEX: ${code}`,
-            text: `کد تأیید ورود شما به سامانه TGEX: ${code} (معتبر تا ۵ دقیقه)`,
+            subject: `🔐 کد تأیید آکادمی تیجکس: ${code}`,
+            text: `کد تأیید ورود شما به آکادمی تیجکس (Tgex Academy): ${code} (معتبر تا ۵ دقیقه)`,
             html: emailHtml
           });
           liveSent = true;
@@ -409,7 +473,7 @@ async function startServer() {
             body: JSON.stringify({
               from: emailFrom,
               to: [cleanEmail],
-              subject: `🔐 کد تأیید TGEX: ${code}`,
+              subject: `🔐 کد تأیید آکادمی تیجکس: ${code}`,
               html: emailHtml
             })
           });
@@ -425,7 +489,7 @@ async function startServer() {
       }
 
       console.log(`\n========================================`);
-      console.log(`📩 [TGEX EMAIL OTP DISPATCH]`);
+      console.log(`📩 [Tgex Academy EMAIL OTP DISPATCH]`);
       console.log(`To: ${cleanEmail}`);
       console.log(`OTP Code: ${code}`);
       console.log(`Expires in: 5 minutes`);
@@ -473,7 +537,133 @@ async function startServer() {
 
     // Success
     otpCache.delete(cleanEmail);
+    verifiedPasswordResets.set(cleanEmail, Date.now() + 15 * 60 * 1000);
     res.json({ success: true, message: 'ایمیل با موفقیت تأیید گردید.' });
+  });
+
+  // OTP-verified password reset: updates the scrypt credential in
+  // `user_credentials` without ever touching the generic documents store.
+  app.post('/api/auth/reset-password', rateLimit(60_000, 10), (req, res) => {
+    const { email, newPassword } = req.body || {};
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!cleanEmail || typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({ success: false, message: 'A valid email and a password of at least 8 characters are required.' });
+    }
+    const verifiedUntil = verifiedPasswordResets.get(cleanEmail) || 0;
+    if (!verifiedUntil || Date.now() > verifiedUntil) {
+      return res.status(403).json({ success: false, code: 'OTP_REQUIRED', message: 'Email OTP verification is required before resetting the password.' });
+    }
+    const user = getUserByEmail(cleanEmail);
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+    setUserCredential(user.id, user.email, newPassword, user.role === 'admin' ? 'admin' : 'user');
+    verifiedPasswordResets.delete(cleanEmail);
+    return res.json({ success: true });
+  });
+
+  // ==========================================
+  // USER SESSION FOUNDATION (server-issued Bearer tokens)
+  // Placement operations require a real server-side identity. A signed-in user
+  // exchanges email + password for an opaque session token persisted in the
+  // `auth_sessions` table; placement endpoints accept only that token.
+  // ==========================================
+  app.post('/api/auth/session', rateLimit(60_000, 20), (req, res) => {
+    try {
+      const { email, password } = req.body || {};
+      if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+        return res.status(400).json({ success: false, message: 'ایمیل و کلمه عبور الزامی هستند.' });
+      }
+      const user = verifyUserPassword(email.trim(), password);
+      if (!user) {
+        return res.status(401).json({ success: false, message: 'ایمیل یا کلمه عبور نادرست است.' });
+      }
+      const token = 'us_' + crypto.randomBytes(32).toString('hex');
+      const refresh = 'ur_' + crypto.randomBytes(24).toString('hex');
+      const session = createAuthSession(token, refresh, user.id, 7 * 24 * 60 * 60 * 1000);
+      return res.json({
+        success: true,
+        token,
+        refreshToken: refresh,
+        expiresAt: session.expires_at,
+        user: { id: user.id, email: user.email, role: user.role }
+      });
+    } catch (e) {
+      console.error('[auth/session]', e);
+      return res.status(500).json({ success: false, message: 'خطای سرور در ایجاد نشست.' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    if (token) deleteAuthSession(token);
+    return res.json({ success: true });
+  });
+
+  // Server-side registration: creates the user with PENDING_PLACEMENT and zero
+  // financial fields, stores a scrypt credential (never in `documents`), and
+  // mints a real session token. This replaces the old client-side plaintext
+  // credential document write (S-2 / S-4).
+  app.post('/api/auth/register', rateLimit(60_000, 20), (req, res) => {
+    try {
+      const body = req.body || {};
+      const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+      const password = typeof body.password === 'string' ? body.password : '';
+      if (!email || !email.includes('@') || password.length < 8) {
+        return res.status(400).json({ success: false, message: 'A valid email and a password of at least 8 characters are required.' });
+      }
+      const id = typeof body.id === 'string' && body.id.trim() ? body.id.trim() : `DX-${Math.floor(100000 + Math.random() * 900000)}`;
+      const existing = getUserByEmail(email) || getUserById(id);
+      if (existing) {
+        return res.status(409).json({ success: false, code: 'EMAIL_EXISTS', message: 'An account with this email already exists.' });
+      }
+      const user = upsertUser({
+        id,
+        email,
+        fullName: typeof body.fullName === 'string' ? body.fullName.trim() : email.split('@')[0],
+        username: typeof body.username === 'string' && body.username.trim() ? body.username.trim() : `${email.split('@')[0]}_${Math.floor(100 + Math.random() * 900)}`,
+        sponsorId: typeof body.sponsorId === 'string' ? body.sponsorId.trim() : '',
+        sponsorName: typeof body.sponsorName === 'string' ? body.sponsorName.trim() : '',
+        placementStatus: 'PENDING_PLACEMENT',
+        accountStatus: 'active',
+        rank: 'استارتر (Starter)'
+      } as any, { clientWrite: true });
+      setUserCredential(user.id, user.email, password, 'user');
+      const token = 'us_' + crypto.randomBytes(32).toString('hex');
+      const refresh = 'ur_' + crypto.randomBytes(24).toString('hex');
+      const session = createAuthSession(token, refresh, user.id, 7 * 24 * 60 * 60 * 1000);
+      return res.status(201).json({
+        success: true,
+        token,
+        refreshToken: refresh,
+        expiresAt: session.expires_at,
+        user: { id: user.id, email: user.email, role: user.role }
+      });
+    } catch (e: any) {
+      console.error('[auth/register]', e);
+      return res.status(400).json({ success: false, message: String(e?.message || 'Registration failed') });
+    }
+  });
+
+  // Authenticated password change: stores a scrypt hash in `user_credentials`,
+  // never in `documents`. Requires the account's own user session.
+  app.post('/api/auth/password', rateLimit(60_000, 20), (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const session = getAuthSession(token);
+    if (!session) return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', message: 'A user session is required' });
+    const { currentPassword, newPassword } = req.body || {};
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
+      return res.status(400).json({ success: false, message: 'newPassword must be at least 8 characters' });
+    }
+    const user = getUserById(session.user_id);
+    if (!user) return res.status(401).json({ success: false, code: 'AUTH_REQUIRED', message: 'A user session is required' });
+    if (typeof currentPassword === 'string' && currentPassword.length > 0 && !verifyUserPassword(user.email, currentPassword)) {
+      return res.status(403).json({ success: false, code: 'INVALID_PASSWORD', message: 'Current password is incorrect' });
+    }
+    setUserCredential(user.id, user.email, newPassword, user.role === 'admin' ? 'admin' : 'user');
+    return res.json({ success: true });
   });
 
   // ==========================================
@@ -574,7 +764,8 @@ async function startServer() {
         allowedTabs: [
           'dashboard', 'users', 'withdrawals', 'network', 'levels',
           'ranks', 'commissions', 'copy-trading', 'api', 'cms', 'blog',
-          'notifications', 'audit-logs', 'admins', 'roles', 'settings'
+          'notifications', 'audit-logs', 'admins', 'roles', 'settings',
+          'education'
         ],
         permissions: [
           'admin.all', 'users.view', 'users.edit', 'users.suspend', 'users.delete',
@@ -1034,7 +1225,7 @@ async function startServer() {
     robots: ServerRobotsConfig;
     pages: ServerSeoEntry[];
   } = {
-    siteName: 'تیجکس (TGEX)',
+    siteName: 'آکادمی تیجکس (Tgex Academy)',
     baseUrl: sanitizeAssetOrHttpUrl(process.env.APP_URL || '', 'https://tgex.online'),
     updatedAt: new Date().toISOString(),
     robots: {
@@ -1045,18 +1236,20 @@ async function startServer() {
       includeSitemap: true
     },
     pages: [
-      { id: 'seo-home', routeKey: 'home', path: '/', category: 'public', noindex: false, title: 'تیجکس (TGEX) — پلتفرم کپی تریدینگ و ماتریس ۲۰ سطحی', description: 'کپی تریدینگ غیرحضانتی و ساختار ۲۰ سطحی بر پایه سود واقعی', keywords: 'تیجکس, TGEX, کپی تریدینگ', ogImage: '', ogImageAlt: 'TGEX Platform', canonicalPath: '/', changefreq: 'daily', priority: '1.0', lastmod: todayIso },
-      { id: 'seo-about', routeKey: 'about', path: '/about', category: 'public', noindex: false, title: 'درباره تیجکس (TGEX)', description: 'معماری امنیتی غیرحضانتی تیجکس', keywords: 'درباره تیجکس', ogImage: '', ogImageAlt: 'About TGEX', canonicalPath: '/about', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
-      { id: 'seo-levels', routeKey: 'levels', path: '/levels', category: 'public', noindex: false, title: 'سطوح ۲۰ گانه ماتریس تیجکس', description: 'جدول کامل لول‌های A تا T', keywords: 'سطوح ۲۰ گانه', ogImage: '', ogImageAlt: 'TGEX Levels', canonicalPath: '/levels', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-ranks', routeKey: 'ranks', path: '/ranks', category: 'public', noindex: false, title: 'رتبه‌ها و استخر رهبری ۳٪', description: 'شرایط ارتقا و استخر رهبری تیجکس', keywords: 'رتبه‌های تیجکس', ogImage: '', ogImageAlt: 'TGEX Ranks', canonicalPath: '/ranks', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-blog', routeKey: 'blog', path: '/blog', category: 'public', noindex: false, title: 'بلاگ و ولاگ تحلیلی تیجکس', description: 'آموزش کپی تریدینگ و مدیریت ریسک', keywords: 'بلاگ تیجکس', ogImage: '', ogImageAlt: 'TGEX Blog', canonicalPath: '/blog', changefreq: 'daily', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-faq', routeKey: 'faq', path: '/faq', category: 'public', noindex: false, title: 'سوالات متداول تیجکس', description: 'پاسخ به سوالات رایج کاربران', keywords: 'سوالات متداول', ogImage: '', ogImageAlt: 'TGEX FAQ', canonicalPath: '/faq', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
-      { id: 'seo-terms', routeKey: 'terms', path: '/terms', category: 'public', noindex: false, title: 'قوانین و شرایط استفاده', description: 'آیین‌نامه قانونی فعالیت در تیجکس', keywords: 'قوانین تیجکس', ogImage: '', ogImageAlt: 'TGEX Terms', canonicalPath: '/terms', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-privacy', routeKey: 'privacy', path: '/privacy', category: 'public', noindex: false, title: 'سیاست حفظ حریم خصوصی', description: 'محرمانگی داده‌ها و رمزنگاری API', keywords: 'حریم خصوصی', ogImage: '', ogImageAlt: 'TGEX Privacy', canonicalPath: '/privacy', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-risk', routeKey: 'risk', path: '/risk', category: 'public', noindex: false, title: 'بیانیه افشای ریسک معاملات', description: 'اطلاع‌رسانی ریسک بازارهای مالی', keywords: 'افشای ریسک', ogImage: '', ogImageAlt: 'TGEX Risk', canonicalPath: '/risk', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-blog-post-1', routeKey: 'blog:complete-guide-to-20-level-matrix-rewards', path: '/blog/complete-guide-to-20-level-matrix-rewards', category: 'blog', noindex: false, title: 'راهنمای جامع ماتریس ۲۰ سطحی تیجکس', description: 'بررسی ساختار توزیع ۱۴٪ پورسانت شبکه و ۳٪ استخر رهبری', ogImage: '', ogImageAlt: '20 Level Matrix Guide', canonicalPath: '/blog/complete-guide-to-20-level-matrix-rewards', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-home', routeKey: 'home', path: '/', category: 'public', noindex: false, title: 'آکادمی تیجکس (Tgex Academy) | آموزش، کپی تریدینگ و اکوسیستم Web3', description: 'آکادمی تیجکس (Tgex Academy): اکوسیستم آموزش رتبه‌محور، کپی تریدینگ غیرحضانتی، تحلیل بازار، پنل کاربری یکپارچه و چشم‌انداز Web3 و هوش مصنوعی.', keywords: 'آکادمی تیجکس, Tgex Academy, آموزش کپی تریدینگ, کپی تریدینگ غیرحضانتی, کمیسیون ۲۰ لایه, پنل کاربری, اکوسیستم Web3, هوش مصنوعی, تحلیل اخبار بازار, مدیریت ریسک', ogImage: '', ogImageAlt: 'آکادمی تیجکس (Tgex Academy)', canonicalPath: '/', changefreq: 'daily', priority: '1.0', lastmod: todayIso },
+      { id: 'seo-affiliate', routeKey: 'affiliate', path: '/affiliate', category: 'public', noindex: false, title: 'همکاری در فروش کپی تریدینگ با کمیسیون ۲۰ لایه | آکادمی تیجکس (Tgex Academy)', description: 'بازار همکاری در فروش کپی تریدینگ آکادمی تیجکس؛ کپی تریدینگ حرفه‌ای را معرفی کنید و از کمیسیون ۲۰ لایه (پورسانت ۲۰ سطحی) بر پایه سود واقعی معاملات بهره‌مند شوید.', keywords: 'کمیسیون ۲۰ لایه, کمیسیون 20 لایه, همکاری در فروش کپی تریدینگ, پورسانت ۲۰ سطحی, بازار همکاری در فروش, کپی تریدینگ, آکادمی تیجکس, Tgex Academy', ogImage: '', ogImageAlt: 'بازار همکاری در فروش کپی تریدینگ و کمیسیون ۲۰ لایه آکادمی تیجکس', canonicalPath: '/affiliate', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-education', routeKey: 'education', path: '/education', category: 'public', noindex: false, title: 'آموزش کپی تریدینگ، تحلیل اخبار و مدیریت ریسک | آموزش‌های آکادمی تیجکس', description: 'ویدیوها و راهنماهای آموزشی آکادمی تیجکس درباره کپی تریدینگ، مدیریت ریسک، تحلیل تکنیکال، اخبار بازار و ساختار کمیسیون ۲۰ لایه.', keywords: 'آموزش کپی تریدینگ, دوره آموزش ترید, تحلیل اخبار بازار, مدیریت ریسک, آکادمی تیجکس, Tgex Academy, پورسانت ۲۰ لایه', ogImage: '', ogImageAlt: 'آموزش‌ها و مرکز یادگیری آکادمی تیجکس', canonicalPath: '/education', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
+      { id: 'seo-about', routeKey: 'about', path: '/about', category: 'public', noindex: false, title: 'درباره آکادمی تیجکس (Tgex Academy)', description: 'ماموریت آکادمی تیجکس؛ آموزش کپی تریدینگ، تحلیل اخبار بازار و معماری امنیتی غیرحضانتی', keywords: 'درباره آکادمی تیجکس, Tgex Academy, آموزش کپی تریدینگ', ogImage: '', ogImageAlt: 'درباره آکادمی تیجکس (Tgex Academy)', canonicalPath: '/about', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
+      { id: 'seo-levels', routeKey: 'levels', path: '/levels', category: 'public', noindex: false, title: 'سطوح ۲۰ گانه کمیسیون آکادمی تیجکس', description: 'جدول کامل لایه‌های A تا T و ساختار کمیسیون ۲۰ لایه', keywords: 'سطوح ۲۰ گانه, کمیسیون ۲۰ لایه, آکادمی تیجکس', ogImage: '', ogImageAlt: 'سطوح ۲۰ گانه آکادمی تیجکس', canonicalPath: '/levels', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-ranks', routeKey: 'ranks', path: '/ranks', category: 'public', noindex: false, title: 'رتبه‌ها و استخر رهبری ۳٪ | آکادمی تیجکس', description: 'شرایط ارتقا و استخر رهبری آکادمی تیجکس', keywords: 'رتبه‌های آکادمی تیجکس, استخر رهبری', ogImage: '', ogImageAlt: 'رتبه‌های آکادمی تیجکس', canonicalPath: '/ranks', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-blog', routeKey: 'blog', path: '/blog', category: 'public', noindex: false, title: 'وبلاگ، آموزش و اخبار کپی تریدینگ | آکادمی تیجکس', description: 'آموزش کپی تریدینگ، تحلیل اخبار بازار و مدیریت ریسک', keywords: 'بلاگ آکادمی تیجکس, آموزش کپی تریدینگ, اخبار بازار', ogImage: '', ogImageAlt: 'وبلاگ آکادمی تیجکس', canonicalPath: '/blog', changefreq: 'daily', priority: '0.9', lastmod: todayIso },
+      { id: 'seo-faq', routeKey: 'faq', path: '/faq', category: 'public', noindex: false, title: 'سوالات متداول کپی تریدینگ و کمیسیون ۲۰ لایه | آکادمی تیجکس', description: 'پاسخ به سوالات رایج کاربران درباره کپی تریدینگ و کمیسیون ۲۰ لایه', keywords: 'سوالات متداول, کپی تریدینگ, کمیسیون ۲۰ لایه, آکادمی تیجکس', ogImage: '', ogImageAlt: 'سوالات متداول آکادمی تیجکس', canonicalPath: '/faq', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
+      { id: 'seo-terms', routeKey: 'terms', path: '/terms', category: 'public', noindex: false, title: 'قوانین و شرایط استفاده | آکادمی تیجکس', description: 'آیین‌نامه قانونی فعالیت در آکادمی تیجکس', keywords: 'قوانین آکادمی تیجکس, شرایط استفاده', ogImage: '', ogImageAlt: 'قوانین آکادمی تیجکس', canonicalPath: '/terms', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-privacy', routeKey: 'privacy', path: '/privacy', category: 'public', noindex: false, title: 'سیاست حفظ حریم خصوصی | آکادمی تیجکس', description: 'محرمانگی داده‌ها و رمزنگاری API', keywords: 'حریم خصوصی آکادمی تیجکس', ogImage: '', ogImageAlt: 'حریم خصوصی آکادمی تیجکس', canonicalPath: '/privacy', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-risk', routeKey: 'risk', path: '/risk', category: 'public', noindex: false, title: 'بیانیه افشای ریسک معاملات | آکادمی تیجکس', description: 'اطلاع‌رسانی ریسک بازارهای مالی و کپی تریدینگ', keywords: 'افشای ریسک, کپی تریدینگ', ogImage: '', ogImageAlt: 'افشای ریسک آکادمی تیجکس', canonicalPath: '/risk', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
+      { id: 'seo-blog-post-1', routeKey: 'blog:complete-guide-to-20-level-matrix-rewards', path: '/blog/complete-guide-to-20-level-matrix-rewards', category: 'blog', noindex: false, title: 'راهنمای جامع کمیسیون ۲۰ لایه آکادمی تیجکس', description: 'بررسی ساختار توزیع ۱۴٪ پورسانت شبکه و ۳٪ استخر رهبری', ogImage: '', ogImageAlt: '20-Layer Commission Guide — Tgex Academy', canonicalPath: '/blog/complete-guide-to-20-level-matrix-rewards', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
       { id: 'seo-blog-post-2', routeKey: 'blog:risk-management-in-copy-trading', path: '/blog/risk-management-in-copy-trading', category: 'blog', noindex: false, title: 'اصول مدیریت ریسک و حفظ سرمایه در انتخاب مستر تریدرها', description: 'تحلیل دراداون و تنوع‌بخشی سبد تریدرها', ogImage: '', ogImageAlt: 'Copy Trading Risk Management', canonicalPath: '/blog/risk-management-in-copy-trading', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
-      { id: 'seo-blog-post-3', routeKey: 'blog:tgex-security-and-read-only-api', path: '/blog/tgex-security-and-read-only-api', category: 'blog', noindex: false, title: 'امنیت دارایی‌ها در تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟', description: 'معماری اتصال صرافی بدون مجوز برداشت', ogImage: '', ogImageAlt: 'TGEX API Security', canonicalPath: '/blog/tgex-security-and-read-only-api', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
+      { id: 'seo-blog-post-3', routeKey: 'blog:tgex-security-and-read-only-api', path: '/blog/tgex-security-and-read-only-api', category: 'blog', noindex: false, title: 'امنیت دارایی‌ها در آکادمی تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟', description: 'معماری اتصال صرافی بدون مجوز برداشت', ogImage: '', ogImageAlt: 'Tgex Academy API Security', canonicalPath: '/blog/tgex-security-and-read-only-api', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
       { id: 'seo-login', routeKey: 'login', path: '/login', category: 'non_index', noindex: true, title: 'ورود کاربران', description: 'صفحه ورود', canonicalPath: '/login', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
       { id: 'seo-signup', routeKey: 'signup', path: '/signup', category: 'non_index', noindex: true, title: 'ثبت‌نام کاربران', description: 'صفحه ثبت‌نام', canonicalPath: '/signup', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
       { id: 'seo-forgot-password', routeKey: 'forgot-password', path: '/forgot-password', category: 'non_index', noindex: true, title: 'بازیابی رمز عبور', description: 'بازیابی دسترسی', canonicalPath: '/forgot-password', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
@@ -1109,7 +1302,7 @@ ${urlEntries.join('\n')}
     const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
     const { robots, pages } = serverSeoState;
     const lines: string[] = [
-      '# TGEX Dynamic Robots & Crawling Policy',
+      '# Tgex Academy (آکادمی تیجکس) Dynamic Robots & Crawling Policy',
       `User-agent: ${(robots.userAgent || '*').replace(/[\r\n]+/g, ' ').trim()}`,
       robots.allowAllPublic ? 'Allow: /' : 'Disallow: /',
       'Content-Signal: search=yes, ai-input=yes, ai-train=no'
@@ -1173,7 +1366,7 @@ ${urlEntries.join('\n')}
   });
 
   // MCP Server Card (SEP-1649). Lets AI agents discover this service and the
-  // capabilities it advertises. TGEX exposes a public, read-only content surface
+  // capabilities it advertises. Tgex Academy exposes a public, read-only content surface
   // (llms.txt + the Markdown alternate), so those are the declared capabilities.
   app.get('/.well-known/mcp/server-card.json', (req, res) => {
     const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
@@ -1184,7 +1377,7 @@ ${urlEntries.join('\n')}
       name: 'tgex',
       displayName: serverSeoState.siteName,
       version: SITE_VERSION,
-      description: 'تیجکس (TGEX) — non-custodial copy-trading platform with a transparent 20-level reward matrix. Public read-only documentation and content surface.',
+      description: 'Tgex Academy (آکادمی تیجکس) — an academy for copy-trading education, analysis and market news, explaining the transparent 20-layer commission on realized profit. Public read-only documentation and content surface.',
       url: `${base}/`,
       endpoint: `${base}/`,
       transports: ['streamable-http'],
@@ -1344,6 +1537,198 @@ ${urlEntries.join('\n')}
       url: `/uploads/seo/${finalName}`,
       sizeBytes: buffer.length
     });
+  });
+
+  // ==========================================
+  // آموزش‌ها (EDUCATION CENTER) ROUTES
+  // Rank access is resolved and enforced on the SERVER: the browser only ever
+  // receives items its own rank is allowed to see.
+  // ==========================================
+  const EDUCATION_GATE_MESSAGE = 'برای دیدن محتوای این صفحه ورود کنید';
+
+  /** Resolves the logged-in member from their per-browser-profile session doc. */
+  const resolveEducationViewer = (clientId: string) => {
+    if (!clientId) return null;
+    const session = getAllDocuments()[`auth_session_${clientId}`];
+    const sessionUser = session?.user;
+    if (!sessionUser) return null;
+    const key = sessionUser.email || sessionUser.id;
+    return key ? getUserById(key) : null;
+  };
+
+  const isHttpUrl = (value: string): boolean => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  };
+
+  /** Normalises + validates the admin-supplied rank selection (required). */
+  const normalizeRankIds = (raw: any): string[] | null => {
+    if (!Array.isArray(raw)) return null;
+    const valid = new Set(Object.keys(RANK_TIER_ORDER));
+    const picked = Array.from(new Set(raw.map((r: any) => String(r || '').trim()).filter(Boolean)));
+    if (picked.length === 0) return null;
+    if (picked.some(r => r !== GLOBAL_RANK_ID && !valid.has(r))) return null;
+    // "Global" means visible to every rank, so it stands alone.
+    return picked.includes(GLOBAL_RANK_ID) ? [GLOBAL_RANK_ID] : picked;
+  };
+
+  // --- Member-facing: returns ONLY the items the viewer's rank may see ---
+  app.get('/api/education/content', (req, res) => {
+    const headerId = req.headers['x-tgex-client-id'];
+    const clientId = (typeof headerId === 'string' ? headerId : '') || String(req.query.clientId || '');
+    const viewer = resolveEducationViewer(clientId);
+    if (!viewer) {
+      return res.status(401).json({ success: false, message: EDUCATION_GATE_MESSAGE });
+    }
+    // A management-granted rank override (if any) wins over the stored title.
+    const overrides = getAllRankOverrides();
+    const idKey = viewer.id.toLowerCase();
+    const cleanedKey = idKey.replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
+    const override = overrides[idKey] || overrides[cleanedKey] || overrides[(viewer.email || '').toLowerCase()];
+    const rankId = resolveRankTier(viewer.rank, override);
+    return res.json({
+      success: true,
+      data: listEducationForRank(rankId),
+      rankId,
+      rankName: viewer.rank
+    });
+  });
+
+  // --- Admin: list every item (including all ranks) ---
+  app.get('/api/admin/education', (req, res) => {
+    const token = (req.headers.authorization || '').startsWith('Bearer ')
+      ? (req.headers.authorization as string).slice(7)
+      : '';
+    if (!verifyAdminToken(token)) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+    return res.json({ success: true, data: listEducationContent() });
+  });
+
+  // --- Admin: create / update an item ---
+  app.post('/api/admin/education', (req, res) => {
+    const token = (req.headers.authorization || '').startsWith('Bearer ')
+      ? (req.headers.authorization as string).slice(7)
+      : '';
+    if (!verifyAdminToken(token)) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    const type = body.type === 'pdf' ? 'pdf' : body.type === 'video' ? 'video' : '';
+    const source = body.source === 'upload' ? 'upload' : body.source === 'link' ? 'link' : '';
+    const url = String(body.url || '').trim();
+
+    if (!title) return res.status(400).json({ success: false, message: 'عنوان محتوا الزامی است.' });
+    if (!type) return res.status(400).json({ success: false, message: 'نوع محتوا (ویدیو یا PDF) الزامی است.' });
+    if (!source) return res.status(400).json({ success: false, message: 'منبع محتوا (فایل یا لینک) الزامی است.' });
+    if (!url) return res.status(400).json({ success: false, message: 'آدرس فایل یا لینک الزامی است.' });
+    if (source === 'link' && !isHttpUrl(url)) {
+      return res.status(400).json({ success: false, message: 'لینک وارد شده معتبر نیست. آدرس باید با http یا https شروع شود.' });
+    }
+
+    const rankIds = normalizeRankIds(body.rankIds);
+    if (!rankIds) {
+      return res.status(400).json({ success: false, message: 'انتخاب حداقل یک رتبه (یا Global) الزامی است.' });
+    }
+
+    const existing = body.id ? getEducationContent(String(body.id)) : null;
+    const item: EducationContentRow = {
+      id: existing?.id || `edu_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      title,
+      description: String(body.description || '').trim(),
+      type,
+      source,
+      url,
+      rankIds,
+      sortOrder: Number.isFinite(Number(body.sortOrder)) ? Number(body.sortOrder) : existing?.sortOrder ?? 0,
+      createdAt: existing?.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+
+    return res.json({ success: true, data: upsertEducationContent(item) });
+  });
+
+  // --- Admin: delete an item ---
+  app.delete('/api/admin/education/:id', (req, res) => {
+    const token = (req.headers.authorization || '').startsWith('Bearer ')
+      ? (req.headers.authorization as string).slice(7)
+      : '';
+    if (!verifyAdminToken(token)) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+    const removed = deleteEducationContent(req.params.id);
+    if (!removed) return res.status(404).json({ success: false, message: 'محتوای مورد نظر یافت نشد.' });
+    return res.json({ success: true });
+  });
+
+  // --- Admin: upload a video file or a PDF (base64, magic-byte validated) ---
+  app.post('/api/admin/education/upload', (req, res) => {
+    const token = (req.headers.authorization || '').startsWith('Bearer ')
+      ? (req.headers.authorization as string).slice(7)
+      : '';
+    if (!verifyAdminToken(token)) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+
+    const { dataUrl, filename, kind } = req.body || {};
+    if (typeof dataUrl !== 'string') {
+      return res.status(400).json({ success: false, message: 'داده فایل معتبر نیست.' });
+    }
+    if (kind !== 'video' && kind !== 'pdf') {
+      return res.status(400).json({ success: false, message: 'نوع فایل باید ویدیو یا PDF باشد.' });
+    }
+
+    const match = kind === 'pdf'
+      ? /^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim())
+      : /^data:(video\/mp4|video\/webm|video\/ogg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+    if (!match) {
+      return res.status(400).json({
+        success: false,
+        message: kind === 'pdf'
+          ? 'فرمت PDF مجاز نیست. فقط فایل application/pdf پشتیبانی می‌شود.'
+          : 'فرمت ویدیو مجاز نیست. فقط MP4، WEBM یا OGG پشتیبانی می‌شود.'
+      });
+    }
+
+    const buffer = Buffer.from(kind === 'pdf' ? match[1] : match[2], 'base64');
+    const maxBytes = kind === 'pdf' ? 25 * 1024 * 1024 : 50 * 1024 * 1024;
+    if (buffer.length === 0 || buffer.length > maxBytes) {
+      return res.status(400).json({
+        success: false,
+        message: kind === 'pdf'
+          ? 'حجم فایل PDF باید کمتر از ۲۵ مگابایت باشد.'
+          : 'حجم ویدیو باید کمتر از ۵۰ مگابایت باشد. برای فایل‌های بزرگ‌تر از لینک استفاده کنید.'
+      });
+    }
+
+    let ext = '';
+    if (kind === 'pdf') {
+      const isPdf = buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
+      if (isPdf) ext = 'pdf';
+    } else {
+      const isMp4 = buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
+      const isWebm = buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+      const isOgg = buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === 'OggS';
+      if (isMp4) ext = 'mp4';
+      else if (isWebm) ext = 'webm';
+      else if (isOgg) ext = 'ogg';
+    }
+    if (!ext) {
+      return res.status(400).json({ success: false, message: 'امضای فایل با فرمت انتخاب‌شده مطابقت ندارد.' });
+    }
+
+    const safeBase = typeof filename === 'string'
+      ? filename.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40) || 'education'
+      : 'education';
+    const finalName = `${safeBase}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+    fs.writeFileSync(path.join(uploadsEducationDir, finalName), buffer);
+    return res.json({ success: true, url: `/uploads/education/${finalName}`, sizeBytes: buffer.length });
   });
 
   app.get('/api/devops/status', (req, res) => {
@@ -1664,7 +2049,7 @@ ${urlEntries.join('\n')}
   // Do NOT pass a hostname here: under Apache + Phusion Passenger, PORT is often a
   // Unix socket path rather than an IP port, and forcing '0.0.0.0' would break it.
   app.listen(PORT as any, () => {
-    console.log(`TGEX server listening on ${String(PORT)} (local / Apache + Phusion Passenger)`);
+    console.log(`Tgex Academy server listening on ${String(PORT)} (local / Apache + Phusion Passenger)`);
   });
 }
 

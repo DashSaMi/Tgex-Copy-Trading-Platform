@@ -98,7 +98,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
   };
 
   const promptText = step === 'email'
-    ? 'ایمیل متصل به حساب کاربری تیجکس (Tgex) خود را وارد کنید تا کد ۶ رقمی بازیابی برایتان ارسال گردد.'
+    ? 'ایمیل متصل به حساب کاربری آکادمی تیجکس (Tgex Academy) خود را وارد کنید تا کد ۶ رقمی بازیابی برایتان ارسال گردد.'
     : 'کد ۶ رقمی ارسال‌شده به ایمیل خود را وارد نمایید تا امکان تنظیم کلمه عبور جدید فراهم شود.';
 
   const handleSubmit = step === 'email' ? handleEmailSubmit : handleVerifySubmit;

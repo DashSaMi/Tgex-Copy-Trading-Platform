@@ -21,10 +21,18 @@ CREATE TABLE IF NOT EXISTS users (
   placement_parent_id         VARCHAR(32)  DEFAULT NULL,
   placement_name              VARCHAR(100) DEFAULT NULL,
   placement_side              ENUM('left','center','right') DEFAULT NULL,
+  -- Positioning system: placement_status 'PENDING_PLACEMENT' | 'ACTIVE';
+  -- placement_offset = weighted edge length to placement_parent_id (>= 1);
+  -- placement_depth = canonical numeric global depth (INT: may exceed 20 / 127).
+  placement_status            VARCHAR(24)  NOT NULL DEFAULT 'ACTIVE',
+  placement_offset            INT          NOT NULL DEFAULT 1,
+  placement_depth             INT          DEFAULT NULL,
+  placed_by                   VARCHAR(32)  DEFAULT NULL,
+  placed_at                   DATETIME     DEFAULT NULL,
   rank_name                   VARCHAR(80)  DEFAULT 'Starter',
   level                       VARCHAR(50)  DEFAULT NULL,
   level_letter                CHAR(1)      DEFAULT NULL,
-  level_number                TINYINT      NOT NULL DEFAULT 0,
+  level_number                INT          NOT NULL DEFAULT 0,
   -- Global Position: absolute seat in the WHOLE TGEX Hybrid System (A -> Z, no
   -- 20-layer cap). Independent of Local Network Level (relative 1..20 depth in a
   -- member's own downline, which is what drives commission).
@@ -63,7 +71,9 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at                  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   KEY idx_sponsor (sponsor_id),
   KEY idx_placement (placement_parent_id),
-  KEY idx_level_number (level_number)
+  KEY idx_level_number (level_number),
+  KEY idx_placement_status (placement_status, sponsor_id),
+  KEY idx_placement_depth (placement_depth)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS user_credentials (
@@ -128,16 +138,21 @@ CREATE TABLE IF NOT EXISTS commission_ledger (
   source_user_id   VARCHAR(32) NOT NULL,
   source_type      ENUM('direct_referral','level_commission','leadership_pool','copy_trading_performance','fast_start_bonus') NOT NULL,
   level_letter     CHAR(1)     DEFAULT NULL,
-  level_number     TINYINT     DEFAULT NULL,
+  level_number     INT         DEFAULT NULL,
   base_profit_usdt DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   rate_percent     DECIMAL(6,3) NOT NULL DEFAULT 0.000,
   amount_usdt      DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   period_key       VARCHAR(16) DEFAULT NULL,
   status           ENUM('pending','paid','processing','cancelled') NOT NULL DEFAULT 'pending',
+  origin           VARCHAR(16) NOT NULL DEFAULT 'manual',
+  idempotency_key  VARCHAR(191) DEFAULT NULL,
+  basis            VARCHAR(16) DEFAULT NULL,
+  placement_depth  INT         DEFAULT NULL,
   tx_hash          VARCHAR(128) DEFAULT NULL,
   created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   KEY idx_ledger_beneficiary (beneficiary_id, period_key),
-  KEY idx_ledger_source (source_user_id)
+  KEY idx_ledger_source (source_user_id),
+  UNIQUE KEY uq_ledger_idempotency (idempotency_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS withdrawals (
@@ -317,4 +332,89 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   KEY idx_admin_session (admin_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+-- آموزش‌ها (Education center): rank-gated videos & PDF files.
+-- `rank_ids` stores a JSON array of contractual rank ids (e.g. ["rank_starter"])
+-- or ["global"] to make the item visible to every rank.
+CREATE TABLE IF NOT EXISTS education_content (
+  id          VARCHAR(64)  NOT NULL PRIMARY KEY,
+  title       VARCHAR(255) NOT NULL,
+  description TEXT,
+  type        ENUM('video','pdf') NOT NULL,
+  source      ENUM('upload','link') NOT NULL DEFAULT 'link',
+  url         TEXT NOT NULL,
+  rank_ids    TEXT NOT NULL,
+  sort_order  INT NOT NULL DEFAULT 0,
+  created_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at  DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_education_type (type)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 SET FOREIGN_KEY_CHECKS = 1;
+
+-- ============================================================
+-- Positioning system (Global & Local Positioning) — MySQL mirror.
+-- SQLite is the active runtime driver; this file is kept structurally in sync.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS placement_history (
+  id                 VARCHAR(64)  NOT NULL PRIMARY KEY,
+  user_id            VARCHAR(32)  NOT NULL,
+  action             VARCHAR(24)  NOT NULL,
+  sponsor_id         VARCHAR(32)  DEFAULT NULL,
+  previous_parent_id VARCHAR(32)  DEFAULT NULL,
+  new_parent_id      VARCHAR(32)  DEFAULT NULL,
+  previous_depth     INT          DEFAULT NULL,
+  new_depth          INT          DEFAULT NULL,
+  placement_offset   INT          DEFAULT NULL,
+  local_level        INT          DEFAULT NULL,
+  actor_id           VARCHAR(100) NOT NULL,
+  actor_role         VARCHAR(16)  NOT NULL,
+  reason             VARCHAR(255) DEFAULT NULL,
+  request_id         VARCHAR(128) DEFAULT NULL,
+  created_at         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_ph_request (request_id),
+  KEY idx_ph_user (user_id, created_at),
+  KEY idx_ph_actor (actor_id, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS positioning_rules (
+  id                    VARCHAR(64) NOT NULL PRIMARY KEY,
+  rank_id               VARCHAR(32) DEFAULT NULL,
+  color_key             VARCHAR(32) DEFAULT NULL,
+  max_placement_depth   INT         NOT NULL,
+  max_global_depth      INT         DEFAULT NULL,
+  max_direct_placements INT         DEFAULT NULL,
+  is_active             TINYINT(1)  NOT NULL DEFAULT 1,
+  updated_by            VARCHAR(100) DEFAULT NULL,
+  updated_at            DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY idx_pr_rank (rank_id, is_active),
+  KEY idx_pr_color (color_key, is_active)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS placement_closure (
+  ancestor_id   VARCHAR(32) NOT NULL,
+  descendant_id VARCHAR(32) NOT NULL,
+  depth         INT         NOT NULL,
+  PRIMARY KEY (ancestor_id, descendant_id),
+  KEY idx_pc_descendant (descendant_id, depth)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS placement_requests (
+  request_id     VARCHAR(128) NOT NULL PRIMARY KEY,
+  actor_id       VARCHAR(100) NOT NULL,
+  target_user_id VARCHAR(32)  NOT NULL,
+  action         VARCHAR(24)  NOT NULL,
+  status         VARCHAR(16)  NOT NULL,
+  http_status    INT          DEFAULT NULL,
+  response_json  TEXT         DEFAULT NULL,
+  created_at     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS commission_periods (
+  period_key   VARCHAR(16) NOT NULL PRIMARY KEY,
+  status       VARCHAR(16) NOT NULL DEFAULT 'open',
+  finalized_at DATETIME    DEFAULT NULL,
+  finalized_by VARCHAR(100) DEFAULT NULL,
+  note         VARCHAR(255) DEFAULT NULL,
+  updated_at   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

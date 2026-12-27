@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { PageId } from '../../types';
 import { authService, setPendingRegistration } from '../../services/authService';
@@ -31,18 +31,35 @@ import {
 interface RegisterPageProps {
   onNavigate: (page: PageId) => void;
   onEmailVerificationNeeded: (email: string) => void;
+  initialReferralCode?: string;
 }
+
+const readReferralFromUrl = (): string => {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('ref') || params.get('sponsor') || '').trim();
+  } catch {
+    return '';
+  }
+};
 
 export const RegisterPage: React.FC<RegisterPageProps> = ({
   onNavigate,
-  onEmailVerificationNeeded
+  onEmailVerificationNeeded,
+  initialReferralCode
 }) => {
   const { language, dir } = useLanguage();
   const isFa = language === 'fa';
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [sponsorCode, setSponsorCode] = useState('DX-482917');
+  const [sponsorCode, setSponsorCode] = useState(() => (initialReferralCode || readReferralFromUrl()).trim());
+  const prefilledFromLink = Boolean((initialReferralCode || readReferralFromUrl()).trim());
+
+  useEffect(() => {
+    const incoming = (initialReferralCode || readReferralFromUrl()).trim();
+    if (incoming) setSponsorCode(incoming);
+  }, [initialReferralCode]);
   const [showPassword, setShowPassword] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState('');
@@ -266,12 +283,12 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           initial={{ opacity: 0, x: isFa ? 14 : -14 }}
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-          className="lg:col-span-5 relative min-h-[260px] lg:min-h-[640px] flex flex-col justify-between p-7 sm:p-9 bg-slate-950 overflow-hidden border-b lg:border-b-0 lg:border-e border-white/10"
+          className="theme-dark-island lg:col-span-5 relative min-h-[260px] lg:min-h-[640px] flex flex-col justify-between p-7 sm:p-9 bg-slate-950 overflow-hidden border-b lg:border-b-0 lg:border-e border-white/10"
         >
           <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#060A13] to-slate-950" />
           <img
             src={authVaultImg}
-            alt={isFa ? 'ساختار عضویت در شبکه ۲۰ سطحی تیجکس' : 'TGEX 20-Level Onboarding Vault'}
+            alt={isFa ? 'ساختار عضویت در شبکه ۲۰ سطحی آکادمی تیجکس' : 'Tgex Academy 20-Level Onboarding Vault'}
             referrerPolicy="no-referrer"
             loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-75"
@@ -282,10 +299,10 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           <div className="relative z-10 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-400 flex items-center justify-center text-white font-black text-sm shadow-lg shadow-blue-500/25">
-                TG
+                TA
               </div>
               <div>
-                <div className="text-sm font-black text-white tracking-tight">TGEX</div>
+                <div className="text-sm font-black text-white tracking-tight">Tgex Academy</div>
                 <div className="text-[10px] font-mono text-cyan-300/90">SUN SYSTEM · 20 LEVELS</div>
               </div>
             </div>
@@ -305,15 +322,15 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
               </h2>
               <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed">
                 {isFa
-                  ? 'با وارد کردن کد معرف معتبر، جایگاه سراسری شما در سیستم هیبرید TGEX ثبت می‌شود و پورسانت‌های شبکه‌ای بر اساس عمق شما در شبکه شخصی (Local Network) محاسبه می‌شوند.'
-                  : 'Enter an active Sponsor ID to anchor your node in the TGEX Hybrid System; network commissions are calculated from your depth in each sponsor’s local network.'}
+                  ? 'با وارد کردن کد معرف معتبر، جایگاه سراسری شما در سیستم هیبرید آکادمی تیجکس (Tgex Academy) ثبت می‌شود و پورسانت‌های شبکه‌ای بر اساس عمق شما در شبکه شخصی (Local Network) محاسبه می‌شوند.'
+                  : 'Enter an active Sponsor ID to anchor your node in the Tgex Academy Hybrid System; network commissions are calculated from your depth in each sponsor’s local network.'}
               </p>
             </div>
 
             <div className="space-y-2.5 pt-4 border-t border-white/10 text-xs text-slate-200">
               <div className="flex items-center gap-2.5">
                 <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
-                <span>{isFa ? '۲۰٪ سهم بازاریابی: ۳٪ مستقیم · ۱۴٪ شبکه ۲۰ سطح · ۳٪ استخر رهبری' : '20% Marketing Pool: 3% Direct · 14% 20-Lv · 3% Leadership'}</span>
+                <span>{isFa ? 'محاسبه شفاف پورسانت بر پایه سود محقق‌شده (Realized Profit)' : 'Transparent commission accounting based on Realized Profit'}</span>
               </div>
               <div className="flex items-center gap-2.5">
                 <Network className="w-4 h-4 text-blue-400 shrink-0" />
@@ -337,7 +354,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           <div className="max-w-md mx-auto w-full space-y-5">
             <div className="space-y-1.5">
               <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                {isFa ? 'ایجاد حساب کاربری جدید' : 'Create Your TGEX Account'}
+                {isFa ? 'ایجاد حساب کاربری جدید' : 'Create Your Tgex Academy Account'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-400">
                 {isFa
@@ -608,7 +625,19 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     <UserPlus className="w-3.5 h-3.5 text-blue-400" />
                     <span>{isFa ? 'کد معرف (Sponsor Code):' : 'Sponsor Referral Code:'}</span>
                   </label>
+                  {prefilledFromLink && (
+                    <span className="text-[10px] font-bold text-emerald-400">
+                      {isFa ? 'از لینک دعوت' : 'From invite link'}
+                    </span>
+                  )}
                 </div>
+                {prefilledFromLink && (
+                  <p className="text-[11px] text-emerald-400/90 leading-relaxed">
+                    {isFa
+                      ? 'کد معرف از لینک دعوت به‌صورت خودکار وارد شد. اگر از قبل حساب دارید، می‌توانید وارد شوید.'
+                      : 'Your referral code was filled automatically from the invite link. If you already have an account, simply log in.'}
+                  </p>
+                )}
 
                 <div className="relative">
                   <input
@@ -756,8 +785,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
               </div>
               <div className="text-[11px] text-slate-500">
                 {isFa
-                  ? 'با ثبت‌نام در TGEX، قوانین و شرایط فعالیت در شبکه ۲۰ سطحی را می‌پذیرید.'
-                  : 'By registering with TGEX, you agree to our platform and 20-tier network terms.'}
+                  ? 'با ثبت‌نام در آکادمی تیجکس، قوانین و شرایط فعالیت در شبکه ۲۰ سطحی را می‌پذیرید.'
+                  : 'By registering with Tgex Academy, you agree to our academy and 20-tier network terms.'}
               </div>
             </div>
           </div>
@@ -799,8 +828,8 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                   </div>
                   <p className="text-slate-300">
                     {isFa
-                      ? 'تیم پشتیبانی TGEX به زودی کدهای معرف و جایگاه فعال را به ایمیل شما ارسال خواهد نمود.'
-                      : 'The TGEX support desk will promptly email you active sponsor codes and guidance.'}
+                      ? 'تیم پشتیبانی آکادمی تیجکس به زودی کدهای معرف و جایگاه فعال را به ایمیل شما ارسال خواهد نمود.'
+                      : 'The Tgex Academy support desk will promptly email you active sponsor codes and guidance.'}
                   </p>
                   <button
                     type="button"
