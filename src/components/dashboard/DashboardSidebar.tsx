@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { DashboardTab, User, PageId } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
-import { LanguageSwitcher } from '../LanguageSwitcher';
 import {
   LayoutDashboard,
   Users,
@@ -21,7 +20,8 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   MessageSquare,
-  Megaphone
+  Megaphone,
+  Settings
 } from 'lucide-react';
 
 interface DashboardSidebarProps {
@@ -99,6 +99,11 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           id: 'support-tickets',
           label: t('dash.nav.support_tickets', 'تیکت‌های پشتیبانی'),
           icon: MessageSquare
+        },
+        {
+          id: 'settings',
+          label: t('dash.nav.settings', isFa ? 'تنظیمات' : 'Settings'),
+          icon: Settings
         }
       ]
     }
@@ -155,13 +160,6 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
               </div>
             )}
           </div>
-
-          {/* Mobile Language Switcher */}
-          {!collapsed && isOpenMobile && (
-            <div className="px-1 md:hidden">
-              <LanguageSwitcher variant="navbar" className="w-full" />
-            </div>
-          )}
 
           {/* Grouped Navigation */}
           <nav className="space-y-4 pt-1">

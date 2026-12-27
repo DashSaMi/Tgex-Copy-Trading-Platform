@@ -28,7 +28,8 @@ import {
   Wallet,
   MessageSquare,
   Trophy,
-  GitFork
+  GitFork,
+  GraduationCap
 } from 'lucide-react';
 
 interface AdminSidebarProps {
@@ -120,6 +121,11 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       icon: HelpCircle 
     },
     { 
+      id: 'education', 
+      label: 'مدیریت آموزش‌ها (ویدیو و PDF)', 
+      icon: GraduationCap 
+    },
+    { 
       id: 'blog', 
       label: 'مدیریت وبلاگ و سئو (Word)', 
       icon: BookOpen 
@@ -183,7 +189,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
             </div>
             <div>
               <div className="font-black text-white text-base tracking-tight flex items-center gap-1.5">
-                <span>Tgex</span>
+                <span>Tgex Academy</span>
                 <span className="px-1.5 py-0.2 text-[9px] font-mono font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30 rounded">
                   ADMIN
                 </span>

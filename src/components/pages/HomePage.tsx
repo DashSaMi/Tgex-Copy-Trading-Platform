@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { PageId, BlogPost } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
+import { useTheme } from '../../context/ThemeContext';
 import { blogService } from '../../services/blogService';
 import { useCmsContent } from '../../services/cmsService';
 import { databaseService } from '../../services/db/databaseService';
@@ -82,6 +83,7 @@ const LEVEL_COMMISSIONS = [
 
 export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const { t, language, dir } = useLanguage();
+  const { isDark } = useTheme();
   const cms = useCmsContent();
   const [directReferrals, setDirectReferrals] = useState(10);
   const [avgVolume, setAvgVolume] = useState(500);
@@ -93,7 +95,6 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
   const [chartReady, setChartReady] = useState(false);
   const chartSlotRef = useRef<HTMLDivElement>(null);
   const [selectedRankTab, setSelectedRankTab] = useState<number>(2);
-  const [activeProfitSlice, setActiveProfitSlice] = useState<'investor' | 'trader' | 'network'>('network');
   const [selectedHeroBranch, setSelectedHeroBranch] = useState<'branchA' | 'branchB' | 'branchC'>('branchB');
   const [selectedHeroLevel, setSelectedHeroLevel] = useState<number>(1);
 
@@ -413,8 +414,16 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     ? cms.home.faqs
     : [
     {
-      q: language === 'fa' ? 'آیا پلتفرم به پول من دسترسی دارد؟' : 'Does the platform have access to my funds?',
-      a: language === 'fa' ? 'خیر. تیجکس یک پلتفرم Non-Custodial است. کلیدهای API فقط با مجوز خواندن و ترید کار می‌کنند و هیچ‌گاه امکان برداشت وجه از حساب شما را ندارند.' : 'No. TGEX is Non-Custodial. API keys only have Read & Trade permissions, never withdrawal access.'
+      q: language === 'fa' ? 'کمیسیون ۲۰ لایه آکادمی تیجکس چگونه محاسبه می‌شود؟' : 'How does the Tgex Academy 20-layer commission work?',
+      a: language === 'fa' ? 'در کپی تریدینگ آکادمی تیجکس، پورسانت بر پایه سود واقعی معاملات (Realized Profit) و در ۲۰ لایه شبکه محاسبه می‌شود؛ سهم هر لایه شفاف و قابل ردیابی است و پرداخت‌ها تنها پس از بسته شدن معامله در سود انجام می‌گیرد.' : 'In Tgex Academy copy trading, commissions are calculated on Realized Profit across 20 network layers; each layer share is transparent and traceable, and payouts happen only after a profitable trade closes.'
+    },
+    {
+      q: language === 'fa' ? 'آیا آکادمی تیجکس به پول من دسترسی دارد؟' : 'Does Tgex Academy have access to my funds?',
+      a: language === 'fa' ? 'خیر. آکادمی تیجکس یک پلتفرم Non-Custodial است. کلیدهای API فقط با مجوز خواندن و ترید کار می‌کنند و هیچ‌گاه امکان برداشت وجه از حساب شما را ندارند.' : 'No. Tgex Academy is Non-Custodial. API keys only have Read & Trade permissions, never withdrawal access.'
+    },
+    {
+      q: language === 'fa' ? 'برای یادگیری کپی تریدینگ چه آموزشی در دسترس است؟' : 'What copy-trading education is available?',
+      a: language === 'fa' ? 'آکادمی تیجکس ویدیوها، فایل‌های PDF و مقالات تحلیلی درباره مبانی کپی تریدینگ، مدیریت ریسک، تحلیل تکنیکال و اخبار بازار را متناسب با رتبه اعضای آکادمی ارائه می‌دهد؛ بخش آموزش‌ها و وبلاگ همواره به‌روزرسانی می‌شود.' : 'Tgex Academy provides videos, PDF guides and analysis articles on copy-trading basics, risk management, technical analysis and market news, unlocked according to member rank; the Education and Blog sections are continuously updated.'
     },
     {
       q: language === 'fa' ? 'حداقل سرمایه برای شروع چقدر است؟' : 'What is the minimum capital to start?',
@@ -468,16 +477,16 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             <div className="relative z-10 space-y-6">
               {/* Unboxed Editorial Eyebrow */}
               <div className="flex flex-wrap items-center gap-2 text-xs text-cyan-300/90 font-medium">
-                <span className="font-mono text-blue-400 font-bold">TGEX</span>
+                <span className="font-mono text-blue-400 font-bold">Tgex Academy</span>
                 <span aria-hidden="true" className="text-slate-600">·</span>
                 <span>
                   {language === 'fa'
-                    ? (cms?.home?.heroBadge || 'کپی تریدینگ نان‌کاستودیال')
-                    : 'Non-Custodial Copy Trading'}
+                    ? (cms?.home?.heroBadge || 'آکادمی کپی تریدینگ نان‌کاستودیال')
+                    : 'Non-Custodial Copy Trading Academy'}
                 </span>
                 <span aria-hidden="true" className="text-slate-600">·</span>
                 <span className="text-slate-400">
-                  {language === 'fa' ? 'سیستم بازاریابی ۲۰ سطحی' : '20-Layer Hybrid Network'}
+                  {language === 'fa' ? 'کمیسیون ۲۰ لایه' : '20-Layer Commission'}
                 </span>
               </div>
 
@@ -487,118 +496,25 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                     <span>{cms.home.heroTitle}</span>
                   ) : (
                     <>
-                      آینده <span className="bg-clip-text text-transparent bg-gradient-to-l from-blue-400 via-cyan-300 to-indigo-400">درآمد خودکار</span>
+                      کپی تریدینگ <span className="bg-clip-text text-transparent bg-gradient-to-l from-blue-400 via-cyan-300 to-indigo-400">هوشمند</span>
                       <br />
-                      با کپی تریدینگ هوشمند
+                      با کمیسیون ۲۰ لایه
                     </>
                   )
                 ) : (
                   <>
-                    The Future of <span className="bg-clip-text text-transparent bg-gradient-to-r from-blue-400 via-cyan-300 to-indigo-400">Automated Income</span>
+                    Smart <span className="bg-clip-text text-transparent bg-gradient-to-r from-blue-400 via-cyan-300 to-indigo-400">Copy Trading</span>
                     <br />
-                    with Smart Copy Trading
+                    with a 20-Layer Commission
                   </>
                 )}
               </h1>
 
               <p className="text-sm sm:text-base text-slate-300/85 leading-relaxed max-w-xl">
                 {language === 'fa'
-                  ? (cms?.home?.heroSubtitle || 'به بهترین تریدرهای جهان متصل شوید، از سود روزانه معاملات بهره‌مند شوید و با شبکه ۲۰ لایه‌ای، درآمد پسیو خود را چند برابر کنید.')
-                  : "Connect to the world's best traders, earn daily trading profits, and multiply your passive income with our 20-layer referral network."}
+                  ? (cms?.home?.heroSubtitle || 'به معامله‌گران حرفه‌ای متصل شوید، کپی تریدینگ را در آکادمی تیجکس بیاموزید و از کمیسیون ۲۰ لایه بر پایه سود واقعی معاملات بهره‌مند شوید؛ شفاف، غیرحضانتی و قابل ردیابی.')
+                  : 'Connect to professional traders, learn copy trading at Tgex Academy, and earn a transparent, non-custodial 20-layer commission based on realized trading profits.'}
               </p>
-
-              {/* Interactive Profit Allocation Switcher */}
-              <div className="pt-2 space-y-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-300">
-                    {language === 'fa' ? 'مدل شفاف تقسیم سود معاملات' : 'Transparent Profit-Sharing Model'}
-                  </span>
-                  <span className="font-mono tabular-nums text-[11px] text-cyan-400">50% / 30% / 20%</span>
-                </div>
-
-                {/* Segmented Interactive Bar */}
-                <div className="flex h-2.5 w-full rounded-full overflow-hidden bg-slate-900 border border-white/10 p-0.5 gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setActiveProfitSlice('investor')}
-                    onMouseEnter={() => setActiveProfitSlice('investor')}
-                    aria-label="Investor Share 50%"
-                    className={`h-full rounded-full transition-all duration-200 cursor-pointer ${
-                      activeProfitSlice === 'investor'
-                        ? 'w-[50%] bg-emerald-400 shadow-[0_0_12px_rgba(52,211,153,0.6)]'
-                        : 'w-[50%] bg-emerald-500/45 hover:bg-emerald-400/70'
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setActiveProfitSlice('trader')}
-                    onMouseEnter={() => setActiveProfitSlice('trader')}
-                    aria-label="Trader Share 30%"
-                    className={`h-full rounded-full transition-all duration-200 cursor-pointer ${
-                      activeProfitSlice === 'trader'
-                        ? 'w-[30%] bg-indigo-400 shadow-[0_0_12px_rgba(129,140,248,0.6)]'
-                        : 'w-[30%] bg-indigo-500/45 hover:bg-indigo-400/70'
-                    }`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setActiveProfitSlice('network')}
-                    onMouseEnter={() => setActiveProfitSlice('network')}
-                    aria-label="Marketing System Share 20%"
-                    className={`h-full rounded-full transition-all duration-200 cursor-pointer ${
-                      activeProfitSlice === 'network'
-                        ? 'w-[20%] bg-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.65)]'
-                        : 'w-[20%] bg-cyan-500/45 hover:bg-cyan-400/70'
-                    }`}
-                  />
-                </div>
-
-                {/* Interactive Slice Selector Tabs */}
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    {
-                      id: 'investor' as const,
-                      pct: '50%',
-                      label: language === 'fa' ? 'سرمایه‌گذار' : 'Investor',
-                      detail: language === 'fa' ? 'سود خالص حساب شخصی' : 'Direct account profit'
-                    },
-                    {
-                      id: 'trader' as const,
-                      pct: '30%',
-                      label: language === 'fa' ? 'تریدر' : 'Trader',
-                      detail: language === 'fa' ? 'کارمزد عملکرد مسترتریدر' : 'Master trader performance'
-                    },
-                    {
-                      id: 'network' as const,
-                      pct: '20%',
-                      label: language === 'fa' ? 'بازاریابی' : 'Marketing',
-                      detail: language === 'fa' ? '۳٪ مستقیم · ۱۴٪ شبکه · ۳٪ استخر' : '3% Direct · 14% 20-Lv · 3% Pool'
-                    }
-                  ].map((item) => {
-                    const isActive = activeProfitSlice === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setActiveProfitSlice(item.id)}
-                        className={`px-3 py-2.5 rounded-xl border transition-all duration-200 text-start cursor-pointer ${
-                          isActive
-                            ? 'bg-slate-800/90 border-cyan-500/50 text-white'
-                            : 'bg-slate-900/50 border-white/5 text-slate-400 hover:border-white/15 hover:text-slate-200'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-[11px] font-bold truncate">{item.label}</span>
-                          <span className={`text-xs font-mono font-black tabular-nums ${isActive ? 'text-cyan-300' : 'text-slate-300'}`}>
-                            {item.pct}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-slate-400 mt-0.5 truncate">{item.detail}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
 
               {/* Action Buttons */}
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-3 pt-1 w-full">
@@ -619,7 +535,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 >
                   <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
                   <span className="truncate">
-                    {language === 'fa' ? (cms?.home?.ctaSecondary || 'مشاهده پلن درآمدی') : 'View Income Plan'}
+                    {language === 'fa' ? (cms?.home?.ctaSecondary || 'مشاهده ساختار کمیسیون ۲۰ لایه') : 'Explore the 20-Layer Commission'}
                   </span>
                 </button>
               </div>
@@ -775,7 +691,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                         <path
                           d={pathD}
                           fill="none"
-                          stroke="#38bdf8"
+                          stroke={isDark ? '#38bdf8' : '#0284c7'}
                           strokeWidth="2.5"
                           strokeDasharray="6 10"
                           strokeLinecap="round"
@@ -809,7 +725,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                           <path
                             d={pathD}
                             fill="none"
-                            stroke="#a5f3fc"
+                            stroke={isDark ? '#a5f3fc' : '#0891b2'}
                             strokeWidth="2"
                             strokeDasharray="4 8"
                           >
@@ -856,15 +772,15 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                     width="148"
                     height="42"
                     rx="12"
-                    fill="#1e1b18"
+                    fill={isDark ? '#1e1b18' : '#fffbeb'}
                     stroke="#f59e0b"
                     strokeWidth="1.75"
                     filter="url(#nodeGlow)"
                   />
-                  <text x="280" y="30" textAnchor="middle" fill="#fef3c7" fontSize="11.5" fontWeight="800">
+                  <text x="280" y="30" textAnchor="middle" fill={isDark ? '#fef3c7' : '#78350f'} fontSize="11.5" fontWeight="800">
                     {language === 'fa' ? 'شما (Sponsor اصلی)' : 'YOU (Root Sponsor)'}
                   </text>
-                  <text x="280" y="45" textAnchor="middle" fill="#fbbf24" fontSize="9.5" fontFamily="monospace" fontWeight="700">
+                  <text x="280" y="45" textAnchor="middle" fill={isDark ? '#fbbf24' : '#b45309'} fontSize="9.5" fontFamily="monospace" fontWeight="700">
                     SUN MATRIX · MAX 20 L1
                   </text>
                 </g>
@@ -1083,7 +999,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             {language === 'fa' ? 'شروع در ۳ گام ساده' : 'Start in 3 Simple Steps'}
           </div>
           <h2 className="text-3xl sm:text-4xl font-black text-white">
-            {language === 'fa' ? 'نحوه کارکرد پلتفرم' : 'How the Platform Works'}
+            {language === 'fa' ? 'نحوه کارکرد کپی تریدینگ و کمیسیون ۲۰ لایه' : 'How Copy Trading & the 20-Layer Commission Work'}
           </h2>
           <p className="text-sm text-slate-400 leading-relaxed">
             {language === 'fa' 
@@ -1215,7 +1131,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             {language === 'fa' ? 'ماشین‌حساب درآمد' : 'Income Calculator'}
           </div>
           <h2 className="text-3xl sm:text-4xl font-black text-white">
-            {language === 'fa' ? 'پتانسیل درآمد خود را محاسبه کنید' : 'Calculate Your Earning Potential'}
+            {language === 'fa' ? 'ماشین‌حساب کمیسیون ۲۰ لایه' : '20-Layer Commission Calculator'}
           </h2>
         </motion.div>
 
@@ -1347,7 +1263,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
       </section>
 
       {/* ═══════════════════════════════════════════════════════
-          TGEX REVENUE PROJECTION & EARNINGS CHARTS (نمودار درآمد تیجکس)
+          TGEX ACADEMY REVENUE PROJECTION & EARNINGS CHARTS (نمودار درآمد آکادمی تیجکس)
           Replaces Top Traders for User Privacy & Mathematical Proof
           ═══════════════════════════════════════════════════════ */}
       <section className="relative overflow-hidden py-10">
@@ -1362,10 +1278,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         >
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-bold font-mono">
             <BarChart3 className="w-3.5 h-3.5" />
-            {language === 'fa' ? 'مدل‌سازی مالی هوشمند تیجکس' : 'TGEX Smart Revenue Modeling'}
+            {language === 'fa' ? 'مدل‌سازی مالی هوشمند آکادمی تیجکس' : 'Tgex Academy Smart Revenue Modeling'}
           </div>
           <h2 className="text-3xl sm:text-4xl lg:text-5xl font-black text-white tracking-tight">
-            {language === 'fa' ? 'نمودار رشد درآمد و پتانسیل سودآوری' : 'TGEX Earnings & Revenue Growth Chart'}
+            {language === 'fa' ? 'نمودار رشد درآمد و پتانسیل سودآوری' : 'Tgex Academy Earnings & Revenue Growth Chart'}
           </h2>
           <p className="text-sm sm:text-base text-slate-400 max-w-2xl mx-auto leading-relaxed">
             {language === 'fa' 
@@ -1885,10 +1801,10 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         >
           <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-pink-500/10 border border-pink-500/20 text-pink-400 text-xs font-bold font-mono">
             <BookOpen className="w-3 h-3" />
-            {language === 'fa' ? 'وبلاگ و آموزش' : 'Blog & Insights'}
+            {language === 'fa' ? 'وبلاگ، آموزش و اخبار بازار' : 'Blog, Education & Market News'}
           </div>
           <h2 className="text-3xl sm:text-4xl font-black text-white">
-            {language === 'fa' ? 'آخرین مقالات و آموزش‌ها' : 'Latest Articles & Tutorials'}
+            {language === 'fa' ? 'آخرین آموزش‌ها، تحلیل‌ها و اخبار کپی تریدینگ' : 'Latest Copy Trading Tutorials, Analysis & News'}
           </h2>
         </motion.div>
 
@@ -2016,7 +1932,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               {language === 'fa' ? 'سوالات متداول' : 'FAQ'}
             </div>
             <h2 className="text-2xl sm:text-3xl font-black text-white">
-              {language === 'fa' ? 'پاسخ به سوالات پرتکرار' : 'Common Questions'}
+              {language === 'fa' ? 'پرسش‌های متداول کپی تریدینگ و کمیسیون ۲۰ لایه' : 'Copy Trading & 20-Layer Commission FAQ'}
             </h2>
           </div>
 
@@ -2077,7 +1993,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
           <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#070B14] to-slate-950" />
           <img
             src={ctaBgImg}
-            alt={language === 'fa' ? 'معماری شبکه‌ای تیجکس' : 'TGEX Architectural Fintech Background'}
+            alt={language === 'fa' ? 'معماری شبکه‌ای آکادمی تیجکس' : 'Tgex Academy Architectural Fintech Background'}
             referrerPolicy="no-referrer"
             decoding="async"
             loading="lazy"
@@ -2095,13 +2011,13 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             </div>
 
             <h2 className="text-3xl sm:text-4xl font-black text-white leading-tight text-balance">
-              {language === 'fa' ? 'همین الان شروع کنید' : 'Start Earning Today'}
+              {language === 'fa' ? 'همین امروز به آکادمی تیجکس بپیوندید' : 'Join Tgex Academy Today'}
             </h2>
             
             <p className="text-slate-300 text-sm leading-relaxed max-w-md mx-auto">
               {language === 'fa' 
-                ? 'به هزاران کاربر موفق بپیوندید که با تیجکس درآمد پسیو خود را چند برابر کرده‌اند.'
-                : 'Join thousands who have multiplied their passive income with TGEX.'}
+                ? 'به هزاران کاربر موفق بپیوندید که با آکادمی تیجکس درآمد پسیو خود را چند برابر کرده‌اند.'
+                : 'Join thousands who have multiplied their passive income with Tgex Academy.'}
             </p>
 
             <div className="flex flex-col gap-3 pt-2 max-w-xs mx-auto w-full">

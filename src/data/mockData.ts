@@ -7,7 +7,7 @@ export const TWENTY_LEVELS: LevelItem[] = [
     levelNumber: 1,
     tierGroup: 'پایه‌ای (Foundation)',
     title: 'سطح A — ورودی و معرف مستقیم (Level 01)',
-    description: 'سطح پایه ورود به ساختار هیبرید تیجکس. محاسبه پورسانت مستقیم از سود محقق‌شده ماهانه زیرمجموعه.',
+    description: 'سطح پایه ورود به ساختار هیبرید آکادمی تیجکس. محاسبه پورسانت مستقیم از سود محقق‌شده ماهانه زیرمجموعه.',
     commissionPlaceholder: 'سهم پاداش سطح ۱: ۳.۰۰٪ از سود محقق‌شده ماهانه',
     qualifyingUsers: 1,
     networkDepth: 'عمق ۱ لایه مستقیم',
@@ -469,14 +469,14 @@ export const FAQ_ITEMS: FAQItem[] = [
   {
     id: 'faq_1',
     category: 'registration',
-    question: 'تیجکس (Tgex) چیست و چگونه کار می‌کند؟',
-    answer: 'تیجکس یک پلتفرم فناوری فین‌تک است که دو قابلیت کلیدی را پیوند می‌دهد: کپی تریدینگ همگام‌سازی شده با صرافی‌های بین‌المللی و ساختار بازاریابی شبکه‌ای ۲۰ سطحی با محاسبات کاملاً سرورساید و شفاف.'
+    question: 'آکادمی تیجکس (Tgex Academy) چیست و چگونه کار می‌کند؟',
+    answer: 'آکادمی تیجکس یک پلتفرم فناوری فین‌تک است که دو قابلیت کلیدی را پیوند می‌دهد: کپی تریدینگ همگام‌سازی شده با صرافی‌های بین‌المللی و ساختار بازاریابی شبکه‌ای ۲۰ سطحی با محاسبات کاملاً سرورساید و شفاف.'
   },
   {
     id: 'faq_2',
     category: 'security',
-    question: 'آیا سرمایه من نزد تیجکس نگهداری می‌شود؟',
-    answer: 'خیر. تیجکس فاقد دسترسی به دارایی‌های شماست. سرمایه شما در حساب صرافی شخصی خودتان باقی می‌ماند و اتصال از طریق کلیدهای API صرفاً با دسترسی مشاهده و اجرای معامله (Read & Trade) بدون حق برداشت انجام می‌شود.'
+    question: 'آیا سرمایه من نزد آکادمی تیجکس نگهداری می‌شود؟',
+    answer: 'خیر. آکادمی تیجکس فاقد دسترسی به دارایی‌های شماست. سرمایه شما در حساب صرافی شخصی خودتان باقی می‌ماند و اتصال از طریق کلیدهای API صرفاً با دسترسی مشاهده و اجرای معامله (Read & Trade) بدون حق برداشت انجام می‌شود.'
   },
   {
     id: 'faq_3',
@@ -488,7 +488,7 @@ export const FAQ_ITEMS: FAQItem[] = [
     id: 'faq_4',
     category: 'marketing',
     question: 'تفاوت کد حامی (Sponsor) با کد جایگاه (Placement) چیست؟',
-    answer: 'حامی شخصی است که شما را مستقیماً به تیجکس دعوت کرده و پاداش معرف مستقیم به ایشان تعلق می‌گیرد. اما جایگاه موقعیت فیزیکی شما در ماتریس ۲۰ سطحی است که بر اساس ظرفیت شاخه‌ها و ریزش (Spillover) مشخص می‌شود.'
+    answer: 'حامی شخصی است که شما را مستقیماً به آکادمی تیجکس دعوت کرده و پاداش معرف مستقیم به ایشان تعلق می‌گیرد. اما جایگاه موقعیت فیزیکی شما در ماتریس ۲۰ سطحی است که بر اساس ظرفیت شاخه‌ها و ریزش (Spillover) مشخص می‌شود.'
   },
   {
     id: 'faq_5',
@@ -523,7 +523,7 @@ export const MOCK_DIRECT_REFERRALS: DirectReferralUser[] = databaseService.getDi
 export const MOCK_ACTIVITIES: ActivityFeedItem[] = [
   { id: 'act_1', type: 'commission', title: 'دریافت پورسانت کارمزد معامله', description: 'پاداش ۱۸.۵ تتر از کپی تریدینگ زیرمجموعه لایه ۳ ثبت شد.', timeAgo: '۱۰ دقیقه پیش', amount: '+۱۸.۵ USDT' },
   { id: 'act_2', type: 'referral', title: 'عضو جدید در شبکه شما', description: 'کاربر reza.ahmadi با کد معرف شما ثبت‌نام کرد.', timeAgo: '۲ ساعت پیش' },
-  { id: 'act_4', type: 'rank', title: 'ارتقای رتبه به طلایی (Gold)', description: 'تبریک! شما به رتبه طلایی سازمانی تیجکس دست یافتید.', timeAgo: '۳ روز پیش' },
+  { id: 'act_4', type: 'rank', title: 'ارتقای رتبه به طلایی (Gold)', description: 'تبریک! شما به رتبه طلایی سازمانی آکادمی تیجکس دست یافتید.', timeAgo: '۳ روز پیش' },
   { id: 'act_5', type: 'system', title: 'به‌روزرسانی موتور همگام‌سازی', description: 'تأخیر همگام‌سازی کپی تریدینگ به زیر ۴۰ میلی‌ثانیه کاهش یافت.', timeAgo: '۵ روز پیش' }
 ];
 
@@ -1249,7 +1249,7 @@ export const DETAILED_20_LEVELS_STRUCTURE: import('../types').StructureLevelDeta
     commissionRatePercent: 0.05,
     commissionEarnedUsdt: 0,
     status: 'locked',
-    qualificationRequirement: 'بالاترین قله شبکه تیجکس — حاکمیت تام (Sovereign Legend)',
+    qualificationRequirement: 'بالاترین قله شبکه آکادمی تیجکس — حاکمیت تام (Sovereign Legend)',
     members: []
   }
 ];

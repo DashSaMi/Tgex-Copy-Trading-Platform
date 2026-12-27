@@ -11,6 +11,7 @@ import {
 } from '../../types';
 import { earningsService } from '../../services/earningsService';
 import { useLanguage } from '../../context/LanguageContext';
+import { useChartTheme } from '../../context/ThemeContext';
 import { 
   DollarSign, 
   TrendingUp, 
@@ -53,6 +54,7 @@ interface UserEarningsPageProps {
 
 export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavigate }) => {
   const { t, language, dir } = useLanguage();
+  const chartTheme = useChartTheme();
   const isRtl = language === 'fa';
   const [summary, setSummary] = useState<EarningsSummary | null>(null);
   const [sources, setSources] = useState<EarningsSourceBreakdownItem[]>([]);
@@ -328,11 +330,11 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                     <stop offset="95%" stopColor="#06b6d4" stopOpacity={0}/>
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                <XAxis dataKey="month" stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                <YAxis stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} tickFormatter={(v) => `$${v}`} />
+                <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+                <XAxis dataKey="month" stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
+                <YAxis stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} tickFormatter={(v) => `$${v}`} />
                 <Tooltip 
-                  contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
+                  contentStyle={chartTheme.tooltip}
                   formatter={(val: any) => [`$${Number(val).toLocaleString()} USDT`, '']}
                 />
                 <Legend wrapperStyle={{ fontSize: '12px', paddingTop: '10px' }} />
@@ -361,11 +363,11 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                     nameKey="label"
                   >
                     {sources.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} stroke="#05070a" strokeWidth={2} />
+                      <Cell key={`cell-${index}`} fill={entry.color} stroke={chartTheme.tooltip.backgroundColor} strokeWidth={2} />
                     ))}
                   </Pie>
                   <Tooltip 
-                    contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
+                    contentStyle={chartTheme.tooltip}
                     formatter={(val: any) => [`$${Number(val).toLocaleString()} USDT`, '']}
                   />
                 </PieChart>
@@ -398,11 +400,11 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={levelDistribution} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-                  <XAxis dataKey="levelLetter" stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} />
-                  <YAxis stroke="#94a3b8" tick={{ fill: '#94a3b8', fontSize: 11 }} tickFormatter={(v) => `$${v}`} />
+                  <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+                  <XAxis dataKey="levelLetter" stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
+                  <YAxis stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} tickFormatter={(v) => `$${v}`} />
                   <Tooltip 
-                    contentStyle={{ backgroundColor: '#090d16', borderColor: '#ffffff20', borderRadius: '16px', color: '#fff', fontSize: '12px' }}
+                    contentStyle={chartTheme.tooltip}
                     formatter={(val: any, name: any) => [`$${Number(val).toLocaleString()} USDT`, t('dash.earnings.earned_label')]}
                     labelFormatter={(label) => String(t('dash.earnings.matrix_level_label') ?? '').replace('{label}', String(label))}
                   />
@@ -410,7 +412,7 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                     {levelDistribution.map((entry, index) => (
                       <Cell 
                         key={`bar-${index}`} 
-                        fill={entry.amountUsdt > 0 ? '#3b82f6' : '#1e293b'} 
+                        fill={entry.amountUsdt > 0 ? '#3b82f6' : chartTheme.emptyBar} 
                       />
                     ))}
                   </Bar>

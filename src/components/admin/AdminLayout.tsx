@@ -13,6 +13,7 @@ import { AdminCommissionsPage } from './AdminCommissionsPage';
 import { AdminApiPage } from './AdminApiPage';
 import { AdminCmsPage } from './AdminCmsPage';
 import { AdminFaqPage } from './AdminFaqPage';
+import { AdminEducationPage } from './AdminEducationPage';
 import { AdminBlogPage } from './AdminBlogPage';
 import { AdminNotificationsPage } from './AdminNotificationsPage';
 import { AdminAuditLogsPage } from './AdminAuditLogsPage';
@@ -21,6 +22,7 @@ import { AdminRolesPage } from './AdminRolesPage';
 import { AdminSettingsPage } from './AdminSettingsPage';
 import { AdminTicketsPage } from './AdminTicketsPage';
 import { adminAuthService } from '../../services/adminAuthService';
+import { ThemeToggle } from '../ThemeToggle';
 import { 
   ShieldCheck, 
   Menu, 
@@ -102,13 +104,15 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
               TX
             </div>
             <div className="hidden sm:block font-black text-white text-base tracking-tight">
-              Tgex <span className="text-blue-500 font-mono text-xs font-bold">ADMIN CONSOLE</span>
+              Tgex Academy <span className="text-blue-500 font-mono text-xs font-bold">ADMIN CONSOLE</span>
             </div>
           </div>
         </div>
 
         {/* Global Admin Actions */}
         <div className="flex items-center gap-3">
+
+          <ThemeToggle variant="admin" />
           
           <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-900 border border-white/10 text-xs text-slate-300">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
@@ -234,6 +238,11 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
           {/* TAB 11B: FAQ MANAGEMENT */}
           {activeTab === 'faqs' && (
             <AdminFaqPage onNavigate={onNavigatePage} />
+          )}
+
+          {/* TAB 11C: EDUCATION CENTER MANAGEMENT (آموزش‌ها) */}
+          {activeTab === 'education' && (
+            <AdminEducationPage onNavigate={onNavigatePage} />
           )}
 
           {/* TAB 12: BLOG & WORD EDITOR */}

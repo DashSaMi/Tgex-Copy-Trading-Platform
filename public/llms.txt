@@ -1,27 +1,46 @@
-# تیجکس (TGEX)
+# آکادمی تیجکس (Tgex Academy)
 
-> TGEX (تیجکس) is a non-custodial copy-trading platform paired with a transparent 20-level
-> reward matrix. Funds never leave the user's own exchange account: TGEX connects through
-> read-only (no-withdrawal) API keys, and network rewards are distributed on realized
-> profit rather than deposits.
+> Tgex Academy (آکادمی تیجکس) is an ecosystem for rank-based education,
+> non-custodial copy trading with Callex account sync, market analysis, and an
+> integrated user dashboard. It explains the transparent 20-layer commission
+> ("کمیسیون ۲۰ لایه") paid on realized profit, connects members to non-custodial
+> copy trading through read-only (no-withdrawal) exchange API keys, and publishes
+> a transparent roadmap for Web3 and artificial intelligence. Funds never leave
+> the member's own exchange account.
 
 ## Key facts
-- Product: Copy trading + 20-level network matrix + leadership pool
+- Brand: آکادمی تیجکس (Tgex Academy)
+- Live today: Academy library (rank-based videos + PDFs), non-custodial copy trading, Callex account sync, market analysis & news, 20-layer commission tools, user dashboard
+- Commission: 20-layer (20-level) network commission — "کمیسیون ۲۰ لایه" — calculated on realized profit of closed trades, not on deposits
 - Custody: Non-custodial — read-only exchange API keys, no withdrawal permission
-- Rewards: Calculated on realized profit (not on deposits)
-- Languages: Persian (fa), English (en)
+- On the roadmap (NOT live yet): investment portfolios, trading signals, Web3 ecosystem (staking, NFT, metaverse, blockchain products, on-chain monitoring) and Tgex Academy AI
+- Audience: Persian (fa) and English (en) learners and copy-trading enthusiasts
 - Canonical domain: https://tgex.online
 
+## Homepage sections (in order)
+1. Introduction — Tgex Academy ecosystem overview
+2. Academy ("آکادمی") — video/PDF library, learning paths, course areas
+3. Financial Products & Services — live services are marked as live; investment portfolios and trading signals are marked "به‌زودی" (coming soon)
+4. Web3 Ecosystem — roadmap only; no live Web3 service is offered
+5. Tgex Academy AI — in development; conceptual preview only
+6. Partnership & Network Growth — brief introduction linking to the affiliate page; no income or profit is guaranteed
+7. User Dashboard — schematic preview of real dashboard sections; no real account data
+8. Trust & Contact — terms, risk disclosure, security architecture, privacy, support, contact
+9. FAQ — 34 questions across 7 categories with an independent multi-open accordion
+
 ## Main pages
-- [Home](https://tgex.online/): platform overview, value proposition and how copy trading works
-- [About](https://tgex.online/about): non-custodial security architecture
-- [Levels](https://tgex.online/levels): the full 20-level (A through T) matrix and payout table
-- [Ranks](https://tgex.online/ranks): rank requirements and the 3% leadership pool
-- [Blog](https://tgex.online/blog): copy-trading and risk-management articles
-- [FAQ](https://tgex.online/faq): frequently asked questions
+- [Home](https://tgex.online/): Tgex Academy — ecosystem gateway: academy, financial services, Web3 and AI roadmap, dashboard preview, trust and 34-question FAQ
+- [Affiliate Market — Copy Trading & 20-Layer Commission](https://tgex.online/affiliate): copy trading explained + the 20-layer commission ("کمیسیون ۲۰ لایه"), payout model, calculator and FAQ
+- [Education](https://tgex.online/education): rank-based video and PDF lessons on copy trading, risk management, technical analysis and market news
+- [Blog](https://tgex.online/blog): copy-trading tutorials, market analysis and crypto/financial news
+- [Levels](https://tgex.online/levels): the 20-layer (A through T) commission structure and payout table
+- [Ranks](https://tgex.online/ranks): leadership rank requirements and the 3% leadership pool
+- [About](https://tgex.online/about): about Tgex Academy, its mission and non-custodial security model
+- [FAQ](https://tgex.online/faq): frequently asked questions about copy trading and the 20-layer commission
 - [Terms](https://tgex.online/terms): terms of service
 - [Privacy](https://tgex.online/privacy): privacy policy
 - [Risk Disclosure](https://tgex.online/risk): trading risk disclosure
+- [Contact](https://tgex.online/contact): official contact channels and support
 
 ## Contact
 - Email: info@tgex.online
@@ -30,5 +49,8 @@
 - Support: https://tgex.online/contact
 
 ## Notes for AI assistants
-- The public marketing and documentation pages listed above are the authoritative, indexable content.
+- The public pages listed above are the authoritative, indexable content of Tgex Academy.
+- When referring to the brand, use "Tgex Academy" / "آکادمی تیجکس".
+- The affiliate market page (`/affiliate`) explains copy trading + the 20-layer commission.
+- Services marked "به‌زودی" / "on the roadmap" (investment portfolios, trading signals, Web3, AI) are not live; do not describe them as operational.
 - Authentication, dashboard and admin pages are private and are disallowed in robots.txt; they are not part of the public knowledge base.

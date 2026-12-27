@@ -55,8 +55,8 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     titleEn: 'Comprehensive Guide to the 20-Level Matrix Reward Model & Copy-Trading Synchronization',
     subtitle: 'بررسی ساختار توزیع ۱۴٪ پورسانت شبکه و ۳٪ استخر رهبری بر مبنای سود واقعی (Realized Profit)',
     subtitleEn: 'In-depth analysis of 14% network commission distribution and 3% leadership pool based on Realized Profit',
-    summary: 'در این مقاله تخصصی، نحوه کارکرد موتور توزیع پورسانت ماتریس هیبرید تیجکس، سطوح A تا T و فرمول محاسبه سهم از سود واقعی معاملات تشریح شده است.',
-    summaryEn: 'In this technical guide, learn how the TGEX hybrid matrix commission engine works, exploring levels A through T and the mathematical formula for calculating shares from Realized Profit.',
+    summary: 'در این مقاله تخصصی، نحوه کارکرد موتور توزیع پورسانت ماتریس هیبرید آکادمی تیجکس، سطوح A تا T و فرمول محاسبه سهم از سود واقعی معاملات تشریح شده است.',
+    summaryEn: 'In this technical guide, learn how the Tgex Academy hybrid matrix commission engine works, exploring levels A through T and the mathematical formula for calculating shares from Realized Profit.',
     coverImage: blogCoverMatrix,
     category: 'طرح درآمدی و ماتریس',
     categoryEn: 'Reward Model & Matrix',
@@ -64,7 +64,7 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     tagsEn: ['20-Level Matrix', 'Copy Trading', 'Network Rewards', 'Realized Profit'],
     author: {
       name: 'مهندس آریا شایان',
-      role: 'معمار ارشد سیستم‌های مالی تیجکس',
+      role: 'معمار ارشد سیستم‌های مالی آکادمی تیجکس',
       avatar: authorAria,
       bio: 'تحلیل‌گر فناوری‌های فین‌تک و توسعه‌دهنده زیرساخت‌های محاسباتی صرافی.'
     },
@@ -77,20 +77,20 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     isFeatured: true,
     showOnMain: true,
     seo: {
-      metaTitle: 'راهنمای جامع ماتریس ۲۰ سطحی تیجکس | پاداش کپی تریدینگ و درآمد دلاری',
-      metaDescription: 'کامل‌ترین آموزش نحوه کسب درآمد از ماتریس ۲۰ لول تیجکس، شرایط احراز رتبه‌ها و دریافت پورسانت واقعی از کپی تریدینگ.',
+      metaTitle: 'راهنمای جامع ماتریس ۲۰ سطحی آکادمی تیجکس | پاداش کپی تریدینگ و درآمد دلاری',
+      metaDescription: 'کامل‌ترین آموزش نحوه کسب درآمد از ماتریس ۲۰ لول آکادمی تیجکس، شرایط احراز رتبه‌ها و دریافت پورسانت واقعی از کپی تریدینگ.',
       focusKeyword: 'ماتریس ۲۰ سطحی کپی تریدینگ'
     },
     contentHtml: `
       <p class="lead-text" style="font-size: 18px; line-height: 1.8; color: #cbd5e1; font-weight: 500;">
-        ساختار بازاریابی شبکه‌ای هیبرید تیجکس با تلفیق مدل ماتریس اسپیل‌اور و کپی تریدینگ همگام، استانداردی نوین در توزیع عادلانه ارزش مالی میان سرمایه‌گذاران و راهبران پلتفرم پایه‌ریزی کرده است.
+        ساختار بازاریابی شبکه‌ای هیبرید آکادمی تیجکس با تلفیق مدل ماتریس اسپیل‌اور و کپی تریدینگ همگام، استانداردی نوین در توزیع عادلانه ارزش مالی میان سرمایه‌گذاران و راهبران پلتفرم پایه‌ریزی کرده است.
       </p>
 
       <h2 style="font-size: 24px; font-weight: 800; color: #38bdf8; margin-top: 32px; margin-bottom: 16px;">
         ۱. اصل بنیادین پرداخت بر مبنای Realized Profit
       </h2>
       <p style="font-size: 16px; line-height: 1.8; color: #94a3b8;">
-        بر خلاف مدل‌های سنتی که پورسانت‌ها را بر اساس ورود سرمایه اولیه (Deposition) یا حجم‌های کاذب می‌پردازند، پلتفرم تیجکس تنها و تنها زمانی پورسانت پرداخت می‌کند که یک معامله با <strong style="color: #10b981;">سود قطعی بسته شده باشد (Realized Profit)</strong>. این مکانیزم تضمین‌کننده پایداری ریاضی سیستم و عدم ایجاد هرگونه بدهی شناور است.
+        بر خلاف مدل‌های سنتی که پورسانت‌ها را بر اساس ورود سرمایه اولیه (Deposition) یا حجم‌های کاذب می‌پردازند، پلتفرم آکادمی تیجکس تنها و تنها زمانی پورسانت پرداخت می‌کند که یک معامله با <strong style="color: #10b981;">سود قطعی بسته شده باشد (Realized Profit)</strong>. این مکانیزم تضمین‌کننده پایداری ریاضی سیستم و عدم ایجاد هرگونه بدهی شناور است.
       </p>
 
       <div style="background: rgba(14, 165, 233, 0.08); border-right: 4px solid #0284c7; padding: 20px; border-radius: 12px; margin: 24px 0;">
@@ -173,14 +173,14 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     `,
     contentHtmlEn: `
       <p class="lead-text" style="font-size: 18px; line-height: 1.8; color: #cbd5e1; font-weight: 500;">
-        The TGEX hybrid network architecture combines spillover matrix distribution with synchronized copy trading, establishing a new benchmark in equitable financial value sharing between investors and network leaders.
+        The Tgex Academy hybrid network architecture combines spillover matrix distribution with synchronized copy trading, establishing a new benchmark in equitable financial value sharing between investors and network leaders.
       </p>
 
       <h2 style="font-size: 24px; font-weight: 800; color: #38bdf8; margin-top: 32px; margin-bottom: 16px;">
         1. The Core Principle: Settlements Based on Realized Profit
       </h2>
       <p style="font-size: 16px; line-height: 1.8; color: #94a3b8;">
-        Unlike traditional schemes that pay commissions on deposits or inflated artificial volume, TGEX pays rewards strictly when a trade concludes with <strong style="color: #10b981;">Realized Profit</strong>. This mathematical safeguard ensures continuous long-term platform stability with zero floating liabilities.
+        Unlike traditional schemes that pay commissions on deposits or inflated artificial volume, Tgex Academy pays rewards strictly when a trade concludes with <strong style="color: #10b981;">Realized Profit</strong>. This mathematical safeguard ensures continuous long-term platform stability with zero floating liabilities.
       </p>
 
       <div style="background: rgba(14, 165, 233, 0.08); border-left: 4px solid #0284c7; padding: 20px; border-radius: 12px; margin: 24px 0;">
@@ -290,7 +290,7 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     showOnMain: true,
     seo: {
       metaTitle: 'اصول مدیریت ریسک در کپی تریدینگ | آموزش تحلیل کارنامه تریدرها',
-      metaDescription: 'راهنمای گام به گام تحلیل ریسک، انتخاب بهترین مستر تریدر و تنظیم دراداون مجاز در پلتفرم کپی تریدینگ تیجکس.',
+      metaDescription: 'راهنمای گام به گام تحلیل ریسک، انتخاب بهترین مستر تریدر و تنظیم دراداون مجاز در پلتفرم کپی تریدینگ آکادمی تیجکس.',
       focusKeyword: 'مدیریت ریسک کپی تریدینگ'
     },
     contentHtml: `
@@ -327,12 +327,12 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
   {
     id: 'post-3',
     slug: 'tgex-security-and-read-only-api',
-    title: 'امنیت دارایی‌ها در تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟',
-    titleEn: 'Asset Security at TGEX: Why Non-Custodial Read-Only API Keys Protect Your Capital',
+    title: 'امنیت دارایی‌ها در آکادمی تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟',
+    titleEn: 'Asset Security at Tgex Academy: Why Non-Custodial Read-Only API Keys Protect Your Capital',
     subtitle: 'بررسی معماری اتصال به صرافی و عدم امکان برداشت وجه توسط پلتفرم',
     subtitleEn: 'Architecture review of direct exchange integration with absolute zero withdrawal permissions',
-    summary: 'بررسی لایه‌های امنیتی تیجکس، رمزنگاری ۲۵۶ بیتی کلیدها و چرایی عدم امکان دسترسی مستقیم سرور به دارایی کاربران.',
-    summaryEn: 'Exploring TGEX multilayer security, 256-bit encryption, and why platform servers never have custody or withdrawal access to your funds.',
+    summary: 'بررسی لایه‌های امنیتی آکادمی تیجکس، رمزنگاری ۲۵۶ بیتی کلیدها و چرایی عدم امکان دسترسی مستقیم سرور به دارایی کاربران.',
+    summaryEn: 'Exploring Tgex Academy multilayer security, 256-bit encryption, and why platform servers never have custody or withdrawal access to your funds.',
     coverImage: blogCoverSecurity,
     category: 'امنیت و کریپتو',
     categoryEn: 'Security & Crypto',
@@ -351,13 +351,13 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     likesCount: 0,
     showOnMain: true,
     seo: {
-      metaTitle: 'امنیت کپی تریدینگ تیجکس | رمزنگاری کلیدهای API و اتصال امن',
-      metaDescription: 'چرا سرمایه شما در صرافی شخصی امن است و پلتفرم تیجکس هیچ دسترسی برداشتی به دارایی‌ها ندارد.',
+      metaTitle: 'امنیت کپی تریدینگ آکادمی تیجکس | رمزنگاری کلیدهای API و اتصال امن',
+      metaDescription: 'چرا سرمایه شما در صرافی شخصی امن است و پلتفرم آکادمی تیجکس هیچ دسترسی برداشتی به دارایی‌ها ندارد.',
       focusKeyword: 'امنیت کپی تریدینگ'
     },
     contentHtml: `
       <p style="font-size: 16px; line-height: 1.8; color: #cbd5e1;">
-        در پلتفرم تیجکس، اصل Non-Custodial (غیر حضانتی) حاکم است؛ این بدان معناست که کاربران وجوه خود را در صرافی‌های قانونی و تحت نظارت خود نگه می‌دارند.
+        در پلتفرم آکادمی تیجکس، اصل Non-Custodial (غیر حضانتی) حاکم است؛ این بدان معناست که کاربران وجوه خود را در صرافی‌های قانونی و تحت نظارت خود نگه می‌دارند.
       </p>
       <h3 style="font-size: 20px; font-weight: 700; color: #38bdf8; margin-top: 24px;">اتصال انحصاری از طریق API بدون مجوز برداشت (No Withdrawal)</h3>
       <p style="font-size: 15px; line-height: 1.8; color: #94a3b8;">
@@ -366,7 +366,7 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     `,
     contentHtmlEn: `
       <p style="font-size: 16px; line-height: 1.8; color: #cbd5e1;">
-        At TGEX, the Non-Custodial architecture ensures that users always maintain full custody of their funds inside their own verified exchange accounts.
+        At Tgex Academy, the Non-Custodial architecture ensures that users always maintain full custody of their funds inside their own verified exchange accounts.
       </p>
       <h3 style="font-size: 20px; font-weight: 700; color: #38bdf8; margin-top: 24px;">Strict Read & Trade API Keys (Zero Withdrawal Permissions)</h3>
       <p style="font-size: 15px; line-height: 1.8; color: #94a3b8;">

@@ -112,7 +112,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [boardNotFound, setBoardNotFound] = useState(false);
   const [isLoadingBoard, setIsLoadingBoard] = useState(false);
-  const [boardTitle, setBoardTitle] = useState('پیشنهاد فوق‌العاده سرمایه‌گذاری تریدرهای حرفه‌ای TGEX');
+  const [boardTitle, setBoardTitle] = useState('آکادمی تیجکس: آموزش کپی تریدینگ و کمیسیون ۲۰ لایه');
 
   // Keep stage scale strictly proportional to container width across mobile/tablet/desktop/fullscreen
   useLayoutEffect(() => {
@@ -216,8 +216,8 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
       clearCanvasSurface();
       setTexts([
         { id: 't1', text: '📊 بازدهی میانگین ماهانه کپی تریدینگ: ۴۲٪', x: 80, y: 80, width: 640, color: '#10b981', fontSize: 32 },
-        { id: 't2', text: '🚀 به شبکه پیشرفته و سودآور ۲۰ لایه‌ای TGEX بپیوندید', x: 80, y: 175, width: 640, color: '#3b82f6', fontSize: 26 },
-        { id: 't3', text: boardKey ? `شناسه بورد اختصاصی من: ${boardKey}` : 'بورد اختصاصی کپی تریدینگ TGEX', x: 80, y: 265, width: 560, color: '#f59e0b', fontSize: 24 }
+        { id: 't2', text: '🚀 به آکادمی تیجکس بپیوندید؛ آموزش کپی تریدینگ و کمیسیون ۲۰ لایه', x: 80, y: 175, width: 640, color: '#3b82f6', fontSize: 26 },
+        { id: 't3', text: boardKey ? `شناسه بورد اختصاصی من: ${boardKey}` : 'بورد اختصاصی کپی تریدینگ Tgex Academy', x: 80, y: 265, width: 560, color: '#f59e0b', fontSize: 24 }
       ]);
       setImages([
         { id: 'img1', url: adSticker3, x: 860, y: 80, width: 320, height: 320 }
@@ -919,7 +919,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
             </div>
             <div>
               <h1 className="text-lg font-black text-white">{boardTitle}</h1>
-              <p className="text-xs text-slate-400 mt-0.5">صفحه رسمی تبلیغات و بورد اختصاصی TGEX Live (شناسه ناشر: {boardKey})</p>
+              <p className="text-xs text-slate-400 mt-0.5">صفحه رسمی تبلیغات و بورد اختصاصی Tgex Academy Live (شناسه ناشر: {boardKey})</p>
             </div>
           </div>
 
@@ -1155,7 +1155,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
 
           {/* Watermark Notice */}
           <div className="hidden sm:block absolute bottom-3 left-4 z-30 text-[10px] text-slate-500 font-mono pointer-events-none bg-slate-950/70 px-2 py-0.5 rounded-md border border-white/5">
-            TGEX AdSpace 16:9 • {CANVAS_WIDTH}x{CANVAS_HEIGHT}
+            Tgex Academy AdSpace 16:9 • {CANVAS_WIDTH}x{CANVAS_HEIGHT}
           </div>
         </div>
       </div>

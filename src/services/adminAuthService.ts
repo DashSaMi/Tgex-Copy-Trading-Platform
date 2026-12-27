@@ -1,9 +1,10 @@
-// TGEX Dedicated Admin Authentication & Session Management Service
+// Tgex Academy Dedicated Admin Authentication & Session Management Service
 // Strictly decoupled from standard user authentication
 
 import { AdminRoleType, AdminTab } from '../types';
 import { adminService } from './adminService';
 import { getDoc, setDoc } from './db/docStore';
+import { setAdminToken } from './db/dbClient';
 
 export interface AdminAccount {
   id: string;
@@ -163,6 +164,7 @@ export class AdminAuthService {
       };
 
       this.memorySession = session;
+      setAdminToken(session.token);
 
       // Record Audit Log
       adminService.recordAuditLog({
@@ -203,6 +205,7 @@ export class AdminAuthService {
     }
 
     this.memorySession = null;
+    setAdminToken(null);
     try {
       localStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
     } catch {}
@@ -216,6 +219,7 @@ export class AdminAuthService {
 
     if (new Date(this.memorySession.expiresAt).getTime() < Date.now()) {
       this.memorySession = null;
+      setAdminToken(null);
       return null;
     }
 

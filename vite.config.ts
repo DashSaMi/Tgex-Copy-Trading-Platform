@@ -11,6 +11,19 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
+    // The dev server's dependency optimizer defaults to Vite's `modules` target
+    // (chrome87, edge88, firefox78, es2020, safari14). esbuild's `safari14`
+    // entry wrongly reports destructuring as unsupported, which aborts the
+    // pre-bundle with "Transforming destructuring ... is not supported yet".
+    // Pin the dev-time targets to es2022 to match `build.target` below.
+    esbuild: {
+      target: 'es2022',
+    },
+    optimizeDeps: {
+      esbuildOptions: {
+        target: 'es2022',
+      },
+    },
     build: {
       target: 'es2022',
       cssCodeSplit: true,

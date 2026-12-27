@@ -15,7 +15,7 @@ import {
 } from './db/databaseService';
 
 /**
- * Service for Tgex Financial and Earnings synchronization.
+ * Service for Tgex Academy Financial and Earnings synchronization.
  * Dynamically computes real earnings, level distributions, and transactions
  * based on the user's authentic relational network tree in databaseService.
  */

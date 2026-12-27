@@ -1,4 +1,5 @@
 import React from 'react';
+import { useChartTheme } from '../../context/ThemeContext';
 import {
   ResponsiveContainer,
   BarChart,
@@ -32,6 +33,7 @@ const moneyTick = (val: number) =>
 
 export const HomeEarningsChart: React.FC<HomeEarningsChartProps> = ({ data, view, language }) => {
   const fa = language === 'fa';
+  const chartTheme = useChartTheme();
 
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -51,17 +53,17 @@ export const HomeEarningsChart: React.FC<HomeEarningsChartProps> = ({ data, view
               <stop offset="100%" stopColor="#1d4ed8" stopOpacity={0.6} />
             </linearGradient>
           </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-          <XAxis dataKey="month" stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={{ stroke: '#ffffff15' }} />
+          <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+          <XAxis dataKey="month" stroke={chartTheme.axis} fontSize={11} tickLine={false} axisLine={{ stroke: chartTheme.axisLine }} />
           <YAxis
-            stroke="#94a3b8"
+            stroke={chartTheme.axis}
             fontSize={11}
             tickLine={false}
-            axisLine={{ stroke: '#ffffff15' }}
+            axisLine={{ stroke: chartTheme.axisLine }}
             tickFormatter={moneyTick}
           />
           <Tooltip
-            cursor={{ fill: 'rgba(255, 255, 255, 0.05)' }}
+            cursor={{ fill: chartTheme.cursorFill }}
             content={({ active, payload, label }) => {
               if (active && payload && payload.length) {
                 const point = payload[0].payload as EarningsPoint;
@@ -118,13 +120,13 @@ export const HomeEarningsChart: React.FC<HomeEarningsChartProps> = ({ data, view
               <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0.0} />
             </linearGradient>
           </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="#ffffff10" vertical={false} />
-          <XAxis dataKey="month" stroke="#94a3b8" fontSize={11} tickLine={false} axisLine={{ stroke: '#ffffff15' }} />
+          <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
+          <XAxis dataKey="month" stroke={chartTheme.axis} fontSize={11} tickLine={false} axisLine={{ stroke: chartTheme.axisLine }} />
           <YAxis
-            stroke="#94a3b8"
+            stroke={chartTheme.axis}
             fontSize={11}
             tickLine={false}
-            axisLine={{ stroke: '#ffffff15' }}
+            axisLine={{ stroke: chartTheme.axisLine }}
             tickFormatter={moneyTick}
           />
           <Tooltip

@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { PageId, User } from '../types';
 import { useLanguage } from '../context/LanguageContext';
-import { LanguageSwitcher } from './LanguageSwitcher';
+import { ThemeToggle } from './ThemeToggle';
+import { notificationService, UserNotification, NotificationCategory } from '../services/notificationService';
 import { 
   Menu, 
   X, 
@@ -13,8 +14,6 @@ import {
   UserCheck, 
   LogOut, 
   ChevronDown, 
-  ArrowLeft,
-  ArrowRight,
   LayoutDashboard,
   User as UserIcon,
   Award,
@@ -26,8 +25,11 @@ import {
   Trophy,
   Crown,
   CheckCircle2,
+  CheckCheck,
   Zap,
-  Search
+  Search,
+  BookOpen,
+  Share2
 } from 'lucide-react';
 
 interface NavbarProps {
@@ -35,6 +37,21 @@ interface NavbarProps {
   onNavigate: (page: PageId) => void;
   currentUser: User | null;
   onLogout: () => void;
+}
+
+/** Compact Persian/English relative time used by the activity log. */
+function formatNotificationTime(iso: string, language: string): string {
+  const then = new Date(iso).getTime();
+  if (!then || Number.isNaN(then)) return '';
+  const diffMin = Math.floor((Date.now() - then) / 60000);
+  const fa = language === 'fa';
+  if (diffMin < 1) return fa ? 'همین حالا' : 'just now';
+  if (diffMin < 60) return fa ? `${diffMin} دقیقه پیش` : `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return fa ? `${diffHr} ساعت پیش` : `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return fa ? `${diffDay} روز پیش` : `${diffDay}d ago`;
+  return new Date(iso).toLocaleDateString(fa ? 'fa-IR' : 'en-US');
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -89,38 +106,40 @@ export const Navbar: React.FC<NavbarProps> = ({
     setDrawerSearchQuery('');
   };
 
-  // Dynamic rank upgrade alerts based on user status
-  const currentRank = currentUser?.rankName || 'عضو عادی';
-  const directCount = currentUser?.directReferralsCount ?? 0;
-  const nextRankTarget = directCount < 3 ? 'Silver' : directCount < 8 ? 'Gold' : directCount < 15 ? 'Platinum' : 'Diamond';
-  const hasUpgradeReady = directCount >= 1;
+  // Per-user activity log. Persisted in the DB via docStore and keyed by the
+  // signed-in user id, so the visible list is empty whenever nobody is logged
+  // in ("clears on logout") yet the history returns on the next login.
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const unreadCount = notifications.filter((n) => !n.isRead).length;
 
-  const notifications = [
-    {
-      id: 'notif_1',
-      title: language === 'fa' ? 'پیشرفت رتبه سازمانی' : 'Rank Advancement Milestone',
-      desc: language === 'fa' 
-        ? `رتبه فعلی شما: ${currentRank}. جهت ارتقا به رتبه بعدی (${nextRankTarget})، پیش‌نیازهای معرفی مستقیم را بررسی فرمایید.`
-        : `Current Rank: ${currentRank}. View requirements to unlock ${nextRankTarget} executive rank perks.`,
-      icon: Trophy,
-      color: 'text-amber-400',
-      bg: 'bg-amber-500/10 border-amber-500/20',
-      time: language === 'fa' ? 'امروز' : 'Today',
-      action: 'ranks' as PageId
-    },
-    {
-      id: 'notif_2',
-      title: language === 'fa' ? 'پاداش لایه‌ای سیستم هیبرید' : '20-Tier Hybrid System Active',
-      desc: language === 'fa'
-        ? 'پاداش‌های ساختاری ۲۰ سطحی به صورت لحظه‌ای و خودکار با فعالیت زیرمجموعه‌ها در حساب شما ثبت می‌گردند.'
-        : '20-tier structural commissions are dynamically distributed across active downline tiers.',
-      icon: Sparkles,
-      color: 'text-blue-400',
-      bg: 'bg-blue-500/10 border-blue-500/20',
-      time: language === 'fa' ? 'فعال' : 'Active',
-      action: 'levels' as PageId
+  useEffect(() => {
+    const refresh = () => {
+      setNotifications(currentUser ? notificationService.list(currentUser.id) : []);
+    };
+    refresh();
+    window.addEventListener(notificationService.EVENT, refresh);
+    window.addEventListener('tgex_documents_hydrated', refresh);
+    return () => {
+      window.removeEventListener(notificationService.EVENT, refresh);
+      window.removeEventListener('tgex_documents_hydrated', refresh);
+    };
+  }, [currentUser?.id]);
+
+  const notificationVisuals: Record<NotificationCategory, { icon: typeof Bell; color: string; bg: string }> = {
+    account: { icon: ShieldCheck, color: 'text-emerald-400', bg: 'bg-emerald-500/10 border-emerald-500/20' },
+    financial: { icon: TrendingUp, color: 'text-cyan-400', bg: 'bg-cyan-500/10 border-cyan-500/20' },
+    network: { icon: Layers, color: 'text-blue-400', bg: 'bg-blue-500/10 border-blue-500/20' },
+    academy: { icon: BookOpen, color: 'text-violet-400', bg: 'bg-violet-500/10 border-violet-500/20' }
+  };
+
+  const handleNotificationClick = (notif: UserNotification) => {
+    if (currentUser && !notif.isRead) notificationService.markRead(currentUser.id, notif.id);
+    if (notif.actionPage) {
+      handleNavClick(notif.actionPage as PageId);
+    } else {
+      setNotificationOpen(false);
     }
-  ];
+  };
 
   return (
     <>
@@ -142,13 +161,10 @@ export const Navbar: React.FC<NavbarProps> = ({
             </div>
             <div>
               <div className="flex items-center gap-1.5">
-                <span className="font-black text-xl text-white tracking-wider font-mono">TGEX</span>
-                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 font-mono">
-                  v2.4
-                </span>
+                <span className="font-black text-xl text-white tracking-wider font-mono uppercase">Tgex Academy</span>
               </div>
               <div className="text-[10px] text-slate-400 -mt-1 font-semibold">
-                {t('nav.tagline', 'پلتفرم بازاریابی و کپی تریدینگ')}
+                {t('nav.tagline', 'آکادمی تیجکس: پلتفرم آموزش و کپی تریدینگ')}
               </div>
             </div>
           </div>
@@ -188,37 +204,75 @@ export const Navbar: React.FC<NavbarProps> = ({
               {t('nav.blog', 'وبلاگ')}
             </button>
 
+            <button
+              onClick={() => handleNavClick('education')}
+              className={`px-3 py-2 rounded-xl transition flex items-center gap-1.5 whitespace-nowrap ${
+                currentPage === 'education'
+                  ? 'text-white bg-white/10 font-bold'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              {t('nav.education', 'آموزش‌ها')}
+            </button>
+
             {/* Info Dropdown */}
             <div className="relative group" onMouseEnter={() => setInfoDropdownOpen(true)} onMouseLeave={() => setInfoDropdownOpen(false)}>
               <button
-                className={`px-3 py-2 rounded-xl transition flex items-center gap-1.5 whitespace-nowrap text-slate-400 hover:text-white hover:bg-white/5`}
+                className={`px-3 py-2 rounded-xl transition flex items-center gap-1.5 whitespace-nowrap ${
+                  currentPage === 'affiliate'
+                    ? 'text-white bg-white/10 font-bold'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
               >
                 <span>{t('nav.platform_info', 'اطلاعات پلتفرم')}</span>
                 <ChevronDown className="w-3.5 h-3.5" />
               </button>
               {infoDropdownOpen && (
                 <div className={`absolute top-full pt-2 z-50 ${dir === 'rtl' ? 'right-0' : 'left-0'}`}>
-                  <div className="w-48 rounded-xl bg-[#05070A] border border-white/10 shadow-xl overflow-hidden flex flex-col">
-                    <button
-                      onClick={() => handleNavClick('levels')}
-                      className={`w-full flex items-center justify-between px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
-                    >
-                      <span>{t('nav.levels', '۲۰ سطح پلتفرم')}</span>
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 font-mono">A-T</span>
-                    </button>
-                    <button
-                      onClick={() => handleNavClick('ranks')}
-                      className={`w-full px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
-                    >
-                      {t('nav.ranks', 'رتبه‌ها و افتخارات')}
-                    </button>
-                    <button
-                      onClick={() => handleNavClick('faq')}
-                      className={`w-full px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
-                    >
-                      {t('nav.faq', 'سوالات متداول')}
-                    </button>
-                  </div>
+                  <ul className="w-52 rounded-xl bg-[#05070A] border border-white/10 shadow-xl overflow-hidden flex flex-col">
+                    <li>
+                      <button
+                        onClick={() => handleNavClick('levels')}
+                        className={`w-full flex items-center justify-between px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
+                      >
+                        <span>{t('nav.levels', '۲۰ سطح پلتفرم')}</span>
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 font-mono">A-T</span>
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        onClick={() => handleNavClick('ranks')}
+                        className={`w-full px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
+                      >
+                        {t('nav.ranks', 'رتبه‌ها و افتخارات')}
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        onClick={() => handleNavClick('faq')}
+                        className={`w-full px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
+                      >
+                        {t('nav.faq', 'سوالات متداول')}
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        onClick={() => handleNavClick('affiliate')}
+                        className={`w-full px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
+                      >
+                        {t('nav.affiliate', 'همکاری در فروش')}
+                      </button>
+                    </li>
+                    <li>
+                      <button
+                        onClick={() => handleNavClick('web3')}
+                        className={`w-full flex items-center justify-between px-4 py-2.5 text-xs text-slate-300 hover:bg-white/10 hover:text-white transition ${dir === 'rtl' ? 'text-right' : 'text-left'}`}
+                      >
+                        <span>{t('nav.web3', 'وب ۳ (Web3)')}</span>
+                        <span className="text-[9px] px-1.5 py-0.2 rounded bg-violet-500/20 text-violet-300 font-mono">SOON</span>
+                      </button>
+                    </li>
+                  </ul>
                 </div>
               )}
             </div>
@@ -226,88 +280,120 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* User / Auth Actions & Language Switcher */}
           <div className="hidden lg:flex items-center gap-2.5">
+
+            <ThemeToggle />
             
-            {/* Rank Upgrade Notification Box */}
-            <div className="relative" ref={notificationRef}>
-              <button
-                onClick={() => setNotificationOpen(!notificationOpen)}
-                className={`relative p-2.5 rounded-xl transition border ${
-                  notificationOpen
-                    ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
-                    : 'bg-slate-900/80 border-white/10 hover:border-white/20 text-slate-300 hover:text-white'
-                }`}
-                title={t('nav.notifications', 'اعلان‌های رتبه و پاداش')}
-              >
-                <Bell className="w-4 h-4" />
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
-              </button>
+            {/* Activity History / Notifications (only for signed-in users) */}
+            {currentUser && (
+              <div className="relative" ref={notificationRef}>
+                <button
+                  onClick={() => setNotificationOpen(!notificationOpen)}
+                  className={`relative p-2.5 rounded-xl transition border ${
+                    notificationOpen
+                      ? 'bg-blue-600/20 border-blue-500/40 text-blue-300'
+                      : 'bg-slate-900/80 border-white/10 hover:border-white/20 text-slate-300 hover:text-white'
+                  }`}
+                  title={t('nav.notifications', 'اعلان‌ها و تاریخچه فعالیت')}
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-[9px] font-bold text-slate-900 flex items-center justify-center">
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </button>
 
-              <AnimatePresence>
-                {notificationOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10, scale: 0.95 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                    transition={{ duration: 0.15 }}
-                    className={`absolute top-full mt-2 w-84 sm:w-96 rounded-2xl bg-[#090D16] border border-white/15 shadow-2xl p-4 z-50 ${
-                      dir === 'rtl' ? 'left-0 sm:right-auto' : 'right-0 sm:left-auto'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between pb-3 border-b border-white/10">
-                      <div className="flex items-center gap-2">
-                        <Trophy className="w-4 h-4 text-amber-400" />
-                        <span className="text-xs font-bold text-white">
-                          {t('nav.notifications', 'اعلان‌های رتبه و پاداش')}
-                        </span>
-                      </div>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono font-bold">
-                        2 {language === 'fa' ? 'پیام جدید' : 'New'}
-                      </span>
-                    </div>
-
-                    <div className="py-2 space-y-2.5 max-h-72 overflow-y-auto">
-                      {notifications.map((notif) => (
-                        <div
-                          key={notif.id}
-                          onClick={() => handleNavClick(notif.action)}
-                          className={`p-3 rounded-xl border ${notif.bg} cursor-pointer hover:brightness-110 transition space-y-1.5`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className={`text-xs font-bold ${notif.color} flex items-center gap-1.5`}>
-                              <notif.icon className="w-3.5 h-3.5" />
-                              <span>{notif.title}</span>
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-mono">{notif.time}</span>
-                          </div>
-                          <p className="text-[11px] text-slate-300 leading-relaxed">
-                            {notif.desc}
-                          </p>
+                <AnimatePresence>
+                  {notificationOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                      transition={{ duration: 0.15 }}
+                      className={`absolute top-full mt-2 w-84 sm:w-96 rounded-2xl bg-[#090D16] border border-white/15 shadow-2xl p-4 z-50 ${
+                        dir === 'rtl' ? 'left-0 sm:right-auto' : 'right-0 sm:left-auto'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between pb-3 border-b border-white/10">
+                        <div className="flex items-center gap-2">
+                          <Bell className="w-4 h-4 text-blue-400" />
+                          <span className="text-xs font-bold text-white">
+                            {t('nav.notifications', 'اعلان‌ها و تاریخچه فعالیت')}
+                          </span>
                         </div>
-                      ))}
-                    </div>
+                        {unreadCount > 0 ? (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-mono font-bold">
+                            {unreadCount} {language === 'fa' ? 'جدید' : 'new'}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-500 font-mono">
+                            {language === 'fa' ? 'همه خوانده شده' : 'all read'}
+                          </span>
+                        )}
+                      </div>
 
-                    <div className="pt-2 border-t border-white/10 flex items-center justify-between">
-                      <button
-                        onClick={() => handleNavClick('ranks')}
-                        className="text-[11px] text-amber-400 hover:text-amber-300 font-bold flex items-center gap-1"
-                      >
-                        <span>{t('nav.view_rank_progress', 'مشاهده پیشرفت رتبه')}</span>
-                        {dir === 'rtl' ? <ArrowLeft className="w-3 h-3" /> : <ArrowRight className="w-3 h-3" />}
-                      </button>
-                      <button
-                        onClick={() => setNotificationOpen(false)}
-                        className="text-[11px] text-slate-400 hover:text-white"
-                      >
-                        {language === 'fa' ? 'بستن' : 'Close'}
-                      </button>
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
+                      <div className="py-2 space-y-2.5 max-h-72 overflow-y-auto">
+                        {notifications.length === 0 ? (
+                          <div className="py-8 text-center space-y-1.5">
+                            <Bell className="w-6 h-6 text-slate-600 mx-auto" />
+                            <p className="text-[11px] text-slate-400">
+                              {language === 'fa' ? 'هنوز رویدادی ثبت نشده است.' : 'No activity yet.'}
+                            </p>
+                          </div>
+                        ) : (
+                          notifications.map((notif) => {
+                            const visual = notificationVisuals[notif.category] || notificationVisuals.academy;
+                            const Icon = visual.icon;
+                            return (
+                              <div
+                                key={notif.id}
+                                onClick={() => handleNotificationClick(notif)}
+                                className={`p-3 rounded-xl border ${visual.bg} cursor-pointer hover:brightness-110 transition space-y-1.5 ${
+                                  notif.isRead ? 'opacity-60' : ''
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className={`text-xs font-bold ${visual.color} flex items-center gap-1.5 min-w-0`}>
+                                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="truncate">{notif.title}</span>
+                                  </span>
+                                  <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                                    {formatNotificationTime(notif.createdAt, language)}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-slate-300 leading-relaxed">
+                                  {notif.message}
+                                </p>
+                                {!notif.isRead && (
+                                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-400" />
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
 
-            {/* Language Switcher Button in Navbar */}
-            <LanguageSwitcher variant="navbar" />
+                      <div className="pt-2 border-t border-white/10 flex items-center justify-between">
+                        <button
+                          onClick={() => currentUser && notificationService.markAllRead(currentUser.id)}
+                          disabled={unreadCount === 0}
+                          className="text-[11px] text-blue-400 hover:text-blue-300 font-bold flex items-center gap-1 disabled:text-slate-600 disabled:cursor-not-allowed"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          <span>{language === 'fa' ? 'علامت‌گذاری همه به عنوان خوانده‌شده' : 'Mark all as read'}</span>
+                        </button>
+                        <button
+                          onClick={() => setNotificationOpen(false)}
+                          className="text-[11px] text-slate-400 hover:text-white"
+                        >
+                          {language === 'fa' ? 'بستن' : 'Close'}
+                        </button>
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+              </div>
+            )}
 
             {currentUser ? (
               <button
@@ -357,8 +443,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
           {/* Mobile Header Controls */}
           <div className="flex lg:hidden items-center gap-2">
-            <LanguageSwitcher variant="compact" />
-
+            <ThemeToggle variant="compact" />
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="p-2 rounded-xl bg-slate-900 border border-white/10 text-slate-300 hover:text-white"
@@ -408,11 +493,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <div className="flex items-center justify-between border-b border-white/10 pb-4">
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white font-black text-xs font-mono shadow-md shadow-blue-500/30">
-                        TG
+                        TA
                       </div>
                       <div>
-                        <span className="font-bold text-white text-sm block leading-tight">TGEX Network</span>
-                        <span className="text-[10px] text-slate-400 font-mono">20-Tier Ecosystem</span>
+                        <span className="font-bold text-white text-sm block leading-tight">Tgex Academy</span>
+                        <span className="text-[10px] text-slate-400 font-mono">20-Tier Academy System</span>
                       </div>
                     </div>
                     <button
@@ -498,6 +583,18 @@ export const Navbar: React.FC<NavbarProps> = ({
                           icon: Sparkles
                         },
                         {
+                          id: 'education' as PageId,
+                          label: t('nav.education', 'آموزش‌ها'),
+                          sub: language === 'fa' ? 'ویدیوها و فایل‌های PDF آموزشی بر اساس رتبه شما' : 'Training videos & PDF files unlocked by your rank',
+                          icon: BookOpen
+                        },
+                        {
+                          id: 'affiliate' as PageId,
+                          label: t('nav.affiliate', 'همکاری در فروش'),
+                          sub: language === 'fa' ? 'معرفی پلتفرم، پاداش رفرال و درآمد بازاریابی' : 'Platform referral program, bonuses & marketing income',
+                          icon: Share2
+                        },
+                        {
                           id: 'levels' as PageId,
                           label: t('nav.levels', '۲۰ سطح پلتفرم'),
                           sub: language === 'fa' ? 'جدول درصد سود کمیسیون هر لایه شبکه از ۱ تا ۲۰' : 'Matrix commission rates for all 20 network levels',
@@ -515,6 +612,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                           label: t('nav.faq', 'سوالات متداول'),
                           sub: language === 'fa' ? 'پاسخ به سوالات واریز، برداشت، رفرال و بروکر' : 'Common questions on deposits, withdrawals & MT5 broker',
                           icon: HelpCircle
+                        },
+                        {
+                          id: 'web3' as PageId,
+                          label: t('nav.web3', 'وب ۳ (Web3)'),
+                          sub: language === 'fa' ? 'اکوسیستم غیرمتمرکز وب ۳ — به‌زودی' : 'Decentralized Web3 ecosystem — coming soon',
+                          icon: Globe,
+                          badge: 'SOON'
                         }
                       ];
 
@@ -599,13 +703,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                         onClick={() => handleNavClick('signup')}
                         className="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-white/15 text-white font-bold text-xs transition"
                       >
-                        {t('nav.register', 'ثبت‌نام در پلتفرم (Signup)')}
+                        {t('nav.register', 'ثبت‌نام در آکادمی (Signup)')}
                       </button>
                       <button
                         onClick={() => handleNavClick('login')}
                         className="w-full py-3 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white font-bold text-xs shadow-lg shadow-blue-600/30 transition"
                       >
-                        {t('nav.login', 'ورود به حساب کاربری (Login)')}
+                        {t('nav.login', 'ورود به آکادمی (Login)')}
                       </button>
                     </div>
                   )}

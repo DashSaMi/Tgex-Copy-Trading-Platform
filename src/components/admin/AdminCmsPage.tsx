@@ -24,6 +24,11 @@ import {
   APACHE_HTACCESS_TEMPLATE,
   PASSENGER_JSON_TEMPLATE
 } from '../../services/devopsTemplates';
+import {
+  DEFAULT_FAQ_CATEGORY,
+  HOME_FAQ_CATEGORIES,
+  normalizeFaqCategory
+} from '../../data/mainPageFaq';
 import blogCoverMatrix from '../../assets/images/blog_cover_matrix.jpg';
 import blogCoverRisk from '../../assets/images/blog_cover_risk.jpg';
 import blogCoverSecurity from '../../assets/images/blog_cover_security.jpg';
@@ -446,20 +451,35 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
     setHasUnsavedChanges(true);
   };
 
-  const updateFaqItem = (index: number, key: keyof FaqItemCms, val: string) => {
+  const updateFaqItem = (
+    index: number,
+    key: 'category' | 'question' | 'answer' | 'questionEn' | 'answerEn',
+    val: string
+  ) => {
     const updated = [...cmsData.faq.items];
     updated[index] = { ...updated[index], [key]: val };
     updateFaqField('items', updated);
   };
 
   const addFaqItem = () => {
+    // New items go after the last item of their category so the homepage
+    // featured question (first item of each category) stays predictable.
     const newItem: FaqItemCms = {
       id: `faq_${Date.now()}`,
-      category: 'general',
+      category: DEFAULT_FAQ_CATEGORY,
       question: 'عنوان پرسش جدید را وارد کنید',
       answer: 'پاسخ کامل این پرسش متداول را اینجا درج نمایید.'
     };
-    updateFaqField('items', [newItem, ...cmsData.faq.items]);
+    const items = [...cmsData.faq.items];
+    let insertAt = items.length;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (normalizeFaqCategory(items[i].category) === DEFAULT_FAQ_CATEGORY) {
+        insertAt = i + 1;
+        break;
+      }
+    }
+    items.splice(insertAt, 0, newItem);
+    updateFaqField('items', items);
   };
 
   const removeFaqItem = (index: number) => {
@@ -952,7 +972,7 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                       type="text"
                       value={draftPage.keywords}
                       onChange={(e) => setDraftPage({ ...draftPage, keywords: e.target.value })}
-                      placeholder="کپی تریدینگ, تیجکس, ماتریس ۲۰ سطحی, درآمد دلاری"
+                      placeholder="کپی تریدینگ, آکادمی تیجکس, کمیسیون ۲۰ لایه, آموزش ترید, اخبار بازار"
                       className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs focus:outline-none focus:border-blue-500"
                     />
                     {draftPage.keywords.trim() && (
@@ -1742,14 +1762,10 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-bold text-cyan-400">پرسش {realIndex + 1}</span>
                           <div className="flex items-center gap-2">
-                            <select value={item.category} onChange={(e) => updateFaqItem(realIndex, 'category', e.target.value)} className="px-2 py-1 rounded-lg bg-slate-900 border border-white/10 text-slate-300 text-[11px]">
-                              <option value="registration">ثبت‌نام</option>
-                              <option value="security">امنیت</option>
-                              <option value="verification">وریفای</option>
-                              <option value="marketing">بازاریابی</option>
-                              <option value="levels">سطوح</option>
-                              <option value="earnings">پاداش</option>
-                              <option value="general">عمومی</option>
+                            <select value={normalizeFaqCategory(item.category)} onChange={(e) => updateFaqItem(realIndex, 'category', e.target.value)} className="px-2 py-1 rounded-lg bg-slate-900 border border-white/10 text-slate-300 text-[11px]">
+                              {HOME_FAQ_CATEGORIES.map((category) => (
+                                <option key={category.id} value={category.id}>{category.label.fa}</option>
+                              ))}
                             </select>
                             <button onClick={() => removeFaqItem(realIndex)} className="p-1 text-rose-400 hover:bg-rose-500/20 rounded-lg">
                               <Trash2 className="w-3.5 h-3.5" />

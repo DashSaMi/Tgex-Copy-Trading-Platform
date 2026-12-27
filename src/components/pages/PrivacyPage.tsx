@@ -18,7 +18,7 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({ onNavigate }) => {
           DATA PROTECTION & PRIVACY
         </div>
         <h1 className="text-2xl sm:text-4xl font-black text-white">
-          {language === 'fa' ? 'سیاست حفظ حریم خصوصی تیجکس (Tgex)' : 'Tgex Privacy Policy'}
+          {language === 'fa' ? 'سیاست حفظ حریم خصوصی آکادمی تیجکس (Tgex Academy)' : 'Tgex Academy Privacy Policy'}
         </h1>
         <p className="text-xs text-slate-400">
           {language === 'fa' ? 'تعهد به رمزنگاری و حفاظت حداکثری از داده‌های کاربران' : 'Commitment to encryption and maximum protection of user data'}
@@ -30,8 +30,8 @@ export const PrivacyPage: React.FC<PrivacyPageProps> = ({ onNavigate }) => {
           <h2 className="text-base font-bold text-white">{language === 'fa' ? '۱. داده‌های جمع‌آوری شده' : '1. Collected Data'}</h2>
           <p className="text-slate-400">
             {language === 'fa'
-              ? 'ما تنها اطلاعات ضروری از جمله آدرس ایمیل، کد معرف، گزارش نشست‌های ورود و هش رمزنگاری‌شده کلمات عبور را ذخیره می‌کنیم. تیجکس هرگز رمزهای عبور را به صورت متن خام ذخیره نکرده و اطلاعات هویتی به هیچ نهاد تبلیغاتی ثالث فروخته نمی‌شود.'
-              : 'We only store essential information including email address, referral code, login session logs, and encrypted password hashes. Tgex never stores passwords in plain text, and identity information is never sold to any third-party advertising entities.'}
+              ? 'ما تنها اطلاعات ضروری از جمله آدرس ایمیل، کد معرف، گزارش نشست‌های ورود و هش رمزنگاری‌شده کلمات عبور را ذخیره می‌کنیم. آکادمی تیجکس هرگز رمزهای عبور را به صورت متن خام ذخیره نکرده و اطلاعات هویتی به هیچ نهاد تبلیغاتی ثالث فروخته نمی‌شود.'
+              : 'We only store essential information including email address, referral code, login session logs, and encrypted password hashes. Tgex Academy never stores passwords in plain text, and identity information is never sold to any third-party advertising entities.'}
           </p>
         </section>
 

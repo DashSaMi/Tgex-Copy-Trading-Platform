@@ -1,4 +1,4 @@
-# TGEX — robots.txt (static hosting / Vercel)
+# Tgex Academy (آکادمی تیجکس) — robots.txt (static hosting / Vercel)
 # Search engines
 User-agent: *
 Allow: /

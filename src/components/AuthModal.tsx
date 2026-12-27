@@ -34,7 +34,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [sponsorCode, setSponsorCode] = useState('DX-482917');
+  const [sponsorCode, setSponsorCode] = useState('');
   const [placementCode, setPlacementCode] = useState('');
   const [agreeTerms, setAgreeTerms] = useState(false);
   
@@ -104,7 +104,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               {mode === 'login' ? <LogIn className="w-6 h-6" /> : <UserPlus className="w-6 h-6" />}
             </div>
             <h3 className="text-2xl font-black tracking-tight text-white font-['Plus_Jakarta_Sans']">
-              {mode === 'login' ? 'Member Portal Access' : 'Create TGEX Account'}
+              {mode === 'login' ? 'Member Portal Access' : 'Create Tgex Academy Account'}
             </h3>
             <p className="text-xs text-slate-400 mt-1">
               {mode === 'login' 
@@ -262,7 +262,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       className="mt-0.5 rounded border-slate-700 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
                     />
                     <span className="text-[11px] text-slate-400 leading-tight">
-                      I understand TGEX provides marketing & 20-level hierarchy tools, while trade execution occurs via external APIs with inherent financial risks.
+                      I understand Tgex Academy provides education, marketing & 20-level commission tools, while trade execution occurs via external APIs with inherent financial risks.
                     </span>
                   </label>
                 </div>
@@ -291,7 +291,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="mt-6 text-center text-xs text-slate-500">
             {mode === 'login' ? (
               <p>
-                Don't have a TGEX ID yet?{' '}
+                Don't have a Tgex Academy ID yet?{' '}
                 <button
                   type="button"
                   onClick={() => { setMode('register'); setAuthError(null); }}

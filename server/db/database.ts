@@ -9,8 +9,16 @@
 // ============================================================
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { createSqliteDatabase, type SqlDatabase } from './sqliteDriver';
 import { LEVEL_COMMISSION_RATES, SEED_REAL_USERS, SEED_WITHDRAWAL_REQUESTS } from '../../src/services/db/databaseService';
+import {
+  computePlacementDepths,
+  getPlacementAncestors,
+  validatePlacementTree,
+  matrixPolicyToSettings,
+  DEFAULT_PLATFORM_MATRIX_POLICY
+} from '../../src/services/db/positioning';
 import type { DbUser, RankRow } from './types';
 
 let _db: SqlDatabase | null = null;
@@ -42,20 +50,88 @@ export function getDb(): SqlDatabase {
   fs.mkdirSync(DB_DIR, { recursive: true });
   const db = createSqliteDatabase(DB_FILE);
   const schema = fs.readFileSync(resolveSchemaPath(), 'utf8');
+  // Existing databases created by an older schema: add the new columns BEFORE
+  // the schema batch runs its `CREATE INDEX ... ON users(new_column)` statements.
+  try {
+    ensureNewColumns(db);
+  } catch {
+    // fresh database — nothing to alter yet
+  }
   db.exec(schema);
   migrateSchema(db);
+  migrateLegacyCredentials(db);
   _db = db;
   return db;
 }
 
 /**
- * Forward-only, idempotent migrations. `CREATE TABLE IF NOT EXISTS` never adds
- * columns to an already-created table, so new columns are appended here for
- * databases created by older schema versions (SQLite local dev).
+ * Phase 2 — one-time, idempotent, non-destructive credential migration.
+ * Upgrades plaintext passwords from `documents['user_credentials']` into scrypt
+ * hashes in `user_credentials`, then deletes the legacy document ONLY after all
+ * entries have been processed. Plaintext passwords are never logged or returned.
  */
-function migrateSchema(db: SqlDatabase): void {
+export function migrateLegacyCredentials(db: SqlDatabase): { migrated: number; skipped: number; deleted: boolean } {
+  let legacy: any;
+  try {
+    const row = db.prepare('SELECT doc_value FROM documents WHERE doc_key = ?').get('user_credentials') as any;
+    if (!row || !row.doc_value) return { migrated: 0, skipped: 0, deleted: false };
+    legacy = JSON.parse(row.doc_value);
+  } catch {
+    return { migrated: 0, skipped: 0, deleted: false };
+  }
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) {
+    db.prepare('DELETE FROM documents WHERE doc_key = ?').run('user_credentials');
+    return { migrated: 0, skipped: 0, deleted: true };
+  }
+  const hashPasswordLocal = (password: string): string => {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(password, salt, 64);
+    return `${salt}:${derived.toString('hex')}`;
+  };
+  let migrated = 0;
+  let skipped = 0;
+  const tx = db.transaction(() => {
+    for (const [email, password] of Object.entries(legacy as Record<string, unknown>)) {
+      if (typeof password !== 'string' || !password) {
+        skipped++;
+        continue;
+      }
+      const cleanEmail = email.trim().toLowerCase();
+      const user = db.prepare('SELECT id, email, role FROM users WHERE lower(email) = lower(?) LIMIT 1').get(cleanEmail) as any;
+      if (!user) {
+        // Never create an orphan credential for an email with no user row.
+        skipped++;
+        continue;
+      }
+      const existing = db.prepare('SELECT password_hash FROM user_credentials WHERE user_id = ?').get(user.id) as any;
+      if (existing) {
+        // Never overwrite an existing scrypt credential from a legacy plaintext
+        // document: an already-migrated account stays authoritative.
+        skipped++;
+        continue;
+      }
+      const stored = hashPasswordLocal(password);
+      const now = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO user_credentials (user_id, email, password_hash, password_salt, role, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           email=excluded.email, password_hash=excluded.password_hash, password_salt=excluded.password_salt,
+           role=excluded.role, updated_at=excluded.updated_at`
+      ).run(user.id, cleanEmail, stored, stored.split(':')[0], user.role === 'admin' ? 'admin' : 'user', now, now);
+      migrated++;
+    }
+    db.prepare('DELETE FROM documents WHERE doc_key = ?').run('user_credentials');
+  });
+  tx();
+  return { migrated, skipped, deleted: true };
+}
+
+/** Adds columns introduced after the original schema to an EXISTING database (idempotent). */
+function ensureNewColumns(db: SqlDatabase): void {
   try {
     const cols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+    if (cols.length === 0) return; // table does not exist yet
     const existing = new Set(cols.map(c => c.name));
     const additions: Array<[string, string]> = [
       ['callex_cumulative_profit_usdt', 'REAL NOT NULL DEFAULT 0'],
@@ -66,7 +142,12 @@ function migrateSchema(db: SqlDatabase): void {
       ['callex_weekly_profit_usdt', 'REAL NOT NULL DEFAULT 0'],
       ['callex_sync_status', 'TEXT'],
       ['callex_pending_review_profit_usdt', 'REAL NOT NULL DEFAULT 0'],
-      ['global_position', 'TEXT']
+      ['global_position', 'TEXT'],
+      ['placement_status', "TEXT NOT NULL DEFAULT 'ACTIVE'"],
+      ['placement_offset', 'INTEGER NOT NULL DEFAULT 1'],
+      ['placement_depth', 'INTEGER'],
+      ['placed_by', 'TEXT'],
+      ['placed_at', 'TEXT']
     ];
     for (const [name, def] of additions) {
       if (!existing.has(name)) {
@@ -81,12 +162,115 @@ function migrateSchema(db: SqlDatabase): void {
   // replace on recalculation) from manually imported/adjusted rows (preserved).
   try {
     const ledgerCols = db.prepare('PRAGMA table_info(commission_ledger)').all() as Array<{ name: string }>;
-    if (!ledgerCols.some(c => c.name === 'origin')) {
-      db.exec("ALTER TABLE commission_ledger ADD COLUMN origin TEXT NOT NULL DEFAULT 'manual'");
+    if (ledgerCols.length === 0) return;
+    const existingLedger = new Set(ledgerCols.map(c => c.name));
+    const ledgerAdditions: Array<[string, string]> = [
+      ['origin', "TEXT NOT NULL DEFAULT 'manual'"],
+      ['idempotency_key', 'TEXT'],
+      ['basis', 'TEXT'],
+      ['placement_depth', 'INTEGER']
+    ];
+    for (const [name, def] of ledgerAdditions) {
+      if (!existingLedger.has(name)) {
+        db.exec(`ALTER TABLE commission_ledger ADD COLUMN ${name} ${def}`);
+      }
     }
   } catch {
     // Table missing on a fresh exec path — schema already created it correctly.
   }
+}
+
+/**
+ * Forward-only, idempotent migrations. `CREATE TABLE IF NOT EXISTS` never adds
+ * columns to an already-created table, so new columns are appended here for
+ * databases created by older schema versions (SQLite local dev).
+ */
+function migrateSchema(db: SqlDatabase): void {
+  ensureNewColumns(db);
+
+  try {
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS uq_ledger_idempotency ON commission_ledger (idempotency_key)');
+  } catch {
+    // ignore
+  }
+
+  // Phase 1 positioning migration: derive placement_depth / placement_closure
+  // for legacy rows WITHOUT changing any existing sponsor or placement
+  // relationship. Anomalies are reported, never silently "fixed".
+  try {
+    backfillPlacementData(db);
+  } catch (e) {
+    console.warn('[db] placement backfill skipped:', e);
+  }
+}
+
+/**
+ * Idempotent, non-destructive backfill of derived placement data:
+ *  - fills `placement_depth` only where it is NULL (ACTIVE members),
+ *  - rebuilds the derived `placement_closure` table,
+ *  - stores a validation report in `documents.placement_migration_report`.
+ * Existing sponsor_id / placement_parent_id / placement_offset values are
+ * never rewritten.
+ */
+export function backfillPlacementData(db: SqlDatabase): {
+  scanned: number;
+  depthsFilled: number;
+  closureRows: number;
+  anomalies: ReturnType<typeof validatePlacementTree>;
+} {
+  const rows = db.prepare(
+    'SELECT id, sponsor_id, placement_parent_id, placement_offset, placement_depth, placement_status FROM users'
+  ).all() as any[];
+  if (!rows.length) {
+    return { scanned: 0, depthsFilled: 0, closureRows: 0, anomalies: validatePlacementTree([]) };
+  }
+  const refs = rows.map(r => ({
+    id: String(r.id),
+    placementParentId: r.placement_parent_id || '',
+    placementOffset: r.placement_offset ?? 1,
+    placementStatus: r.placement_status || 'ACTIVE',
+    placementDepth: r.placement_depth === null || r.placement_depth === undefined ? null : Number(r.placement_depth)
+  }));
+  const depths = computePlacementDepths(refs);
+  const anomalies = validatePlacementTree(refs);
+
+  let depthsFilled = 0;
+  const updateDepth = db.prepare('UPDATE users SET placement_depth = ? WHERE id = ?');
+  const tx = db.transaction(() => {
+    for (const r of refs) {
+      if (r.placementStatus === 'PENDING_PLACEMENT') continue;
+      if (r.placementDepth === null) {
+        updateDepth.run(depths.get(r.id) ?? 0, r.id);
+        depthsFilled++;
+      }
+    }
+    // Rebuild the derived closure table from the (unchanged) placement tree.
+    db.prepare('DELETE FROM placement_closure').run();
+    const insertClosure = db.prepare('INSERT OR REPLACE INTO placement_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, ?)');
+    let closureRows = 0;
+    for (const r of refs) {
+      if (r.placementStatus === 'PENDING_PLACEMENT') continue;
+      insertClosure.run(r.id, r.id, 0);
+      closureRows++;
+      for (const a of getPlacementAncestors(refs, r.id, 1_000_000, { includePending: false })) {
+        insertClosure.run(a.ancestor.id, r.id, a.level);
+        closureRows++;
+      }
+    }
+    db.prepare(
+      `INSERT INTO documents (doc_key, doc_value, updated_at) VALUES ('placement_migration_report', ?, datetime('now'))
+       ON CONFLICT(doc_key) DO UPDATE SET doc_value = excluded.doc_value, updated_at = datetime('now')`
+    ).run(JSON.stringify({
+      generatedAt: new Date().toISOString(),
+      scanned: refs.length,
+      depthsFilled,
+      closureRows,
+      anomalies
+    }));
+    return closureRows;
+  });
+  const closureRows = tx();
+  return { scanned: refs.length, depthsFilled, closureRows, anomalies };
 }
 
 /**
@@ -188,7 +372,13 @@ function seedSettings(db: SqlDatabase): void {
     MATRIX_20_LEVELS_TOTAL_PERCENT: '14',
     DIRECT_REFERRAL_BONUS_PERCENT: '3',
     LEADERSHIP_POOL_BONUS_PERCENT: '3',
-    MAX_DIRECT_PLACEMENT_SLOTS: '20'
+    MAX_DIRECT_PLACEMENT_SLOTS: '20',
+    // Explicit commission interpretation (see src/services/db/positioning.ts).
+    // Defaults = the new placement-based model with compression & roll-up OFF
+    // (both remain switchable from the admin settings API).
+    ...matrixPolicyToSettings(DEFAULT_PLATFORM_MATRIX_POLICY),
+    // Changing an already-finalized placement is disabled until the owner confirms the policy.
+    PLACEMENT_REASSIGN_ENABLED: '0'
   };
   const insert = db.prepare(
     'INSERT OR IGNORE INTO platform_settings (setting_key, setting_value) VALUES (?, ?)'
@@ -242,19 +432,30 @@ export function seedUsers(db: SqlDatabase): void {
   if (count.c > 0) return;
   const cols = [
     'id', 'full_name', 'username', 'email', 'phone', 'country', 'role', 'is_verified', 'referral_code',
-    'sponsor_id', 'sponsor_name', 'placement_parent_id', 'placement_name', 'placement_side', 'rank_name',
+    'sponsor_id', 'sponsor_name', 'placement_parent_id', 'placement_name', 'placement_side',
+    'placement_status', 'placement_offset', 'placement_depth', 'placed_by', 'placed_at',
+    'rank_name',
     'level', 'level_letter', 'level_number', 'global_position', 'kyc_status', 'account_status', 'account_mode', 'volume_usdt',
     'profit_usdt', 'total_earnings_usdt', 'current_month_earnings_usdt', 'wallet_address', 'two_factor_enabled',
     'registration_date', 'last_login'
   ];
   const placeholders = cols.map(() => '?').join(', ');
   const insert = db.prepare(`INSERT INTO users (${cols.join(', ')}) VALUES (${placeholders})`);
+  const seedRefs = SEED_REAL_USERS.map(u => ({
+    id: u.id,
+    placementParentId: u.placementParentId || '',
+    placementOffset: 1,
+    placementStatus: 'ACTIVE' as const
+  }));
+  const depths = computePlacementDepths(seedRefs);
   const tx = db.transaction(() => {
     for (const raw of SEED_REAL_USERS) {
       const u = seedEntityToRow(raw);
       insert.run(
         u.id, u.fullName, u.username, u.email, u.phone, u.country, u.role, u.isVerified ? 1 : 0, u.referralCode ?? null,
-        u.sponsorId, u.sponsorName, u.placementParentId, u.placementName, u.placementSide, u.rank,
+        u.sponsorId, u.sponsorName, u.placementParentId, u.placementName, u.placementSide,
+        'ACTIVE', 1, depths.get(u.id) ?? 0, null, null,
+        u.rank,
         u.level, u.levelLetter ?? null, u.levelNumber, u.globalPosition ?? null, u.kycStatus, u.accountStatus, u.accountMode, u.volumeUsdt,
         u.profitUsdt, u.totalEarningsUsdt, u.currentMonthEarningsUsdt, u.walletAddress ?? null, u.twoFactorEnabled ? 1 : 0,
         u.registrationDate, u.lastLogin
@@ -288,6 +489,91 @@ export function seedWithdrawals(db: SqlDatabase): void {
   tx();
 }
 
+/**
+ * Initial آموزش‌ها (Education center) sample videos. Three for the Starter rank
+ * and three for the Stager rank so rank-based access can be verified end to end.
+ * They are ordinary rows — fully editable/deletable from the admin panel.
+ */
+const EDUCATION_SEED: Array<{
+  id: string;
+  title: string;
+  description: string;
+  type: 'video' | 'pdf';
+  url: string;
+  rankIds: string[];
+  sortOrder: number;
+}> = [
+  {
+    id: 'edu_starter_1',
+    title: 'معرفی پلتفرم تیجکس و شروع کار',
+    description: 'آشنایی کلی با تیجکس، ساختار پلتفرم و مسیر شروع برای کاربران تازه‌وارد.',
+    type: 'video',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+    rankIds: ['rank_starter'],
+    sortOrder: 1
+  },
+  {
+    id: 'edu_starter_2',
+    title: 'راهنمای ثبت‌نام و احراز هویت',
+    description: 'مراحل گام‌به‌گام ثبت‌نام، تأیید ایمیل و تکمیل احراز هویت (KYC).',
+    type: 'video',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+    rankIds: ['rank_starter'],
+    sortOrder: 2
+  },
+  {
+    id: 'edu_starter_3',
+    title: 'تنظیمات اولیه حساب کاربری',
+    description: 'پیکربندی امنیت حساب، رمز عبور و تنظیمات نمایشی کاربر.',
+    type: 'video',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4',
+    rankIds: ['rank_starter'],
+    sortOrder: 3
+  },
+  {
+    id: 'edu_stager_1',
+    title: 'اصول کپی تریدینگ در تیجکس',
+    description: 'مفاهیم پایه کپی‌کردن معاملات و نحوه اتصال به صرافی.',
+    type: 'video',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4',
+    rankIds: ['rank_stager'],
+    sortOrder: 4
+  },
+  {
+    id: 'edu_stager_2',
+    title: 'مدیریت ریسک در معاملات کپی',
+    description: 'اصول مدیریت ریسک، حجم معاملات و کنترل سرمایه.',
+    type: 'video',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4',
+    rankIds: ['rank_stager'],
+    sortOrder: 5
+  },
+  {
+    id: 'edu_stager_3',
+    title: 'نحوه اتصال کلید API صرافی',
+    description: 'ساخت و اتصال کلید API فقط‌خواندنی برای همگام‌سازی حساب.',
+    type: 'video',
+    url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4',
+    rankIds: ['rank_stager'],
+    sortOrder: 6
+  }
+];
+
+export function seedEducationContent(db: SqlDatabase): void {
+  const count = db.prepare('SELECT COUNT(*) AS c FROM education_content').get() as { c: number };
+  if (count.c > 0) return;
+  const insert = db.prepare(
+    `INSERT OR IGNORE INTO education_content (id, title, description, type, source, url, rank_ids, sort_order)
+     VALUES (?, ?, ?, ?, 'link', ?, ?, ?)`
+  );
+  const tx = db.transaction(() => {
+    for (const item of EDUCATION_SEED) {
+      insert.run(item.id, item.title, item.description, item.type, item.url, JSON.stringify(item.rankIds), item.sortOrder);
+    }
+  });
+  tx();
+}
+
 export function initDatabase(): SqlDatabase {
   const db = getDb();
   seedCommissionLevels(db);
@@ -295,5 +581,6 @@ export function initDatabase(): SqlDatabase {
   seedSettings(db);
   seedUsers(db);
   seedWithdrawals(db);
+  seedEducationContent(db);
   return db;
 }

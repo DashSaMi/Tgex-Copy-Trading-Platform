@@ -18,6 +18,13 @@ let _serverBacked = false;
 
 const LOCAL_DOC_PREFIX = 'tgex_doc:';
 
+/** Keys that stay in this browser only and are never sent to the server
+ *  document store (S-2: no plaintext credentials / browser sessions on server). */
+function isLocalOnlyDocKey(key: string): boolean {
+  const k = String(key || '').toLowerCase();
+  return k === 'user_credentials' || k.startsWith('auth_session') || k.startsWith('user_credential');
+}
+
 function canUseLocalStorage(): boolean {
   try {
     return typeof window !== 'undefined' && !!window.localStorage;
@@ -84,7 +91,7 @@ export function hydrateDocuments(docs: Record<string, any> | undefined, serverBa
   const pendingKeys = Object.keys(_pendingWrites);
   for (const key of pendingKeys) {
     delete _pendingWrites[key];
-    void dbClient.putDocument(key, _docs[key]);
+    if (!isLocalOnlyDocKey(key)) void dbClient.putDocument(key, _docs[key]);
   }
 }
 
@@ -104,6 +111,7 @@ export function setDoc(key: string, value: any): void {
   _docs[key] = value;
   // Always mirror to the browser so a static deployment still persists data.
   persistLocalDoc(key, value);
+  if (isLocalOnlyDocKey(key)) return;
   if (_serverBacked) {
     void dbClient.putDocument(key, value);
   } else if (!_hydrated) {
