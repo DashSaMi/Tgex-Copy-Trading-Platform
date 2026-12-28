@@ -608,6 +608,10 @@ export class MockAuthService implements IAuthService {
     // E.g., if sponsor is in Layer B, new user becomes Layer C with Level C's commission rate
     const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
 
+    // Using the TGEX Head (admin) referral code places the member directly at
+    // Global Position 1 (A) and requires no manual location verification.
+    const usesAdminReferral = databaseService.isAdminReferralCode(resolvedSp.sponsorId);
+
     const randomNum = Math.floor(100000 + Math.random() * 900000);
     const userId = 'usr_' + randomNum;
     const dbUserId = 'DX-' + randomNum;

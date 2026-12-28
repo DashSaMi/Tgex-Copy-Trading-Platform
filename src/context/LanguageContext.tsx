@@ -17,7 +17,26 @@ interface LanguageContextType {
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
-const LANGUAGE_STORAGE_KEY = 'tgex_preferred_language';
+export const LANGUAGE_STORAGE_KEY = 'tgex_preferred_language';
+
+/**
+ * Default language for first-time visitors, based on their location:
+ * Iran => Persian (`fa`), everywhere else => English (`en`).
+ *
+ * Detection is offline and instant: the IANA timezone (`Asia/Tehran` for Iran)
+ * plus the browser locale as a fallback signal. A previously chosen language is
+ * always respected and handled before this runs.
+ */
+export function detectDefaultLanguage(): Language {
+  try {
+    const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || '').toLowerCase();
+    const nav = (typeof navigator !== 'undefined' ? navigator.language || '' : '').toLowerCase();
+    const isIran = tz.includes('tehran') || nav.startsWith('fa') || nav.includes('-ir');
+    return isIran ? 'fa' : 'en';
+  } catch {
+    return 'en';
+  }
+}
 
 export const LanguageProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(() => {
@@ -27,7 +46,7 @@ export const LanguageProvider: React.FC<{ children: ReactNode }> = ({ children }
     } catch {
       // ignore
     }
-    return 'fa';
+    return detectDefaultLanguage();
   });
 
   const [isChangingLanguage, setIsChangingLanguage] = useState<boolean>(false);

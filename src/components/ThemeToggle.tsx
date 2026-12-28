@@ -43,6 +43,10 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({ variant = 'navbar', cl
 
   return (
     <button
+      // Force LTR so the sun/moon order and the knob position stay physically
+      // consistent even when the page is RTL (Persian). Without this the icons
+      // flip in RTL and the knob lands on the wrong one.
+      dir="ltr"
       type="button"
       onClick={toggleTheme}
       aria-label={label}
@@ -61,7 +65,10 @@ export const ThemeToggle: React.FC<ThemeToggleProps> = ({ variant = 'navbar', cl
       <motion.span
         aria-hidden="true"
         className="absolute top-1 bottom-1 w-7 rounded-lg bg-blue-600/25 ring-1 ring-blue-500/40"
-        animate={{ left: isDark ? 30 : 4 }}
+        initial={false}
+        // Base position is the sun slot (left: 4px). Sliding right by 30px lands
+        // the knob exactly on the moon slot (4 + 28 + 2 = 34px) in dark mode.
+        animate={{ x: isDark ? 30 : 0 }}
         transition={{ type: 'spring', stiffness: 420, damping: 32 }}
         style={{ left: 4 }}
       />

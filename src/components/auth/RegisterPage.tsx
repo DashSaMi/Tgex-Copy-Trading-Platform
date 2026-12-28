@@ -54,6 +54,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [sponsorCode, setSponsorCode] = useState('');
+  const [prefilledFromLink, setPrefilledFromLink] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState('');
@@ -88,6 +89,16 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   // Email OTP sending progress state
   const [isSendingProgress, setIsSendingProgress] = useState(false);
   const [sendingStatusText, setSendingStatusText] = useState('');
+
+  // Prefill the sponsor code only when arriving from an invite link (?ref=/?sponsor=)
+  // or when a referral code is passed in as a prop. Never a hard-coded default.
+  useEffect(() => {
+    const fromLink = (initialReferralCode || readReferralFromUrl()).trim();
+    if (fromLink) {
+      setSponsorCode(fromLink);
+      setPrefilledFromLink(true);
+    }
+  }, [initialReferralCode]);
 
   // Live validation of entered referral code against database
   const sponsorValidation = useMemo(() => {
