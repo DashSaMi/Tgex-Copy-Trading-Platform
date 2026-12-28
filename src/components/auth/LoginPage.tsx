@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { PageId, User } from '../../types';
-import { authService } from '../../services/authService';
+import { authService, verifyServerCredentials } from '../../services/authService';
 import { ticketService } from '../../services/ticketService';
 import { emailService } from '../../services/emailService';
 import { useLanguage } from '../../context/LanguageContext';
@@ -103,8 +103,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({
       return;
     }
 
-    // STRICT CHECK: Verify that the account exists in DB and password is correct!
-    const credCheck = authService.validateUserCredentials(targetEmail, password);
+    // STRICT CHECK: verify credentials against the server's scrypt store first;
+    // fall back to the local browser store only on static/serverless hosting.
+    const serverCheck = await verifyServerCredentials(targetEmail, password);
+    const credCheck = serverCheck.ok
+      ? { valid: true, status: 'ok' as const, user: undefined, error: undefined }
+      : serverCheck.status === 'unavailable'
+        ? authService.validateUserCredentials(targetEmail, password)
+        : { valid: false, status: 'invalid_password' as const, error: undefined };
     if (!credCheck.valid) {
       if (credCheck.status === 'not_found') {
         setErrorMessage(
@@ -189,12 +195,12 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           initial={{ opacity: 0, x: isFa ? 14 : -14 }}
           animate={{ opacity: 1, x: 0 }}
           transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-          className="lg:col-span-5 relative min-h-[260px] lg:min-h-[600px] flex flex-col justify-between p-7 sm:p-9 bg-slate-950 overflow-hidden border-b lg:border-b-0 lg:border-e border-white/10"
+          className="theme-dark-island lg:col-span-5 relative min-h-[260px] lg:min-h-[600px] flex flex-col justify-between p-7 sm:p-9 bg-slate-950 overflow-hidden border-b lg:border-b-0 lg:border-e border-white/10"
         >
           <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#060A13] to-slate-950" />
           <img
             src={authVaultImg}
-            alt={isFa ? 'زیرساخت امنیتی حساب کاربری تیجکس' : 'TGEX Non-Custodial Security Architecture'}
+            alt={isFa ? 'زیرساخت امنیتی حساب کاربری آکادمی تیجکس' : 'Tgex Academy Non-Custodial Security Architecture'}
             referrerPolicy="no-referrer"
             loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-75"
@@ -205,10 +211,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="relative z-10 flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-400 flex items-center justify-center text-white font-black text-sm shadow-lg shadow-blue-500/25">
-                TG
+                TA
               </div>
               <div>
-                <div className="text-sm font-black text-white tracking-tight">TGEX</div>
+                <div className="text-sm font-black text-white tracking-tight">Tgex Academy</div>
                 <div className="text-[10px] font-mono text-cyan-300/90">HYBRID ARCHITECTURE</div>
               </div>
             </div>
@@ -223,7 +229,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
               </div>
               <h2 className="text-2xl sm:text-3xl font-black text-white leading-tight text-balance">
                 {isFa
-                  ? 'مدیریت شبکه و پاداش‌های ۲۰ سطحی در یک نگاه'
+                  ? 'آموزش، تحلیل اخبار و مدیریت شبکه ۲۰ لایه در یک نگاه'
                   : 'Unified Control Over Your 20-Level Network'}
               </h2>
               <p className="text-xs sm:text-sm text-slate-300/90 leading-relaxed">
@@ -260,7 +266,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           <div className="max-w-md mx-auto w-full space-y-6">
             <div className="space-y-1.5">
               <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
-                {isFa ? 'ورود به حساب کاربری' : 'Sign In to TGEX'}
+                {isFa ? 'ورود به حساب کاربری آکادمی تیجکس' : 'Sign In to Tgex Academy'}
               </h1>
               <p className="text-xs sm:text-sm text-slate-400">
                 {isFa

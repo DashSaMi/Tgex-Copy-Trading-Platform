@@ -21,6 +21,7 @@ import {
   APPROVAL_REQUIRED_RANK_IDS,
   APPROVAL_CAP_RANK_ID,
   toCentsExact,
+  resolveRankTier,
   type RankApprovalRecord,
   type EngineConfig
 } from '../../src/services/db/commissionEngine';
@@ -29,8 +30,25 @@ import type {
   CommissionLevelRow,
   Relative20LevelsResult,
   WithdrawalRow,
-  CommissionLedgerEntry
+  CommissionLedgerEntry,
+  EducationContentRow
 } from './types';
+import {
+  computePlacementDepths,
+  getPlacementAncestors,
+  placementOffsetOf,
+  isPlacementActive,
+  positionLabelFromNumber,
+  matrixPolicyFromSettings,
+  matrixPolicyToSettings,
+  normalizeMatrixPolicy,
+  DEFAULT_PLATFORM_MATRIX_POLICY,
+  MATRIX_POLICY_SETTING_KEYS,
+  LEGACY_MATRIX_POLICY,
+  PLACEMENT_STATUS,
+  type MatrixPolicy,
+  type PlacementStatus
+} from '../../src/services/db/positioning';
 
 const DIRECT_REFERRAL_BONUS_PERCENT = 3;
 const LEADERSHIP_POOL_BONUS_PERCENT = 3;
@@ -51,6 +69,11 @@ function rowToUser(row: any): DbUser {
     placementParentId: row.placement_parent_id || '',
     placementName: row.placement_name || '',
     placementSide: row.placement_side || 'center',
+    placementStatus: row.placement_status === 'PENDING_PLACEMENT' ? 'PENDING_PLACEMENT' : 'ACTIVE',
+    placementOffset: row.placement_offset === null || row.placement_offset === undefined ? 1 : Number(row.placement_offset),
+    placementDepth: row.placement_depth === null || row.placement_depth === undefined ? null : Number(row.placement_depth),
+    placedBy: row.placed_by || undefined,
+    placedAt: row.placed_at || undefined,
     rank: row.rank_name || 'Starter',
     level: row.level || '',
     levelLetter: row.level_letter || undefined,
@@ -301,13 +324,40 @@ function wouldCreateParentCycle(
   return false;
 }
 
-export function upsertUser(user: Partial<DbUser> & { id: string; email: string }): DbUser {
+export interface UpsertUserOptions {
+  /**
+   * Internal/trusted writers only (seed, migrations, tests, placement engine).
+   * Normal upserts — especially `PUT /api/db/users` from the browser — MUST NOT
+   * write placement fields; those change exclusively through the authorized
+   * placement operations (`assignPlacement`).
+   */
+  trustedPlacementWrite?: boolean;
+  /**
+   * Set on every write that originates from an HTTP client (even an admin HTTP
+   * client). When true, authoritative server-owned fields — financial values,
+   * rank / eligibility / KYC status, and placement fields — are NEVER taken
+   * from the request body. Only the server's own internal writers (Callex sync,
+   * recalculation, test seeding, migrations) may set those values.
+   */
+  clientWrite?: boolean;
+}
+
+export function upsertUser(
+  user: Partial<DbUser> & { id: string; email: string },
+  options: UpsertUserOptions = {}
+): DbUser {
   const db = getDb();
   const existing = getUserById(user.id) || getUserById(user.email);
   const canonicalId = existing?.id ?? user.id;
   if (isVirtualRootRef(canonicalId)) {
     throw new Error(`Virtual root sentinel "${canonicalId}" cannot be persisted as a user row.`);
   }
+  const trustedPlacement = options.trustedPlacementWrite === true;
+  const clientWrite = options.clientWrite === true;
+  // Server-owned fields: an HTTP client may never supply them. For a brand-new
+  // row they default to safe values; for an existing row the stored value wins.
+  const serverField = <K extends keyof DbUser>(field: K, fallback: DbUser[K]): DbUser[K] =>
+    clientWrite ? ((existing?.[field] ?? fallback) as DbUser[K]) : ((user[field] ?? existing?.[field] ?? fallback) as DbUser[K]);
   const levelNumber = user.levelNumber ?? getLevelIndexFromLevelString(user.level);
   const letter = user.levelLetter || LEVEL_COMMISSION_RATES.find(l => l.levelNumber === levelNumber)?.letter || null;
   // Global Position is an INDEPENDENT field: the member's seat in the whole TGEX
@@ -334,11 +384,53 @@ export function upsertUser(user: Partial<DbUser> & { id: string; email: string }
     throw new Error(`Invalid sponsorId "${resolvedSponsorId}" for ${canonicalId}: cycle or self-reference detected.`);
   }
 
-  let resolvedPlacementId = user.placementParentId ?? existing?.placementParentId ?? '';
-  if (wouldCreateParentCycle(canonicalId, resolvedPlacementId, 'placementParentId')) {
-    resolvedPlacementId = existing?.placementParentId && !wouldCreateParentCycle(canonicalId, existing.placementParentId, 'placementParentId')
-      ? existing.placementParentId
-      : (isVirtualRootRef(resolvedSponsorId) ? 'TGEX-ROOT-01' : resolvedSponsorId);
+  // --- Placement fields (sponsor relationship ≠ placement relationship) ---
+  // A brand-new member always enters PENDING_PLACEMENT with no structural seat.
+  // An existing member's placement is NEVER touched by a generic upsert — only
+  // `assignPlacement` (or a trusted internal writer) may change it.
+  let resolvedPlacementId = '';
+  let resolvedPlacementName = '';
+  let resolvedPlacementSide: 'left' | 'center' | 'right' = 'center';
+  let resolvedPlacementStatus: 'PENDING_PLACEMENT' | 'ACTIVE' = 'PENDING_PLACEMENT';
+  let resolvedPlacementOffset = 1;
+  let resolvedPlacementDepth: number | null = null;
+  let resolvedPlacedBy: string | null = null;
+  let resolvedPlacedAt: string | null = null;
+
+  if (existing) {
+    resolvedPlacementId = existing.placementParentId || '';
+    resolvedPlacementName = existing.placementName || '';
+    resolvedPlacementSide = existing.placementSide || 'center';
+    resolvedPlacementStatus = existing.placementStatus === 'PENDING_PLACEMENT' ? 'PENDING_PLACEMENT' : 'ACTIVE';
+    resolvedPlacementOffset = existing.placementOffset ?? 1;
+    resolvedPlacementDepth = existing.placementDepth ?? null;
+    resolvedPlacedBy = existing.placedBy ?? null;
+    resolvedPlacedAt = existing.placedAt ?? null;
+  }
+
+  if (trustedPlacement) {
+    resolvedPlacementId = user.placementParentId ?? existing?.placementParentId ?? '';
+    resolvedPlacementName = user.placementName ?? existing?.placementName ?? '';
+    resolvedPlacementSide = user.placementSide ?? existing?.placementSide ?? 'center';
+    resolvedPlacementOffset = Math.max(1, Math.floor(Number(user.placementOffset ?? existing?.placementOffset ?? 1) || 1));
+    resolvedPlacementStatus =
+      user.placementStatus === 'PENDING_PLACEMENT' || user.placementStatus === 'ACTIVE'
+        ? user.placementStatus
+        : existing?.placementStatus ?? (resolvedPlacementId ? 'ACTIVE' : 'PENDING_PLACEMENT');
+    resolvedPlacementDepth =
+      user.placementDepth !== undefined
+        ? user.placementDepth
+        : existing?.placementDepth ?? null;
+    resolvedPlacedBy = user.placedBy ?? existing?.placedBy ?? null;
+    resolvedPlacedAt = user.placedAt ?? existing?.placedAt ?? null;
+    if (wouldCreateParentCycle(canonicalId, resolvedPlacementId, 'placementParentId')) {
+      resolvedPlacementId = existing?.placementParentId && !wouldCreateParentCycle(canonicalId, existing.placementParentId, 'placementParentId')
+        ? existing.placementParentId
+        : '';
+    }
+    if (resolvedPlacementStatus === 'PENDING_PLACEMENT') {
+      resolvedPlacementDepth = null;
+    }
   }
 
   const values = {
@@ -348,51 +440,57 @@ export function upsertUser(user: Partial<DbUser> & { id: string; email: string }
     email: user.email,
     phone: user.phone ?? existing?.phone ?? '',
     country: user.country ?? existing?.country ?? '',
-    role: user.role ?? existing?.role ?? 'user',
-    is_verified: (user.isVerified ?? existing?.isVerified) ? 1 : 0,
-    referral_code: user.referralCode ?? existing?.referralCode ?? null,
+    role: serverField('role', 'user'),
+    is_verified: serverField('isVerified', false) ? 1 : 0,
+    referral_code: serverField('referralCode', undefined) ?? null,
     sponsor_id: resolvedSponsorId,
     sponsor_name: resolvedSponsorName,
     placement_parent_id: resolvedPlacementId,
-    placement_name: user.placementName ?? existing?.placementName ?? '',
-    placement_side: user.placementSide ?? existing?.placementSide ?? 'center',
-    rank_name: user.rank ?? existing?.rank ?? 'Starter',
-    level: user.level ?? existing?.level ?? '',
-    level_letter: letter,
-    level_number: levelNumber,
-    global_position: globalPosition,
-    kyc_status: user.kycStatus ?? existing?.kycStatus ?? 'not_submitted',
-    kyc_rejection_reason: user.kycRejectionReason ?? existing?.kycRejectionReason ?? null,
-    account_status: user.accountStatus ?? existing?.accountStatus ?? 'pending',
-    account_mode: user.accountMode ?? existing?.accountMode ?? 'live',
-    active_capital_usdt: user.activeCapitalUsdt ?? existing?.activeCapitalUsdt ?? 0,
-    volume_usdt: user.volumeUsdt ?? existing?.volumeUsdt ?? 0,
-    profit_usdt: user.profitUsdt ?? existing?.profitUsdt ?? 0,
-    total_earnings_usdt: user.totalEarningsUsdt ?? existing?.totalEarningsUsdt ?? 0,
-    current_month_earnings_usdt: user.currentMonthEarningsUsdt ?? existing?.currentMonthEarningsUsdt ?? 0,
-    token_balance: user.tokenBalance ?? existing?.tokenBalance ?? 0,
+    placement_name: resolvedPlacementName,
+    placement_side: resolvedPlacementSide,
+    placement_status: resolvedPlacementStatus,
+    placement_offset: resolvedPlacementOffset,
+    placement_depth: resolvedPlacementDepth,
+    placed_by: resolvedPlacedBy,
+    placed_at: resolvedPlacedAt,
+    rank_name: serverField('rank', 'Starter'),
+    level: serverField('level', ''),
+    level_letter: clientWrite ? (existing?.levelLetter ?? letter) : letter,
+    level_number: clientWrite ? (existing?.levelNumber ?? levelNumber) : levelNumber,
+    global_position: clientWrite ? (existing?.globalPosition ?? globalPosition) : globalPosition,
+    kyc_status: serverField('kycStatus', 'not_submitted'),
+    kyc_rejection_reason: serverField('kycRejectionReason', undefined) ?? null,
+    account_status: serverField('accountStatus', 'pending'),
+    account_mode: serverField('accountMode', 'live'),
+    active_capital_usdt: serverField('activeCapitalUsdt', 0),
+    volume_usdt: serverField('volumeUsdt', 0),
+    profit_usdt: serverField('profitUsdt', 0),
+    total_earnings_usdt: serverField('totalEarningsUsdt', 0),
+    current_month_earnings_usdt: serverField('currentMonthEarningsUsdt', 0),
+    token_balance: serverField('tokenBalance', 0),
     wallet_address: user.walletAddress ?? existing?.walletAddress ?? null,
     two_factor_enabled: (user.twoFactorEnabled ?? existing?.twoFactorEnabled) ? 1 : 0,
-    callex_deposits_usdt: user.callexDepositsUsdt ?? existing?.callexDepositsUsdt ?? 0,
-    callex_copy_profit_usdt: user.callexCopyProfitUsdt ?? existing?.callexCopyProfitUsdt ?? 0,
-    callex_total_balance_usdt: user.callexTotalBalanceUsdt ?? existing?.callexTotalBalanceUsdt ?? 0,
-    callex_synced_at: user.callexSyncedAt ?? existing?.callexSyncedAt ?? null,
-    callex_registered: (user.callexRegistered ?? existing?.callexRegistered) ? 1 : 0,
-    callex_cumulative_profit_usdt: user.callexCumulativeProfitUsdt ?? existing?.callexCumulativeProfitUsdt ?? 0,
-    callex_week_profit_usdt: user.callexWeekProfitUsdt ?? existing?.callexWeekProfitUsdt ?? 0,
-    callex_prev_cumulative_usdt: user.callexPrevCumulativeUsdt ?? existing?.callexPrevCumulativeUsdt ?? 0,
-    callex_last_period_key: user.callexLastPeriodKey ?? existing?.callexLastPeriodKey ?? null,
-    callex_week_key: user.callexWeekKey ?? existing?.callexWeekKey ?? null,
-    callex_weekly_profit_usdt: user.callexWeeklyProfitUsdt ?? existing?.callexWeeklyProfitUsdt ?? 0,
-    callex_sync_status: user.callexSyncStatus ?? existing?.callexSyncStatus ?? null,
-    callex_pending_review_profit_usdt: user.callexPendingReviewProfitUsdt ?? existing?.callexPendingReviewProfitUsdt ?? 0,
+    callex_deposits_usdt: serverField('callexDepositsUsdt', 0),
+    callex_copy_profit_usdt: serverField('callexCopyProfitUsdt', 0),
+    callex_total_balance_usdt: serverField('callexTotalBalanceUsdt', 0),
+    callex_synced_at: serverField('callexSyncedAt', undefined) ?? null,
+    callex_registered: serverField('callexRegistered', false) ? 1 : 0,
+    callex_cumulative_profit_usdt: serverField('callexCumulativeProfitUsdt', 0),
+    callex_week_profit_usdt: serverField('callexWeekProfitUsdt', 0),
+    callex_prev_cumulative_usdt: serverField('callexPrevCumulativeUsdt', 0),
+    callex_last_period_key: serverField('callexLastPeriodKey', null) ?? null,
+    callex_week_key: serverField('callexWeekKey', null) ?? null,
+    callex_weekly_profit_usdt: serverField('callexWeeklyProfitUsdt', 0),
+    callex_sync_status: serverField('callexSyncStatus', null) ?? null,
+    callex_pending_review_profit_usdt: serverField('callexPendingReviewProfitUsdt', 0),
     registration_date: user.registrationDate ?? existing?.registrationDate ?? new Date().toISOString(),
     last_login: user.lastLogin ?? existing?.lastLogin ?? ''
   };
 
   db.prepare(
     `INSERT INTO users (id, full_name, username, email, phone, country, role, is_verified, referral_code,
-      sponsor_id, sponsor_name, placement_parent_id, placement_name, placement_side, rank_name, level, level_letter,
+      sponsor_id, sponsor_name, placement_parent_id, placement_name, placement_side,
+      placement_status, placement_offset, placement_depth, placed_by, placed_at, rank_name, level, level_letter,
       level_number, global_position, kyc_status, kyc_rejection_reason, account_status, account_mode, active_capital_usdt, volume_usdt,
       profit_usdt, total_earnings_usdt, current_month_earnings_usdt, token_balance, wallet_address, two_factor_enabled,
       callex_deposits_usdt, callex_copy_profit_usdt, callex_total_balance_usdt, callex_synced_at, callex_registered,
@@ -401,7 +499,8 @@ export function upsertUser(user: Partial<DbUser> & { id: string; email: string }
       callex_sync_status, callex_pending_review_profit_usdt,
       registration_date, last_login)
     VALUES (@id, @full_name, @username, @email, @phone, @country, @role, @is_verified, @referral_code,
-      @sponsor_id, @sponsor_name, @placement_parent_id, @placement_name, @placement_side, @rank_name, @level, @level_letter,
+      @sponsor_id, @sponsor_name, @placement_parent_id, @placement_name, @placement_side,
+      @placement_status, @placement_offset, @placement_depth, @placed_by, @placed_at, @rank_name, @level, @level_letter,
       @level_number, @global_position, @kyc_status, @kyc_rejection_reason, @account_status, @account_mode, @active_capital_usdt, @volume_usdt,
       @profit_usdt, @total_earnings_usdt, @current_month_earnings_usdt, @token_balance, @wallet_address, @two_factor_enabled,
       @callex_deposits_usdt, @callex_copy_profit_usdt, @callex_total_balance_usdt, @callex_synced_at, @callex_registered,
@@ -413,7 +512,10 @@ export function upsertUser(user: Partial<DbUser> & { id: string; email: string }
       full_name=excluded.full_name, username=excluded.username, email=excluded.email, phone=excluded.phone,
       country=excluded.country, role=excluded.role, is_verified=excluded.is_verified, referral_code=excluded.referral_code,
       sponsor_id=excluded.sponsor_id, sponsor_name=excluded.sponsor_name, placement_parent_id=excluded.placement_parent_id,
-      placement_name=excluded.placement_name, placement_side=excluded.placement_side, rank_name=excluded.rank_name,
+      placement_name=excluded.placement_name, placement_side=excluded.placement_side,
+      placement_status=excluded.placement_status, placement_offset=excluded.placement_offset,
+      placement_depth=excluded.placement_depth, placed_by=excluded.placed_by, placed_at=excluded.placed_at,
+      rank_name=excluded.rank_name,
       level=excluded.level, level_letter=excluded.level_letter, level_number=excluded.level_number,
       global_position=excluded.global_position,
       kyc_status=excluded.kyc_status, kyc_rejection_reason=excluded.kyc_rejection_reason,
@@ -431,13 +533,54 @@ export function upsertUser(user: Partial<DbUser> & { id: string; email: string }
       registration_date=excluded.registration_date, last_login=excluded.last_login, updated_at=datetime('now')`
   ).run(values);
 
+  if (trustedPlacement) {
+    syncPlacementDerived(canonicalId);
+  }
+
   return getUserById(canonicalId)!;
 }
 
-export function bulkUpsertUsers(users: any[]): number {
+/**
+ * Recomputes `placement_depth` from the live placement chain and refreshes the
+ * derived `placement_closure` rows for one member. Pending members keep a NULL
+ * depth and own no closure rows.
+ */
+export function syncPlacementDerived(userId: string): void {
+  const db = getDb();
+  const all = getAllUsers();
+  const target = all.find(u => u.id === userId);
+  if (!target) return;
+  const refs = all.map(u => ({
+    id: u.id,
+    placementParentId: u.placementParentId || '',
+    placementOffset: placementOffsetOf(u),
+    placementStatus: u.placementStatus || PLACEMENT_STATUS.ACTIVE
+  }));
+  const depths = computePlacementDepths(refs);
+  const tx = db.transaction(() => {
+    if ((target.placementStatus || PLACEMENT_STATUS.ACTIVE) === PLACEMENT_STATUS.PENDING) {
+      db.prepare('UPDATE users SET placement_depth = NULL WHERE id = ?').run(userId);
+      db.prepare('DELETE FROM placement_closure WHERE descendant_id = ? OR ancestor_id = ?').run(userId, userId);
+      return;
+    }
+    db.prepare('UPDATE users SET placement_depth = ? WHERE id = ?').run(depths.get(userId) ?? 0, userId);
+    db.prepare('DELETE FROM placement_closure WHERE descendant_id = ?').run(userId);
+    db.prepare('INSERT OR REPLACE INTO placement_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)').run(userId, userId);
+    for (const a of getPlacementAncestors(refs, userId, 1_000_000, { includePending: false })) {
+      db.prepare('INSERT OR REPLACE INTO placement_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, ?)').run(
+        a.ancestor.id,
+        userId,
+        a.level
+      );
+    }
+  });
+  tx();
+}
+
+export function bulkUpsertUsers(users: any[], options: UpsertUserOptions = {}): number {
   const db = getDb();
   const tx = db.transaction(() => {
-    for (const u of users) upsertUser(u);
+    for (const u of users) upsertUser(u, options);
   });
   tx();
   return users.length;
@@ -587,10 +730,22 @@ export function recordRankApproval(
 // (KYC applications, support tickets, CMS, SEO, Blog, admin
 // registries). Keeps the exact frontend JSON shape.
 // ------------------------------------------------------------
+/**
+ * Document keys that must NEVER be readable or writable through the generic
+ * document store. `user_credentials` is the deprecated plaintext-password
+ * document (S-2); `auth_session*` rows hold browser login sessions. Passwords
+ * live exclusively in the `user_credentials` SQL table as scrypt hashes.
+ */
+export function isProtectedDocumentKey(key: string): boolean {
+  const k = String(key || '').toLowerCase();
+  return k === LEGACY_CREDENTIALS_DOC_KEY || k.startsWith('auth_session') || k.startsWith('user_credential');
+}
+
 export function getAllDocuments(): Record<string, any> {
   const rows = getDb().prepare('SELECT doc_key, doc_value FROM documents').all() as any[];
   const out: Record<string, any> = {};
   for (const r of rows) {
+    if (isProtectedDocumentKey(r.doc_key)) continue;
     try {
       out[r.doc_key] = r.doc_value ? JSON.parse(r.doc_value) : null;
     } catch {
@@ -601,7 +756,7 @@ export function getAllDocuments(): Record<string, any> {
 }
 
 export function putDocument(key: string, value: any): void {
-  if (!key) return;
+  if (!key || isProtectedDocumentKey(key)) return;
   getDb().prepare(
     `INSERT INTO documents (doc_key, doc_value, updated_at) VALUES (?, ?, datetime('now'))
      ON CONFLICT(doc_key) DO UPDATE SET doc_value=excluded.doc_value, updated_at=datetime('now')`
@@ -656,6 +811,82 @@ function getDirectReferrals(users: DbUser[], userId: string): DbUser[] {
 }
 
 // ------------------------------------------------------------
+// Platform settings — the persisted MatrixPolicy lives here so the server
+// and the browser cache evaluate the exact same commission interpretation.
+// ------------------------------------------------------------
+export function getPlatformSettings(): Record<string, string> {
+  const rows = getDb().prepare('SELECT setting_key, setting_value FROM platform_settings').all() as any[];
+  const out: Record<string, string> = {};
+  for (const r of rows) out[r.setting_key] = r.setting_value ?? '';
+  return out;
+}
+
+export function setPlatformSetting(key: string, value: string): void {
+  getDb().prepare(
+    `INSERT INTO platform_settings (setting_key, setting_value, updated_at) VALUES (?, ?, datetime('now'))
+     ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = datetime('now')`
+  ).run(key, String(value));
+}
+
+export function getMatrixPolicy(): MatrixPolicy {
+  const settings = getPlatformSettings();
+  const hasAny = Object.values(MATRIX_POLICY_SETTING_KEYS).some(k => settings[k] !== undefined && settings[k] !== '');
+  if (!hasAny) return normalizeMatrixPolicy(DEFAULT_PLATFORM_MATRIX_POLICY);
+  return matrixPolicyFromSettings(settings);
+}
+
+export function setMatrixPolicy(policy: Partial<MatrixPolicy>): MatrixPolicy {
+  const next = normalizeMatrixPolicy({ ...getMatrixPolicy(), ...policy });
+  const tx = getDb().transaction(() => {
+    for (const [k, v] of Object.entries(matrixPolicyToSettings(next))) setPlatformSetting(k, v);
+  });
+  tx();
+  return next;
+}
+
+// ------------------------------------------------------------
+// Settlement period finalization — a finalized period is never rewritten.
+// ------------------------------------------------------------
+export interface CommissionPeriodRow {
+  periodKey: string;
+  status: 'open' | 'finalized';
+  finalizedAt?: string;
+  finalizedBy?: string;
+  note?: string;
+}
+
+function rowToPeriod(row: any): CommissionPeriodRow {
+  return {
+    periodKey: row.period_key,
+    status: row.status === 'finalized' ? 'finalized' : 'open',
+    finalizedAt: row.finalized_at || undefined,
+    finalizedBy: row.finalized_by || undefined,
+    note: row.note || undefined
+  };
+}
+
+export function getCommissionPeriod(periodKey: string): CommissionPeriodRow {
+  const row = getDb().prepare('SELECT * FROM commission_periods WHERE period_key = ?').get(periodKey) as any;
+  return row ? rowToPeriod(row) : { periodKey, status: 'open' };
+}
+
+export function listCommissionPeriods(): CommissionPeriodRow[] {
+  return (getDb().prepare('SELECT * FROM commission_periods ORDER BY period_key DESC').all() as any[]).map(rowToPeriod);
+}
+
+export function finalizeCommissionPeriod(periodKey: string, actor: string, note?: string): CommissionPeriodRow {
+  const key = String(periodKey || '').trim();
+  if (!/^\d{4}-\d{2}$/.test(key)) throw new Error('periodKey must be a monthly key (YYYY-MM)');
+  getDb().prepare(
+    `INSERT INTO commission_periods (period_key, status, finalized_at, finalized_by, note, updated_at)
+     VALUES (?, 'finalized', datetime('now'), ?, ?, datetime('now'))
+     ON CONFLICT(period_key) DO UPDATE SET status='finalized', finalized_at=datetime('now'),
+       finalized_by=excluded.finalized_by, note=excluded.note, updated_at=datetime('now')`
+  ).run(key, actor || 'admin', note ?? null);
+  return getCommissionPeriod(key);
+}
+
+// ------------------------------------------------------------
 // 20-level engine — thin adapter over the shared, pure commission engine
 // (src/services/db/commissionEngine.ts). All contractual mathematics live
 // there so the browser and the server can never diverge again.
@@ -670,7 +901,8 @@ function buildEngineConfig(users: DbUser[] = getAllUsers()): EngineConfig {
       req: l.req
     })),
     overrides: getRankOverrides(),
-    approvalRecords: getRankApprovalRecords()
+    approvalRecords: getRankApprovalRecords(),
+    matrixPolicy: getMatrixPolicy()
   });
 }
 
@@ -688,13 +920,30 @@ export function getRelative20LevelsForUser(rootUserId: string): Relative20Levels
   return computeUserNetwork(rootUser, users, buildEngineConfig(users));
 }
 
+export interface RecalculateResult {
+  periodKey: string;
+  skipped: boolean;
+  reason?: 'PERIOD_FINALIZED';
+  basis?: MatrixPolicy['basis'];
+}
+
 /** Recomputes 20-level + direct-sponsor + leadership-pool commissions for EVERY user and writes the ledger. */
-export function recalculateAllNetworkEarnings(periodKeyOverride?: string): void {
+export function recalculateAllNetworkEarnings(periodKeyOverride?: string): RecalculateResult {
   const db = getDb();
   const users = getAllUsers();
   const periodKey = periodKeyOverride || settlementPeriodKey();
+
+  // Finalized periods are immutable: never silently delete/recreate their rows.
+  const period = getCommissionPeriod(periodKey);
+  if (period.status === 'finalized') {
+    return { periodKey, skipped: true, reason: 'PERIOD_FINALIZED' };
+  }
+
   const config = buildEngineConfig(users);
   const result = computeSystemCommissions(users, config);
+  const policy = normalizeMatrixPolicy(config.matrixPolicy ?? LEGACY_MATRIX_POLICY);
+  const depthById = new Map<string, number | null>();
+  for (const u of users) depthById.set(u.id, u.placementDepth ?? null);
 
   const tx = db.transaction(() => {
     // Idempotency: only THIS period's ENGINE-GENERATED rows are replaced, inside
@@ -704,39 +953,620 @@ export function recalculateAllNetworkEarnings(periodKeyOverride?: string): void 
     db.prepare("DELETE FROM commission_ledger WHERE period_key = ? AND origin = 'engine'").run(periodKey);
     const insertLedger = db.prepare(
       `INSERT INTO commission_ledger (beneficiary_id, source_user_id, source_type, level_letter, level_number,
-        base_profit_usdt, rate_percent, amount_usdt, period_key, status, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'engine')`
+        base_profit_usdt, rate_percent, amount_usdt, period_key, status, origin,
+        idempotency_key, basis, placement_depth)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'engine', ?, ?, ?)`
     );
     const updateEarnings = db.prepare(
       'UPDATE users SET total_earnings_usdt = ?, current_month_earnings_usdt = ?, updated_at = datetime(\'now\') WHERE id = ?'
     );
+    const idemKey = (beneficiaryId: string, sourceType: string, sourceUserId: string, levelNumber: number | null) =>
+      `${periodKey}|${beneficiaryId}|${sourceType}|${sourceUserId || '-'}|${levelNumber ?? 0}`;
 
     for (const u of users) {
       const c = result.users.get(u.id);
       if (!c) continue;
+      const depth = depthById.get(u.id) ?? null;
 
       // Matrix (network) levels — one ledger row per level with commission.
       for (const lvl of c.network.levels) {
         if (lvl.commissionEarnedUsdt > 0) {
-          insertLedger.run(u.id, '', 'level_commission', lvl.letter, lvl.levelNumber, lvl.networkProfitUsdt, lvl.commissionRatePercent, lvl.commissionEarnedUsdt, periodKey);
+          insertLedger.run(
+            u.id, '', 'level_commission', lvl.letter, lvl.levelNumber, lvl.networkProfitUsdt, lvl.commissionRatePercent,
+            lvl.commissionEarnedUsdt, periodKey,
+            idemKey(u.id, 'level_commission', '', lvl.levelNumber), policy.basis, depth
+          );
         }
       }
 
       // Direct referral commission — one ledger row per eligible direct source.
       for (const d of c.directSources) {
-        insertLedger.run(u.id, d.sourceUserId, 'direct_referral', null, null, d.baseProfitUsdt, config.directPercent ?? DIRECT_REFERRAL_BONUS_PERCENT, d.amountUsdt, periodKey);
+        insertLedger.run(
+          u.id, d.sourceUserId, 'direct_referral', null, null, d.baseProfitUsdt,
+          config.directPercent ?? DIRECT_REFERRAL_BONUS_PERCENT, d.amountUsdt, periodKey,
+          idemKey(u.id, 'direct_referral', d.sourceUserId, null), policy.basis, depth
+        );
       }
 
       // Leadership & performance pool allocation.
       if (c.leadershipPoolUsdt > 0) {
-        insertLedger.run(u.id, '', 'leadership_pool', null, null, result.totalEligibleProfitUsdt, config.leadershipPoolPercent ?? LEADERSHIP_POOL_BONUS_PERCENT, c.leadershipPoolUsdt, periodKey);
+        insertLedger.run(
+          u.id, '', 'leadership_pool', null, null, result.totalEligibleProfitUsdt,
+          config.leadershipPoolPercent ?? LEADERSHIP_POOL_BONUS_PERCENT, c.leadershipPoolUsdt, periodKey,
+          idemKey(u.id, 'leadership_pool', '', null), policy.basis, depth
+        );
       }
 
       updateEarnings.run(c.totalCommissionUsdt, c.totalCommissionUsdt, u.id);
     }
   });
   tx();
+  return { periodKey, skipped: false, basis: policy.basis };
 }
+
+// ============================================================
+// Positioning operations (server-authoritative)
+// ============================================================
+
+export interface PositioningRuleRow {
+  id: string;
+  rankId: string | null;
+  colorKey: string | null;
+  maxPlacementDepth: number;
+  maxGlobalDepth: number | null;
+  maxDirectPlacements: number | null;
+  isActive: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
+function rowToRule(r: any): PositioningRuleRow {
+  return {
+    id: r.id,
+    rankId: r.rank_id || null,
+    colorKey: r.color_key || null,
+    maxPlacementDepth: Number(r.max_placement_depth),
+    maxGlobalDepth: r.max_global_depth === null || r.max_global_depth === undefined ? null : Number(r.max_global_depth),
+    maxDirectPlacements: r.max_direct_placements === null || r.max_direct_placements === undefined ? null : Number(r.max_direct_placements),
+    isActive: Boolean(r.is_active),
+    updatedBy: r.updated_by || undefined,
+    updatedAt: r.updated_at || undefined
+  };
+}
+
+export function listPositioningRules(): PositioningRuleRow[] {
+  return (getDb().prepare('SELECT * FROM positioning_rules ORDER BY rank_id, color_key, id').all() as any[]).map(rowToRule);
+}
+
+export function getPositioningRule(id: string): PositioningRuleRow | null {
+  if (!id) return null;
+  const row = getDb().prepare('SELECT * FROM positioning_rules WHERE id = ?').get(id) as any;
+  return row ? rowToRule(row) : null;
+}
+
+export function upsertPositioningRule(
+  input: Partial<PositioningRuleRow> & { maxPlacementDepth: number },
+  actor: string
+): PositioningRuleRow {
+  const maxDepth = Math.floor(Number(input.maxPlacementDepth));
+  if (!Number.isFinite(maxDepth) || maxDepth < 1 || maxDepth > 10_000) {
+    throw new Error('maxPlacementDepth must be an integer between 1 and 10000');
+  }
+  const rankId = input.rankId ? String(input.rankId).trim() : null;
+  const colorKey = input.colorKey ? String(input.colorKey).trim() : null;
+  if (!rankId && !colorKey) throw new Error('A positioning rule needs a rankId and/or a colorKey');
+  const maxGlobal =
+    input.maxGlobalDepth === null || input.maxGlobalDepth === undefined || (input.maxGlobalDepth as any) === ''
+      ? null
+      : Math.floor(Number(input.maxGlobalDepth));
+  if (maxGlobal !== null && (!Number.isFinite(maxGlobal) || maxGlobal < 1)) {
+    throw new Error('maxGlobalDepth must be a positive integer or null');
+  }
+  const maxDirect =
+    input.maxDirectPlacements === null || input.maxDirectPlacements === undefined || (input.maxDirectPlacements as any) === ''
+      ? null
+      : Math.floor(Number(input.maxDirectPlacements));
+  if (maxDirect !== null && (!Number.isFinite(maxDirect) || maxDirect < 1)) {
+    throw new Error('maxDirectPlacements must be a positive integer or null');
+  }
+  const id = input.id && String(input.id).trim() ? String(input.id).trim() : `rule_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  getDb().prepare(
+    `INSERT INTO positioning_rules (id, rank_id, color_key, max_placement_depth, max_global_depth, max_direct_placements, is_active, updated_by, updated_at)
+     VALUES (@id, @rank_id, @color_key, @max_placement_depth, @max_global_depth, @max_direct_placements, @is_active, @updated_by, datetime('now'))
+     ON CONFLICT(id) DO UPDATE SET
+       rank_id=excluded.rank_id, color_key=excluded.color_key, max_placement_depth=excluded.max_placement_depth,
+       max_global_depth=excluded.max_global_depth, max_direct_placements=excluded.max_direct_placements,
+       is_active=excluded.is_active, updated_by=excluded.updated_by, updated_at=datetime('now')`
+  ).run({
+    id,
+    rank_id: rankId,
+    color_key: colorKey,
+    max_placement_depth: maxDepth,
+    max_global_depth: maxGlobal,
+    max_direct_placements: maxDirect,
+    is_active: input.isActive === false ? 0 : 1,
+    updated_by: actor || 'admin'
+  });
+  return getPositioningRule(id)!;
+}
+
+export function deletePositioningRule(id: string): boolean {
+  const res = getDb().prepare('DELETE FROM positioning_rules WHERE id = ?').run(id);
+  return Number(res.changes) > 0;
+}
+
+export interface ResolvedPositioningRule {
+  rule: PositioningRuleRow | null;
+  source: 'rank' | 'color' | 'none';
+  rankId: string;
+  colorKey: string | null;
+  maxPlacementDepth: number | null;
+  maxGlobalDepth: number | null;
+  maxDirectPlacements: number | null;
+}
+
+/**
+ * Resolves the active placement rule for a member: rank-specific rule first,
+ * then a colour-keyed rule (ranks.badge_color — currently NULL for every rank
+ * in the seed, so colour rules stay dormant until the owner defines colours).
+ * No rule => null (placement is then refused: fail-closed, never guessed).
+ */
+export function resolvePositioningRuleForUser(
+  user: DbUser,
+  rules: PositioningRuleRow[] = listPositioningRules()
+): ResolvedPositioningRule {
+  const overrides = getRankOverrides();
+  const override = overrides[(user.id || '').toLowerCase()] || overrides[(user.email || '').toLowerCase()];
+  const rankId = resolveRankTier(user.rank, override);
+  let colorKey: string | null = null;
+  try {
+    const row = getDb().prepare('SELECT badge_color FROM ranks WHERE id = ?').get(rankId) as any;
+    colorKey = row?.badge_color || null;
+  } catch {
+    colorKey = null;
+  }
+  const active = rules.filter(r => r.isActive);
+  const byRank = active.find(r => r.rankId && r.rankId.toLowerCase() === rankId.toLowerCase());
+  if (byRank) {
+    return {
+      rule: byRank,
+      source: 'rank',
+      rankId,
+      colorKey,
+      maxPlacementDepth: byRank.maxPlacementDepth,
+      maxGlobalDepth: byRank.maxGlobalDepth,
+      maxDirectPlacements: byRank.maxDirectPlacements
+    };
+  }
+  const byColor = colorKey
+    ? active.find(r => r.colorKey && r.colorKey.toLowerCase() === colorKey!.toLowerCase())
+    : undefined;
+  if (byColor) {
+    return {
+      rule: byColor,
+      source: 'color',
+      rankId,
+      colorKey,
+      maxPlacementDepth: byColor.maxPlacementDepth,
+      maxGlobalDepth: byColor.maxGlobalDepth,
+      maxDirectPlacements: byColor.maxDirectPlacements
+    };
+  }
+  return { rule: null, source: 'none', rankId, colorKey, maxPlacementDepth: null, maxGlobalDepth: null, maxDirectPlacements: null };
+}
+
+export interface PlacementHistoryRow {
+  id: string;
+  userId: string;
+  action: string;
+  sponsorId: string | null;
+  previousParentId: string | null;
+  newParentId: string | null;
+  previousDepth: number | null;
+  newDepth: number | null;
+  placementOffset: number | null;
+  localLevel: number | null;
+  actorId: string;
+  actorRole: string;
+  reason: string | null;
+  requestId: string | null;
+  createdAt: string;
+}
+
+function rowToHistory(r: any): PlacementHistoryRow {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    action: r.action,
+    sponsorId: r.sponsor_id || null,
+    previousParentId: r.previous_parent_id || null,
+    newParentId: r.new_parent_id || null,
+    previousDepth: r.previous_depth === null || r.previous_depth === undefined ? null : Number(r.previous_depth),
+    newDepth: r.new_depth === null || r.new_depth === undefined ? null : Number(r.new_depth),
+    placementOffset: r.placement_offset === null || r.placement_offset === undefined ? null : Number(r.placement_offset),
+    localLevel: r.local_level === null || r.local_level === undefined ? null : Number(r.local_level),
+    actorId: r.actor_id,
+    actorRole: r.actor_role,
+    reason: r.reason || null,
+    requestId: r.request_id || null,
+    createdAt: r.created_at
+  };
+}
+
+/** Append-only audit trail. Newest first. */
+export function getPlacementHistory(userId?: string, limit: number = 200): PlacementHistoryRow[] {
+  const db = getDb();
+  const lim = Math.max(1, Math.min(1000, Math.floor(limit) || 200));
+  const rows = userId
+    ? (db.prepare('SELECT * FROM placement_history WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?').all(userId, lim) as any[])
+    : (db.prepare('SELECT * FROM placement_history ORDER BY created_at DESC, rowid DESC LIMIT ?').all(lim) as any[]);
+  return rows.map(rowToHistory);
+}
+
+/** Members waiting for their sponsor to pick a seat (optionally scoped to one sponsor). */
+export function getPendingPlacements(sponsorId?: string): DbUser[] {
+  const pending = getAllUsers().filter(u => u.placementStatus === PLACEMENT_STATUS.PENDING);
+  if (!sponsorId) return pending;
+  const clean = cleanKey(sponsorId);
+  return pending.filter(
+    u => u.sponsorId && (u.sponsorId.toLowerCase() === sponsorId.toLowerCase() || cleanKey(u.sponsorId) === clean)
+  );
+}
+
+export interface AssignPlacementInput {
+  actorId: string;
+  actorRole: 'sponsor' | 'admin';
+  targetUserId: string;
+  /** Placement parent; defaults to the sponsor themselves ("under self"). */
+  parentId?: string;
+  /** Local level of the target relative to the parent (= weighted placementOffset, >= 1). */
+  level?: number;
+  requestId: string;
+  reason?: string;
+  /** Admin override: bypasses rule limits and (if policy allows) reassigns an ACTIVE member. */
+  override?: boolean;
+}
+
+export interface AssignPlacementOutcome {
+  ok: boolean;
+  status: number;
+  code?: string;
+  message?: string;
+  idempotentReplay?: boolean;
+  user?: DbUser;
+  historyId?: string;
+  placement?: { parentId: string; level: number; depth: number; label: string };
+}
+
+function isReassignEnabled(): boolean {
+  const settings = getPlatformSettings();
+  return settings.PLACEMENT_REASSIGN_ENABLED === '1';
+}
+
+export function assignPlacement(input: AssignPlacementInput): AssignPlacementOutcome {
+  const db = getDb();
+  const requestId = String(input.requestId || '').trim();
+  if (!requestId || requestId.length > 128) {
+    return { ok: false, status: 400, code: 'REQUEST_ID_REQUIRED', message: 'requestId is required (max 128 chars)' };
+  }
+
+  const target = getUserById(input.targetUserId);
+  if (!target) {
+    return { ok: false, status: 404, code: 'USER_NOT_FOUND', message: 'Target user was not found' };
+  }
+
+  // Idempotent replay: ONLY the same authenticated actor AND the same target
+  // may receive the stored outcome. A different actor or target must never see
+  // another request's result (S-3 cross-actor replay).
+  const prev = db.prepare('SELECT * FROM placement_requests WHERE request_id = ?').get(requestId) as any;
+  if (prev) {
+    const sameActor = String(prev.actor_id || '').toLowerCase() === String(input.actorId || '').toLowerCase();
+    const sameTarget = String(prev.target_user_id || '').toLowerCase() === target.id.toLowerCase();
+    if (!sameActor || !sameTarget) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'REQUEST_ACTOR_MISMATCH',
+        message: 'This requestId belongs to a different actor or target user'
+      };
+    }
+    try {
+      const parsed = JSON.parse(prev.response_json || '{}') as AssignPlacementOutcome;
+      return { ...parsed, idempotentReplay: true };
+    } catch {
+      return { ok: false, status: 500, code: 'REQUEST_REPLAY_CORRUPT', message: 'Stored request outcome is unreadable' };
+    }
+  }
+
+  const recordRejection = (
+    status: number,
+    code: string,
+    message: string,
+    extra?: { parentId?: string; level?: number }
+  ): AssignPlacementOutcome => {
+    const outcome: AssignPlacementOutcome = { ok: false, status, code, message };
+    try {
+      const tx = db.transaction(() => {
+        db.prepare(
+          `INSERT INTO placement_history (id, user_id, action, sponsor_id, previous_parent_id, new_parent_id,
+             previous_depth, new_depth, placement_offset, local_level, actor_id, actor_role, reason, request_id)
+           VALUES (?, ?, 'REJECTED_ATTEMPT', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)`
+        ).run(
+          `ph_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          target.id,
+          target.sponsorId || null,
+          target.placementParentId || null,
+          extra?.parentId || input.parentId || input.actorId || null,
+          target.placementDepth ?? null,
+          extra?.level ?? (Number.isFinite(Number(input.level)) ? Math.floor(Number(input.level)) : null),
+          extra?.level ?? null,
+          input.actorId,
+          input.actorRole,
+          `${code}: ${message}`.slice(0, 500),
+          requestId
+        );
+        db.prepare(
+          `INSERT INTO placement_requests (request_id, actor_id, target_user_id, action, status, http_status, response_json)
+           VALUES (?, ?, ?, 'REJECTED_ATTEMPT', 'rejected', ?, ?)`
+        ).run(requestId, input.actorId, target.id, status, JSON.stringify(outcome));
+      });
+      tx();
+    } catch {
+      // Audit of a rejected attempt must never mask the real rejection reason.
+    }
+    return outcome;
+  };
+
+  const isAdminOverride = input.actorRole === 'admin' && input.override === true;
+
+  // --- Authorization ---
+  if (!isAdminOverride) {
+    if (input.actorRole !== 'sponsor') {
+      return recordRejection(403, 'NOT_AUTHORIZED', 'Only the sponsor or an authorized administrator may assign placement');
+    }
+    const actorIsSponsor = !!target.sponsorId && cleanKey(target.sponsorId) === cleanKey(input.actorId);
+    if (!actorIsSponsor) {
+      return recordRejection(403, 'NOT_THE_SPONSOR', 'Only the direct sponsor of this member may assign their placement');
+    }
+  }
+
+  // --- Target state ---
+  const targetStatus: PlacementStatus = target.placementStatus === PLACEMENT_STATUS.PENDING ? PLACEMENT_STATUS.PENDING : PLACEMENT_STATUS.ACTIVE;
+  const isReplacement = targetStatus !== PLACEMENT_STATUS.PENDING;
+  if (isReplacement) {
+    if (!isAdminOverride) {
+      return recordRejection(409, 'ALREADY_PLACED', 'This member already has a finalized placement');
+    }
+    if (!isReassignEnabled()) {
+      return recordRejection(409, 'REASSIGN_DISABLED', 'Changing a finalized placement is disabled by policy (PLACEMENT_REASSIGN_ENABLED=0)');
+    }
+    const descendants = db
+      .prepare('SELECT COUNT(*) AS c FROM placement_closure WHERE ancestor_id = ? AND descendant_id <> ?')
+      .get(target.id, target.id) as { c: number };
+    if (Number(descendants.c) > 0) {
+      return recordRejection(409, 'NOT_A_LEAF', 'A member with descendants cannot be moved (only leaves may be reassigned)');
+    }
+  }
+
+  // --- Parent ---
+  // Sponsor default: place under themselves ("under self").
+  // Admin override default: place under the target's sponsor (explicit parentId preferred).
+  const defaultParentRef = input.actorRole === 'admin' ? target.sponsorId || '' : input.actorId;
+  const parentRef = input.parentId && String(input.parentId).trim() ? String(input.parentId).trim() : defaultParentRef;
+  const parent = getUserById(parentRef);
+  if (!parent) {
+    return recordRejection(422, 'PARENT_NOT_FOUND', `Placement parent "${parentRef}" does not exist`);
+  }
+  if (parent.id === target.id) {
+    return recordRejection(422, 'CYCLE', 'A member cannot be placed under themselves');
+  }
+  if (parent.placementStatus === PLACEMENT_STATUS.PENDING) {
+    return recordRejection(422, 'PARENT_NOT_ACTIVE', 'The placement parent is itself still pending placement');
+  }
+  if (!isAdminOverride && parent.id !== input.actorId) {
+    const ancestorRow = db
+      .prepare('SELECT 1 AS ok FROM placement_closure WHERE ancestor_id = ? AND descendant_id = ?')
+      .get(input.actorId, parent.id) as any;
+    if (!ancestorRow) {
+      return recordRejection(403, 'PARENT_NOT_IN_SPONSOR_NETWORK', 'The sponsor may only place referrals inside their own placement network');
+    }
+  }
+  if (isReplacement) {
+    const wouldCycle = db
+      .prepare('SELECT 1 AS ok FROM placement_closure WHERE ancestor_id = ? AND descendant_id = ?')
+      .get(target.id, parent.id) as any;
+    if (wouldCycle) {
+      return recordRejection(422, 'CYCLE', 'This placement would create a cycle (parent is a descendant of the target)');
+    }
+  }
+
+  // --- Level / offset ---
+  const rawLevel = input.level === undefined || input.level === null ? 1 : Number(input.level);
+  if (!Number.isFinite(rawLevel) || Math.floor(rawLevel) !== rawLevel || rawLevel < 1 || rawLevel > 10_000) {
+    return recordRejection(422, 'INVALID_LEVEL', 'level must be a positive integer (>= 1)', { parentId: parent.id });
+  }
+  const level = Math.floor(rawLevel);
+
+  // --- Positioning rules (rank / colour) — fail closed when no rule is configured ---
+  if (!isAdminOverride) {
+    const actor = getUserById(input.actorId);
+    if (!actor) {
+      return recordRejection(403, 'NOT_AUTHORIZED', 'Acting sponsor account was not found');
+    }
+    const resolved = resolvePositioningRuleForUser(actor);
+    if (!resolved.rule) {
+      return recordRejection(
+        403,
+        'NO_ACTIVE_POSITIONING_RULE',
+        `No active positioning rule is configured for rank "${resolved.rankId}" — ask an administrator to define positioning_rules first`,
+        { parentId: parent.id, level }
+      );
+    }
+    if (level > resolved.maxPlacementDepth!) {
+      return recordRejection(
+        422,
+        'PLACEMENT_DEPTH_EXCEEDS_RULE',
+        `Level ${level} exceeds the maximum placement depth (${resolved.maxPlacementDepth}) for rank ${resolved.rankId}`,
+        { parentId: parent.id, level }
+      );
+    }
+    if (resolved.maxGlobalDepth !== null && resolved.maxGlobalDepth !== undefined) {
+      const parentDepthPreview = parent.placementDepth ?? 0;
+      if (parentDepthPreview + level > resolved.maxGlobalDepth) {
+        return recordRejection(
+          422,
+          'GLOBAL_DEPTH_EXCEEDS_RULE',
+          `Resulting global depth ${parentDepthPreview + level} exceeds maxGlobalDepth ${resolved.maxGlobalDepth}`,
+          { parentId: parent.id, level }
+        );
+      }
+    }
+    if (resolved.maxDirectPlacements !== null && resolved.maxDirectPlacements !== undefined) {
+      const childCount = db
+        .prepare("SELECT COUNT(*) AS c FROM users WHERE placement_parent_id = ? AND placement_status = 'ACTIVE' AND id <> ?")
+        .get(parent.id, parent.id) as { c: number };
+      if (Number(childCount.c) >= resolved.maxDirectPlacements) {
+        return recordRejection(
+          422,
+          'PARENT_CAPACITY_REACHED',
+          `Placement parent ${parent.id} already holds the maximum of ${resolved.maxDirectPlacements} direct placements`,
+          { parentId: parent.id, level }
+        );
+      }
+    }
+  }
+
+  // --- Depth calculation (weighted: parent depth + level) ---
+  const parentDepth = (() => {
+    if (typeof parent.placementDepth === 'number') return parent.placementDepth;
+    const all = getAllUsers();
+    const refs = all.map(u => ({
+      id: u.id,
+      placementParentId: u.placementParentId || '',
+      placementOffset: placementOffsetOf(u),
+      placementStatus: u.placementStatus || PLACEMENT_STATUS.ACTIVE
+    }));
+    return computePlacementDepths(refs).get(parent.id) ?? 0;
+  })();
+  const newDepth = parentDepth + level;
+  const label = positionLabelFromNumber(newDepth);
+  const historyId = `ph_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const action = isReplacement ? 'REPLACEMENT' : isAdminOverride ? 'ADMIN_OVERRIDE' : 'INITIAL_PLACEMENT';
+  const nowIso = new Date().toISOString();
+
+  let outcome: AssignPlacementOutcome;
+  try {
+    const tx = db.transaction(() => {
+      // Optimistic transition guard: only one request can move the target out of its current state.
+      const upd = db.prepare(
+        `UPDATE users SET placement_parent_id = ?, placement_name = ?, placement_offset = ?, placement_depth = ?,
+           placement_status = 'ACTIVE', placed_by = ?, placed_at = ?,
+           level = ?, level_letter = ?, level_number = ?, global_position = ?, updated_at = datetime('now')
+         WHERE id = ? AND placement_status = ?`
+      ).run(
+        parent.id,
+        parent.fullName || parent.id,
+        level,
+        newDepth,
+        input.actorId,
+        nowIso,
+        `سطح ${newDepth} (Level ${label})`,
+        label,
+        newDepth,
+        label,
+        target.id,
+        targetStatus
+      );
+      if (Number(upd.changes) !== 1) {
+        throw new Error('PLACEMENT_STATE_CHANGED');
+      }
+
+      // Rebuild the target's closure rows: itself (depth 0) + every ancestor of the parent.
+      db.prepare('DELETE FROM placement_closure WHERE descendant_id = ?').run(target.id);
+      db.prepare('INSERT OR REPLACE INTO placement_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, 0)').run(target.id, target.id);
+      const parentAncestors = db
+        .prepare('SELECT ancestor_id, depth FROM placement_closure WHERE descendant_id = ?')
+        .all(parent.id) as Array<{ ancestor_id: string; depth: number }>;
+      const insClosure = db.prepare('INSERT OR REPLACE INTO placement_closure (ancestor_id, descendant_id, depth) VALUES (?, ?, ?)');
+      for (const a of parentAncestors) {
+        insClosure.run(a.ancestor_id, target.id, Number(a.depth) + level);
+      }
+      // Defensive: if the parent had no closure rows yet, at least link the parent itself.
+      if (!parentAncestors.some(a => a.ancestor_id === parent.id)) {
+        insClosure.run(parent.id, target.id, level);
+      }
+
+      db.prepare(
+        `INSERT INTO placement_history (id, user_id, action, sponsor_id, previous_parent_id, new_parent_id,
+           previous_depth, new_depth, placement_offset, local_level, actor_id, actor_role, reason, request_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        historyId,
+        target.id,
+        action,
+        target.sponsorId || null,
+        target.placementParentId || null,
+        parent.id,
+        target.placementDepth ?? null,
+        newDepth,
+        level,
+        level,
+        input.actorId,
+        input.actorRole,
+        input.reason || null,
+        requestId
+      );
+
+      const updated = getUserById(target.id)!;
+      outcome = {
+        ok: true,
+        status: 200,
+        user: updated,
+        historyId,
+        placement: { parentId: parent.id, level, depth: newDepth, label },
+        idempotentReplay: false
+      };
+      db.prepare(
+        `INSERT INTO placement_requests (request_id, actor_id, target_user_id, action, status, http_status, response_json)
+         VALUES (?, ?, ?, ?, 'applied', 200, ?)`
+      ).run(requestId, input.actorId, target.id, action, JSON.stringify(outcome));
+    });
+    tx();
+  } catch (e: any) {
+    if (String(e?.message || '').includes('PLACEMENT_STATE_CHANGED')) {
+      return recordRejection(409, 'ALREADY_PLACED', 'This member placement was changed concurrently');
+    }
+    throw e;
+  }
+
+  // Recalculate after the placement commit (never inside the transaction).
+  try {
+    recalculateAllNetworkEarnings();
+  } catch (e) {
+    console.warn('[placement] recalculation after placement failed:', e);
+  }
+
+  return outcome!;
+}
+
+/** Server-side password check used to mint a real user session (placement endpoints). */
+export function verifyUserPassword(email: string, password: string): DbUser | null {
+  if (!email || !password) return null;
+  const user = getUserByEmail(email) || getUserById(email);
+  if (!user) return null;
+  if (user.accountStatus === 'suspended') return null;
+  const cred = getUserCredential(user.id) || getUserCredential(user.email);
+  // Scrypt-only verification. The legacy plaintext `user_credentials` document
+  // fallback has been removed; migrateLegacyCredentials() upgrades all legacy
+  // passwords into this table at boot before any login is accepted.
+  if (cred && verifyPassword(password, cred.password_hash)) {
+    return user;
+  }
+  return null;
+}
+
+export const LEGACY_CREDENTIALS_DOC_KEY = 'user_credentials';
+export { migrateLegacyCredentials } from './database';
 
 export { computeSystemCommissions } from '../../src/services/db/commissionEngine';
 
@@ -994,6 +1824,86 @@ export function getSnapshot() {
     deletedKeys: getDeletedKeys(),
     rankOverrides: getAllRankOverrides(),
     documents: getAllDocuments(),
+    matrixPolicy: getMatrixPolicy(),
+    positioningRules: listPositioningRules(),
+    commissionPeriods: listCommissionPeriods(),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+/** Document keys safe to expose to any authenticated member (public content only). */
+export const PUBLIC_DOCUMENT_KEYS = new Set([
+  'blog_posts',
+  'blog_viewed_slugs',
+  'blog_liked_slugs',
+  'blog_visitor_id',
+  'tgex_seo_manager_v1',
+  'tgex_cms_content',
+  'placement_migration_report'
+]);
+
+export function getPublicDocuments(): Record<string, any> {
+  const all = getAllDocuments();
+  const out: Record<string, any> = {};
+  for (const key of Object.keys(all)) {
+    if (PUBLIC_DOCUMENT_KEYS.has(key) || key.startsWith('tgex_cms_') || key.startsWith('ad_board_')) {
+      out[key] = all[key];
+    }
+  }
+  return out;
+}
+
+/** A member's own ledger rows: payouts TO them or commissions FROM their own profit. */
+export function getCommissionLedgerForUser(userId: string, periodKey?: string): CommissionLedgerEntry[] {
+  const db = getDb();
+  const clauses = ['(beneficiary_id = ? OR source_user_id = ?)'];
+  const params: any[] = [userId, userId];
+  if (periodKey) {
+    clauses.push('period_key = ?');
+    params.push(periodKey);
+  }
+  const rows = db.prepare(
+    `SELECT * FROM commission_ledger WHERE ${clauses.join(' AND ')} ORDER BY id DESC LIMIT 1000`
+  ).all(...params) as any[];
+  return rows.map(r => ({
+    id: r.id,
+    beneficiaryId: r.beneficiary_id,
+    sourceUserId: r.source_user_id,
+    sourceType: r.source_type,
+    levelLetter: r.level_letter,
+    levelNumber: r.level_number,
+    baseProfitUsdt: r.base_profit_usdt,
+    ratePercent: r.rate_percent,
+    amountUsdt: r.amount_usdt,
+    periodKey: r.period_key,
+    status: r.status,
+    txHash: r.tx_hash,
+    createdAt: r.created_at
+  }));
+}
+
+export function getWithdrawalsForUser(userId: string, userEmail?: string): WithdrawalRow[] {
+  return listWithdrawals().filter(w =>
+    w.userId?.toLowerCase() === userId.toLowerCase() ||
+    (!!userEmail && w.userEmail?.toLowerCase() === userEmail.toLowerCase())
+  );
+}
+
+/**
+ * Scoped snapshot for an authenticated ordinary member: never includes other
+ * members' private rows, documents, rank overrides or withdrawal requests.
+ */
+export function getSnapshotForUser(user: DbUser) {
+  return {
+    users: [user],
+    withdrawals: getWithdrawalsForUser(user.id, user.email),
+    commissionLevels: getCommissionLevels(),
+    deletedKeys: [],
+    rankOverrides: {},
+    documents: getPublicDocuments(),
+    matrixPolicy: getMatrixPolicy(),
+    positioningRules: [],
+    commissionPeriods: listCommissionPeriods(),
     updatedAt: new Date().toISOString()
   };
 }
@@ -1007,6 +1917,88 @@ export function recordPayout(entry: { userId: string; payoutType: string; period
     entry.userId, entry.payoutType, entry.periodKey ?? settlementPeriodKey(), entry.amountUsdt,
     entry.walletAddress ?? null, entry.txHash ?? null, entry.status ?? 'pending', entry.processedBy ?? null, entry.note ?? null
   );
+}
+
+// ------------------------------------------------------------
+// آموزش‌ها (Education center): rank-gated videos & PDF files.
+// Access is enforced HERE (server-side), never in the browser only:
+// `listEducationForRank` is the single source of truth for what a
+// member is allowed to see.
+// ------------------------------------------------------------
+/** Sentinel rank id that makes an item visible to every rank. */
+export const GLOBAL_RANK_ID = 'global';
+
+function rowToEducation(row: any): EducationContentRow {
+  let rankIds: string[] = [];
+  try {
+    const parsed = JSON.parse(row.rank_ids || '[]');
+    if (Array.isArray(parsed)) rankIds = parsed.map((r: any) => String(r));
+  } catch {
+    rankIds = [];
+  }
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description || '',
+    type: row.type === 'pdf' ? 'pdf' : 'video',
+    source: row.source === 'upload' ? 'upload' : 'link',
+    url: row.url,
+    rankIds,
+    sortOrder: row.sort_order ?? 0,
+    createdAt: row.created_at || '',
+    updatedAt: row.updated_at || ''
+  };
+}
+
+export function listEducationContent(): EducationContentRow[] {
+  return (getDb()
+    .prepare('SELECT * FROM education_content ORDER BY sort_order ASC, created_at ASC')
+    .all() as any[]).map(rowToEducation);
+}
+
+export function getEducationContent(id: string): EducationContentRow | null {
+  const row = getDb().prepare('SELECT * FROM education_content WHERE id = ?').get(id) as any;
+  return row ? rowToEducation(row) : null;
+}
+
+/**
+ * Server-side rank gate. Returns only the items tagged with the member's own
+ * contractual rank (or `global`). Never trust a client-supplied filter.
+ */
+export function listEducationForRank(rankId: string): EducationContentRow[] {
+  const target = (rankId || '').trim();
+  return listEducationContent().filter(
+    item => item.rankIds.includes(GLOBAL_RANK_ID) || (!!target && item.rankIds.includes(target))
+  );
+}
+
+export function upsertEducationContent(item: EducationContentRow): EducationContentRow {
+  const now = new Date().toISOString();
+  getDb().prepare(
+    `INSERT INTO education_content (id, title, description, type, source, url, rank_ids, sort_order, created_at, updated_at)
+     VALUES (@id, @title, @description, @type, @source, @url, @rank_ids, @sort_order, @created_at, @updated_at)
+     ON CONFLICT(id) DO UPDATE SET
+      title=excluded.title, description=excluded.description, type=excluded.type,
+      source=excluded.source, url=excluded.url, rank_ids=excluded.rank_ids,
+      sort_order=excluded.sort_order, updated_at=excluded.updated_at`
+  ).run({
+    id: item.id,
+    title: item.title,
+    description: item.description || '',
+    type: item.type,
+    source: item.source,
+    url: item.url,
+    rank_ids: JSON.stringify(item.rankIds || []),
+    sort_order: item.sortOrder ?? 0,
+    created_at: item.createdAt || now,
+    updated_at: now
+  });
+  return getEducationContent(item.id)!;
+}
+
+export function deleteEducationContent(id: string): boolean {
+  const result = getDb().prepare('DELETE FROM education_content WHERE id = ?').run(id);
+  return Number(result.changes) > 0;
 }
 
 export { LEADERSHIP_POOL_BONUS_PERCENT };

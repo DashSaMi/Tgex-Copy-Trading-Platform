@@ -2,6 +2,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import React, { useState } from 'react';
 import { PageId } from '../../types';
 import { adminAuthService } from '../../services/adminAuthService';
+import { ThemeToggle } from '../ThemeToggle';
 import { 
   ShieldCheck, 
   Lock, 
@@ -73,6 +74,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
         <div className="flex items-center gap-2 text-[11px] text-slate-500 font-mono">
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
           <span>{t('admin.login.secure_gateway')}</span>
+          <ThemeToggle variant="compact" />
         </div>
       </div>
 
@@ -86,7 +88,7 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({
           </div>
           <div>
             <div className="font-mono text-xs tracking-widest text-blue-400 font-bold uppercase">
-              TGEX ADMINISTRATION
+              TGEX ACADEMY ADMINISTRATION
             </div>
             <h1 className="text-2xl font-black text-white mt-0.5">
               {t('admin.login.title')}

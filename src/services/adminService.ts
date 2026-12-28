@@ -46,7 +46,7 @@ const INITIAL_ACTIVITIES: AdminActivityItem[] = [
     title: 'راه‌اندازی اتصال کلکس (Callex API)',
     description: 'سرویس دریافت موجودی و سود کپی‌ترید واقعی از صرافی کلکس فعال است.',
     timestamp: 'هم‌اکنون',
-    user: 'سیستم مرکزی تیجکس',
+    user: 'سیستم مرکزی آکادمی تیجکس',
     userId: 'DX-482917',
     badgeColor: '#10b981'
   }
@@ -143,7 +143,7 @@ class AdminService {
   async getDashboardCharts() {
     const users = databaseService.getUsers();
 
-    // Relative level distribution for TGEX Root
+    // Relative level distribution for Tgex Academy Root
     const relLevels = databaseService.getRelative20LevelsForUser('DX-482917').levels;
     const totalP = Math.round(users.reduce((a, b) => a + (b.profitUsdt || 0), 0) * 100) / 100;
     const totalC = Math.round(users.reduce((a, b) => a + (b.totalEarningsUsdt || 0), 0) * 100) / 100;
@@ -561,11 +561,15 @@ class AdminService {
       phone: (user as any).phone || '',
       sponsorId: user.sponsorId || 'DX-482917',
       sponsorName: sponsorName || user.sponsorName || 'TGEX Head',
-      placementParentId: user.placementParentId || 'DX-482917',
-      placementName: placementName || 'شاخه اصلی شبکه (Direct Placement)',
-      placementSide: 'left',
-      rank: user.rankName || 'Member (عضو جدید)',
-      level: user.networkLevel || 'سطح ۱ (Level A)',
+      // Placement is assigned later by the sponsor (Pending Placement workflow);
+      // registration never auto-assigns a structural seat.
+      placementParentId: '',
+      placementName: '',
+      placementSide: 'center',
+      placementStatus: 'PENDING_PLACEMENT',
+      placementOffset: 1,
+      rank: user.rankName || 'استارتر (Starter)',
+      level: '',
       accountStatus: 'active',
       volumeUsdt: 0,
       profitUsdt: 0,

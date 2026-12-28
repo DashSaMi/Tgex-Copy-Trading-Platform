@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { getDoc, setDoc } from './db/docStore';
+import { HOME_FAQ_ITEMS, normalizeFaqCategory } from '../data/mainPageFaq';
 
 export interface HomeCmsContent {
   heroBadge: string;
@@ -42,18 +43,104 @@ export interface AboutCmsContent {
   pillar3Desc: string;
 }
 
+export interface FaqItemLinkCms {
+  /** Link label (Persian). Also used for English when labelEn is not set. */
+  label: string;
+  labelEn?: string;
+  /** In-app route key such as "education" or "faq". */
+  page?: string;
+  /** External link such as mailto:, tel: or https://. */
+  href?: string;
+}
+
 export interface FaqItemCms {
   id: string;
   category: string;
   question: string;
   answer: string;
+  /** Optional English translation; falls back to the Persian text when empty. */
+  questionEn?: string;
+  answerEn?: string;
+  /** Optional related-page links rendered under the answer. */
+  links?: FaqItemLinkCms[];
 }
 
 export interface FaqCmsContent {
   title: string;
   subtitle: string;
   items: FaqItemCms[];
+  /**
+   * Version of the seeded FAQ catalog. Stored data with an older version is
+   * upgraded to the current 34-question catalog when it is loaded.
+   */
+  schemaVersion?: number;
 }
+
+/** Bump whenever the default FAQ catalog or its category schema changes. */
+export const FAQ_SCHEMA_VERSION = 2;
+
+const cloneFaqItems = (items: FaqItemCms[]): FaqItemCms[] =>
+  items.map((item) => ({
+    ...item,
+    ...(item.links ? { links: item.links.map((link) => ({ ...link })) } : {}),
+  }));
+
+/**
+ * The 34-question catalog across 7 categories. It is the single source of
+ * truth for the admin FAQ CRUD, the full /faq page, and the homepage FAQ
+ * section (which renders the first question of every category).
+ */
+export const DEFAULT_FAQ_ITEMS: FaqItemCms[] = HOME_FAQ_ITEMS.map((item) => ({
+  id: item.id,
+  category: item.category,
+  question: item.question.fa,
+  answer: item.answer.fa,
+  questionEn: item.question.en,
+  answerEn: item.answer.en,
+  ...(item.links && item.links.length > 0
+    ? {
+        links: item.links.map((link) => ({
+          label: link.label.fa,
+          labelEn: link.label.en,
+          ...(link.page ? { page: link.page } : {}),
+          ...(link.href ? { href: link.href } : {}),
+        })),
+      }
+    : {}),
+}));
+
+/** Normalizes a stored FAQ item so admin-managed and legacy data stay valid. */
+const sanitizeFaqItem = (raw: any, index: number): FaqItemCms => {
+  const links: FaqItemLinkCms[] = Array.isArray(raw?.links)
+    ? raw.links
+        .filter(
+          (link: any) =>
+            link &&
+            typeof link.label === 'string' &&
+            link.label.trim() &&
+            (typeof link.page === 'string' || typeof link.href === 'string')
+        )
+        .map((link: any) => ({
+          label: link.label,
+          ...(typeof link.labelEn === 'string' && link.labelEn ? { labelEn: link.labelEn } : {}),
+          ...(typeof link.page === 'string' && link.page ? { page: link.page } : {}),
+          ...(typeof link.href === 'string' && link.href ? { href: link.href } : {}),
+        }))
+    : [];
+
+  return {
+    id:
+      typeof raw?.id === 'string' && raw.id
+        ? raw.id
+        : `faq-${String(index + 1).padStart(2, '0')}`,
+    category: normalizeFaqCategory(raw?.category),
+    question: typeof raw?.question === 'string' ? raw.question : '',
+    answer: typeof raw?.answer === 'string' ? raw.answer : '',
+    ...(typeof raw?.questionEn === 'string' && raw.questionEn ? { questionEn: raw.questionEn } : {}),
+    ...(typeof raw?.answerEn === 'string' && raw.answerEn ? { answerEn: raw.answerEn } : {}),
+    ...(links.length > 0 ? { links } : {}),
+  };
+};
 
 export interface AnnouncementCmsContent {
   enabled: boolean;
@@ -73,139 +160,144 @@ export interface WebsiteCmsData {
 
 export const DEFAULT_CMS_DATA: WebsiteCmsData = {
   home: {
-    heroBadge: '✨ نسل جدید کپی تریدینگ و درآمدزایی ۲۰ لایه‌ای',
-    heroTitle: 'آینده درآمد خودکار با کپی تریدینگ هوشمند',
-    heroSubtitle: 'به بهترین تریدرهای جهان متصل شوید، از سود روزانه معاملات بهره‌مند شوید و با شبکه ۲۰ لایه‌ای، درآمد پسیو خود را چند برابر کنید.',
-    ctaPrimary: 'ثبت‌نام و شروع کسب درآمد',
+    heroBadge: '✨ آکادمی تیجکس: نسل جدید آموزش، کپی تریدینگ و درآمدزایی ۲۰ لایه‌ای',
+    heroTitle: 'آینده یادگیری و درآمد خودکار در آکادمی تیجکس (Tgex Academy)',
+    heroSubtitle: 'در آکادمی تیجکس، ما فراتر از یک پلتفرم ترید هستیم. با آموزش‌های تخصصی، تحلیل‌های روز و اتصال به بهترین تریدرهای جهان، از سود معاملات بهره‌مند شوید و با شبکه ۲۰ لایه‌ای، درآمد پسیو خود را بسازید.',
+    ctaPrimary: 'ثبت‌نام و ورود به آکادمی',
     ctaSecondary: 'مشاهده طرح درآمدی ۲۰ لول',
     stat1Val: '$0.00',
-    stat1Label: 'سرمایه کل همگام‌سازی‌شده',
+    stat1Label: 'سرمایه کل در جریان آموزش',
     stat2Val: '۹',
-    stat2Label: 'اعضای فعال شبکه',
+    stat2Label: 'دانشجویان فعال آکادمی',
     stat3Val: '$0.00',
-    stat3Label: 'پورسانت‌های محاسبه‌شده',
+    stat3Label: 'پاداش‌های آموزشی و شبکه',
     stat4Val: '۹۹.۹%',
-    stat4Label: 'آپ‌تایم و پایداری شبکه',
-    feat1Title: 'امنیت ۱۰۰٪ Non-Custodial',
-    feat1Desc: 'سرمایه در صرافی خودتان باقی می‌ماند و اتصال صرفاً از طریق کلیدهای API با مجوز مشاهده و معامله (بدون حق برداشت) برقرار می‌شود.',
-    feat2Title: 'محاسبه آنی بر پایه Realized Profit',
-    feat2Desc: 'پورسانت‌ها منحصراً از معاملات سودده محاسبه شده و به صورت لحظه‌ای به کیف‌پول کاربری تسویه می‌گردند.',
-    feat3Title: 'شبکه ۲۰ سطحی ماتریس هوشمند',
-    feat3Desc: 'کسب پاداش پایدار از ۲۰ لایه عمقی با شفافیت کامل، تفکیک حامی از جایگاه و بدون امکان بدهی یا ایجاد ریسک مالی برای پلتفرم.',
+    stat4Label: 'آپ‌تایم و پایداری آکادمی',
+    feat1Title: 'آموزش و امنیت Non-Custodial',
+    feat1Desc: 'در کنار یادگیری استراتژی‌ها، سرمایه شما در صرافی خودتان باقی می‌ماند. اتصال API صرفاً برای کپی تریدینگ و بدون حق برداشت است.',
+    feat2Title: 'تحلیل اخبار و محاسبه آنی سود',
+    feat2Desc: 'جدیدترین اخبار بازارهای مالی را در آکادمی دنبال کنید. پورسانت‌ها بر پایه سود محقق شده و به صورت لحظه‌ای تسویه می‌شوند.',
+    feat3Title: 'شبکه آموزشی ۲۰ سطحی',
+    feat3Desc: 'با معرفی آکادمی به دیگران، از یک ساختار پاداش‌دهی شفاف در ۲۰ لایه عمقی بهره‌مند شوید و یک بیزینس آموزشی پایدار بسازید.',
     faqs: [
       {
         id: 'home_faq_1',
-        q: 'آیا پلتفرم به پول من دسترسی دارد؟',
-        a: 'خیر. تیجکس یک پلتفرم کاملاً Non-Custodial است. کلیدهای API فقط با مجوز خواندن و ترید کار می‌کنند و هیچ‌گاه امکان برداشت وجه از حساب شما وجود ندارد.'
+        q: 'آکادمی تیجکس چه خدماتی ارائه می‌دهد؟',
+        a: 'آکادمی تیجکس یک اکوسیستم کامل شامل آموزش ترید، تحلیل اخبار، سیگنال‌های کپی تریدینگ هوشمند و یک سیستم درآمدزایی شبکه‌ای ۲۰ سطحی است.'
       },
       {
         id: 'home_faq_2',
-        q: 'حداقل سرمایه برای شروع چقدر است؟',
-        a: 'حداقل سرمایه پیشنهادی ۱۰۰ دلار در صرافی است، اما برای مدیریت ریسک بهینه و تقسیم‌بندی استاندارد پوزیشن‌ها، ۵۰۰ دلار توصیه می‌شود.'
+        q: 'آیا برای شروع نیاز به دانش قبلی دارم؟',
+        a: 'خیر! آکادمی تیجکس از سطح مبتدی تا پیشرفته همراه شماست و سیستم کپی تریدینگ ما به شما اجازه می‌دهد همزمان با یادگیری، از تجربه حرفه‌ای‌ها کسب درآمد کنید.'
       },
       {
         id: 'home_faq_3',
-        q: 'پاداش‌ها چه زمانی پرداخت می‌شوند؟',
-        a: 'کمیسیون‌ها به صورت لحظه‌ای پس از بسته‌شدن هر معامله سودده محاسبه شده و بلافاصله به موجودی کیف پول کاربری شما افزوده می‌شود.'
+        q: 'امنیت دارایی‌ها در آکادمی چگونه تضمین می‌شود؟',
+        a: 'ما یک پلتفرم Non-Custodial هستیم. دارایی شما در صرافی شخصی‌تان (مانند بایننس یا بینگ‌اکس) می‌ماند و ما هیچ دسترسی به برداشت وجه نداریم.'
       },
       {
         id: 'home_faq_4',
-        q: 'آیا نیاز به تجربه ترید دارم؟',
-        a: 'خیر! سیستم کپی تریدینگ ما به صورت کاملاً خودکار معاملات مستر تریدرهای بین‌المللی را در حساب صرافی شما منعکس و اجرا می‌کند.'
+        q: 'چگونه می‌توانم از اخبار و آموزش‌ها مطلع شوم؟',
+        a: 'با عضویت در پنل کاربری آکادمی، به بخش مقالات آموزشی، تحلیل‌های روزانه و اخبار فوری بازارهای مالی دسترسی خواهید داشت.'
       },
       {
         id: 'home_faq_5',
-        q: 'چگونه می‌توانم زیرمجموعه دعوت کنم؟',
-        a: 'پس از ثبت‌نام، لینک رفرال اختصاصی خود را از بخش داشبورد دریافت کرده و با دوستان یا در شبکه‌های اجتماعی به اشتراک بگذارید.'
+        q: 'طرح درآمدی ۲۰ لایه چیست؟',
+        a: 'این یک سیستم پاداش‌دهی برای بازاریابی آموزشی است که به شما اجازه می‌دهد از فعالیت ترید و آموزش زیرمجموعه‌های خود تا ۲۰ سطح پورسانت دریافت کنید.'
       }
     ]
   },
   about: {
-    tagline: 'درباره اکوسیستم تیجکس',
-    title: 'تحول در تجارت اجتماعی و فین‌تک',
-    subtitle: 'تیجکس با ترکیب هوش مصنوعی، کپی تریدینگ و معماری شبکه‌ای ۲۰ لایه‌ای، پلی امن میان تریدرهای حرفه‌ای و سرمایه‌گذاران جهانی ساخته است.',
-    missionTitle: 'ماموریت ما در بازارهای مالی',
-    missionText: 'دموکراتیزه کردن سود بازارهای مالی. ما اینجا هستیم تا از طریق کپی تریدینگ هوشمند و توزیع عادلانه کارمزدها، قدرت واقعی را به بازاریابان و کاربران خرد بازگردانیم.',
-    missionStat: '۴۷,۵۰۰+ کاربر توانمند شده',
-    visionTitle: 'چشم‌انداز جهانی تیجکس',
-    visionText: 'تبدیل شدن به معتبرترین و بزرگترین پلتفرم بدون تصدی دارایی (Non-Custodial) در خاورمیانه و جهان، با تعریف استانداردهای نوین شفافیت و امنیت.',
-    visionStat: '۱۵۰+ کشور تحت پوشش',
-    pillar1Title: 'تضمین عدم تصدی (Zero-Custody)',
-    pillar1Desc: 'عدم دسترسی پلتفرم به موجودی کاربر. کلیدهای خصوصی و دارایی‌ها همیشه در صرافی شخصی شما امن هستند.',
-    pillar2Title: 'سیستم اسپیل‌اور (Spillover Matrix)',
-    pillar2Desc: 'تفکیک هوشمند معرف از جایگاه سازمانی. سیستم پیشرفته ما تضمین می‌کند هیچ عضوی در شبکه بدون پاداش نمی‌ماند.',
-    pillar3Title: 'اجرای فوق سریع (Low-Latency)',
-    pillar3Desc: 'سرورهای توزیع‌شده جهانی با قابلیت اجرای همزمان هزاران سفارش بدون Slippage و با تأخیر زیر میلی‌ثانیه.'
+    tagline: 'درباره آکادمی تیجکس (Tgex Academy)',
+    title: 'پیشرو در آموزش، فناوری فین‌تک و تجارت اجتماعی',
+    subtitle: 'آکادمی تیجکس با هدف ارتقای دانش مالی و ایجاد فرصت‌های درآمدزایی هوشمند، ترکیبی از آموزش، هوش مصنوعی و کپی تریدینگ را در قالب یک شبکه جهانی ارائه می‌دهد.',
+    missionTitle: 'ماموریت آموزشی و مالی ما',
+    missionText: 'ماموریت ما ساده است: توانمندسازی کاربران از طریق آموزش صحیح و ابزارهای خودکار. ما می‌خواهیم هر فردی، فارغ از سطح دانش، بتواند سهمی عادلانه از بازارهای مالی داشته باشد.',
+    missionStat: '۴۷,۵۰۰+ دانشجو و تریدر',
+    visionTitle: 'چشم‌انداز جهانی آکادمی',
+    visionText: 'تبدیل شدن به بزرگترین مرجع آموزشی و پلتفرم کپی تریدینگ Non-Custodial در جهان، با تکیه بر شفافیت مطلق و امنیت تکنولوژی بلاک‌چین.',
+    visionStat: '۱۵۰+ کشور در شبکه آموزشی',
+    pillar1Title: 'شفافیت و امنیت کامل',
+    pillar1Desc: 'تمام تراکنش‌ها و پاداش‌ها در سیستم آکادمی با شفافیت کامل محاسبه شده و کنترل دارایی ۱۰۰٪ در اختیار خود کاربر است.',
+    pillar2Title: 'آموزش محور (Education-First)',
+    pillar2Desc: 'ما معتقدیم سود پایدار از مسیر دانش می‌گذرد. بخش بزرگی از خدمات ما متمرکز بر آموزش استراتژی‌ها و مدیریت ریسک است.',
+    pillar3Title: 'زیرساخت فوق پیشرفته',
+    pillar3Desc: 'بهره‌گیری از سرورهای اختصاصی و تکنولوژی اوراکل برای اجرای سریع معاملات کپی تریدینگ بدون هیچ‌گونه تأخیر در شبکه آکادمی.'
   },
   faq: {
-    title: 'سوالات متداول (FAQ)',
-    subtitle: 'پاسخ به سوالات پرتکرار پیرامون نحوه کارکرد پلتفرم تیجکس، امنیت دارایی‌ها، سطوح و نحوه تسویه حساب',
-    items: [
-      {
-        id: 'faq_1',
-        category: 'registration',
-        question: 'تیجکس (Tgex) چیست و چگونه کار می‌کند؟',
-        answer: 'تیجکس یک پلتفرم فناوری فین‌تک است که دو قابلیت کلیدی را پیوند می‌دهد: کپی تریدینگ همگام‌سازی شده با صرافی‌های بین‌المللی و ساختار بازاریابی شبکه‌ای ۲۰ سطحی با محاسبات کاملاً سرورساید و شفاف.'
-      },
-      {
-        id: 'faq_2',
-        category: 'security',
-        question: 'آیا سرمایه من نزد تیجکس نگهداری می‌شود؟',
-        answer: 'خیر. تیجکس فاقد دسترسی به دارایی‌های شماست. سرمایه شما در حساب صرافی شخصی خودتان باقی می‌ماند و اتصال از طریق کلیدهای API صرفاً با دسترسی مشاهده و اجرای معامله (Read & Trade) بدون حق برداشت انجام می‌شود.'
-      },
-      {
-        id: 'faq_3',
-        category: 'verification',
-        question: 'تفاوت احراز هویت (KYC) با ثبت‌نام و ورود چیست؟',
-        answer: 'ثبت‌نام و ورود صرفاً هویت ورود شما را تایید می‌کنند، در حالی که احراز هویت (KYC) یک فرآیند انطباقی قانونی برای تایید مدارک هویتی مطابق استانداردهای ضد پولشویی (AML) جهت فعال‌سازی برداشت پاداش‌های بازاریابی است.'
-      },
-      {
-        id: 'faq_4',
-        category: 'marketing',
-        question: 'تفاوت کد حامی (Sponsor) با کد جایگاه (Placement) چیست؟',
-        answer: 'حامی شخصی است که شما را مستقیماً به تیجکس دعوت کرده و پاداش معرف مستقیم به ایشان تعلق می‌گیرد. اما جایگاه موقعیت فیزیکی شما در ماتریس ۲۰ سطحی است که بر اساس ظرفیت شاخه‌ها و ریزش (Spillover) مشخص می‌شود.'
-      },
-      {
-        id: 'faq_5',
-        category: 'levels',
-        question: 'چگونه می‌توانم به سطوح بالاتر (A تا T) ارتقا پیدا کنم؟',
-        answer: 'ارتقای سطح به صورت خودکار و بر اساس تعداد معرف‌های مستقیم فعال شما و حجم معاملاتی تحت پوشش در شبکه محاسبه می‌گردد و نیازی به خرید اشتراک‌های اجباری ندارد.'
-      },
-      {
-        id: 'faq_6',
-        category: 'earnings',
-        question: 'پاداش‌های بازاریابی چگونه تسویه می‌شوند؟',
-        answer: 'پاداش‌های شبکه بر اساس کارمزدهای واقعی تولید شده از کپی تریدینگ محاسبه شده و مستقیماً به موجودی کیف پول کاربری شما در داشبورد واریز می‌گردد.'
-      }
-    ]
+    title: 'سوالات متداول آکادمی تیجکس',
+    subtitle: 'پاسخ شفاف به پرسش‌های پرتکرار درباره آموزش، کپی تریدینگ، کمیسیون ۲۰ لایه، امنیت و چشم‌انداز Web3 و هوش مصنوعی',
+    items: DEFAULT_FAQ_ITEMS,
+    schemaVersion: FAQ_SCHEMA_VERSION
   },
   announcement: {
-    enabled: true,
-    badge: 'اعلان رسمی',
-    text: '🚀 اتصال نسخه ۲.۴ موتور اوراکل کپی تریدینگ با تسویه آنی پورسانت‌های ماتریس ۲۰ سطحی فعال گردید.',
-    linkText: 'مشاهده جزئیات فنی',
+    enabled: false,
+    badge: '',
+    text: '',
+    linkText: '',
     linkTarget: 'about'
   },
-  lastUpdated: '2026-09-02 20:00'
+  lastUpdated: '2026-12-25 12:00'
 };
 
 const CMS_DOC_KEY = 'cms_data_v2';
 const CMS_UPDATE_EVENT = 'tgex_cms_content_updated';
 
+// Retired default announcement text. Stored copies of it are ignored so the
+// banner can never resurface from an older saved snapshot.
+const RETIRED_ANNOUNCEMENT_TEXT = '🚀 بخش جدید "آموزش استراتژی‌های هوشمند" و به‌روزرسانی موتور کپی تریدینگ نسخه ۲.۴ با تسویه آنی فعال شد.';
+
 class CmsService {
   private loadData(): WebsiteCmsData {
     const parsed = getDoc<any>(CMS_DOC_KEY, null);
     if (parsed && typeof parsed === 'object') {
+      const storedFaq = parsed.faq && typeof parsed.faq === 'object' ? parsed.faq : {};
+      const hasCurrentFaqCatalog =
+        storedFaq.schemaVersion === FAQ_SCHEMA_VERSION && Array.isArray(storedFaq.items);
+      // Older stored CMS data (schemaVersion missing / outdated) is upgraded
+      // once to the current 34-question catalog while keeping custom title.
+      const faqItems: FaqItemCms[] = hasCurrentFaqCatalog
+        ? storedFaq.items.map(sanitizeFaqItem)
+        : cloneFaqItems(DEFAULT_FAQ_ITEMS);
+
+      const storedAnnouncement =
+        parsed.announcement && typeof parsed.announcement === 'object' ? parsed.announcement : null;
+      const announcement: AnnouncementCmsContent =
+        storedAnnouncement && storedAnnouncement.text !== RETIRED_ANNOUNCEMENT_TEXT
+          ? { ...DEFAULT_CMS_DATA.announcement, ...storedAnnouncement }
+          : { ...DEFAULT_CMS_DATA.announcement };
+
       return {
         ...DEFAULT_CMS_DATA,
         ...parsed,
         home: { ...DEFAULT_CMS_DATA.home, ...(parsed.home || {}) },
         about: { ...DEFAULT_CMS_DATA.about, ...(parsed.about || {}) },
-        faq: { ...DEFAULT_CMS_DATA.faq, ...(parsed.faq || {}) },
-        announcement: { ...DEFAULT_CMS_DATA.announcement, ...(parsed.announcement || {}) }
+        faq: {
+          title:
+            typeof storedFaq.title === 'string' && storedFaq.title.trim()
+              ? storedFaq.title
+              : DEFAULT_CMS_DATA.faq.title,
+          subtitle:
+            typeof storedFaq.subtitle === 'string' && storedFaq.subtitle.trim()
+              ? storedFaq.subtitle
+              : DEFAULT_CMS_DATA.faq.subtitle,
+          items: faqItems,
+          schemaVersion: FAQ_SCHEMA_VERSION
+        },
+        announcement
       };
     }
-    return DEFAULT_CMS_DATA;
+    return {
+      ...DEFAULT_CMS_DATA,
+      home: { ...DEFAULT_CMS_DATA.home },
+      about: { ...DEFAULT_CMS_DATA.about },
+      faq: {
+        ...DEFAULT_CMS_DATA.faq,
+        items: cloneFaqItems(DEFAULT_FAQ_ITEMS),
+        schemaVersion: FAQ_SCHEMA_VERSION
+      },
+      announcement: { ...DEFAULT_CMS_DATA.announcement }
+    };
   }
 
   public getData(): WebsiteCmsData {
@@ -248,9 +340,31 @@ class CmsService {
 
   public updateFaq(faqData: Partial<FaqCmsContent>): WebsiteCmsData {
     const current = this.loadData();
+    const nextItems = Array.isArray(faqData.items)
+      ? faqData.items.map((item, index) => sanitizeFaqItem(item, index))
+      : current.faq.items;
     return this.saveAndNotify({
       ...current,
-      faq: { ...current.faq, ...faqData },
+      faq: {
+        ...current.faq,
+        ...faqData,
+        items: nextItems,
+        schemaVersion: FAQ_SCHEMA_VERSION
+      },
+      lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
+    });
+  }
+
+  /** Restores only the FAQ catalog (title, subtitle and 34 seeded questions). */
+  public resetFaq(): WebsiteCmsData {
+    const current = this.loadData();
+    return this.saveAndNotify({
+      ...current,
+      faq: {
+        ...DEFAULT_CMS_DATA.faq,
+        items: cloneFaqItems(DEFAULT_FAQ_ITEMS),
+        schemaVersion: FAQ_SCHEMA_VERSION
+      },
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
     });
   }
@@ -276,6 +390,17 @@ class CmsService {
   public resetToDefaults(): WebsiteCmsData {
     return this.saveAndNotify({
       ...DEFAULT_CMS_DATA,
+      home: {
+        ...DEFAULT_CMS_DATA.home,
+        faqs: DEFAULT_CMS_DATA.home.faqs.map((faq) => ({ ...faq }))
+      },
+      about: { ...DEFAULT_CMS_DATA.about },
+      faq: {
+        ...DEFAULT_CMS_DATA.faq,
+        items: cloneFaqItems(DEFAULT_FAQ_ITEMS),
+        schemaVersion: FAQ_SCHEMA_VERSION
+      },
+      announcement: { ...DEFAULT_CMS_DATA.announcement },
       lastUpdated: new Date().toISOString().replace('T', ' ').slice(0, 16)
     });
   }
@@ -294,8 +419,17 @@ class CmsService {
       const customEvent = e as CustomEvent<WebsiteCmsData>;
       callback(customEvent.detail || this.loadData());
     };
+    // Server-backed documents arrive after the first render; refresh listeners
+    // once the docStore snapshot has been hydrated.
+    const hydrationHandler = () => {
+      callback(this.loadData());
+    };
     window.addEventListener(CMS_UPDATE_EVENT, handler);
-    return () => window.removeEventListener(CMS_UPDATE_EVENT, handler);
+    window.addEventListener('tgex_documents_hydrated', hydrationHandler);
+    return () => {
+      window.removeEventListener(CMS_UPDATE_EVENT, handler);
+      window.removeEventListener('tgex_documents_hydrated', hydrationHandler);
+    };
   }
 }
 

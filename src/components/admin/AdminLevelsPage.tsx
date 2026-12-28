@@ -129,7 +129,7 @@ export const AdminLevelsPage: React.FC<AdminLevelsPageProps> = () => {
             <span>GLOBAL POSITION AUDIT (A → Z, UNCAPPED)</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-white">
-            جایگاه سراسری سیستم هیبرید TGEX (Global Position)
+            جایگاه سراسری سیستم هیبرید آکادمی تیجکس (Global Position)
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-1">
             نمایش آمار واقعی کاربران بر اساس <strong className="text-slate-300">جایگاه سراسری</strong> آن‌ها در کل سیستم هیبرید (A تا Z و فراتر از آن).
@@ -140,7 +140,7 @@ export const AdminLevelsPage: React.FC<AdminLevelsPageProps> = () => {
         <div className="p-3 rounded-2xl bg-slate-900 border border-purple-500/20 text-xs text-purple-300 flex items-center gap-2 max-w-md">
           <HelpCircle className="w-4 h-4 flex-shrink-0 text-purple-400" />
           <span>
-            <strong>جایگاه سراسری (A–Z)</strong> فقط موقعیت کاربر در کل سیستم هیبرید TGEX است و هیچ محدودیت {MAX_LOCAL_NETWORK_LEVELS} لایه‌ای ندارد؛
+            <strong>جایگاه سراسری (A–Z)</strong> فقط موقعیت کاربر در کل سیستم هیبرید آکادمی تیجکس است و هیچ محدودیت {MAX_LOCAL_NETWORK_LEVELS} لایه‌ای ندارد؛
             بر عمق شبکه شخصی یا نرخ پورسانت اثری ندارد. محاسبه پورسانت {MAX_LOCAL_NETWORK_LEVELS} لایه فقط بر اساس{' '}
             <strong>عمق شبکه شخصی (Local Network)</strong> هر کاربر انجام می‌شود.
           </span>

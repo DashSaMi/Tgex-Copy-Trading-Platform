@@ -1,6 +1,6 @@
 {
-  "siteName": "تیجکس (TGEX)",
-  "siteShortName": "TGEX",
+  "siteName": "آکادمی تیجکس (Tgex Academy)",
+  "siteShortName": "Tgex Academy",
   "domain": "tgex.online",
   "baseUrl": "https://tgex.online",
   "defaultLocale": "fa",
@@ -29,6 +29,9 @@
   },
   "indexableRoutes": [
     { "path": "/", "priority": "1.0", "changefreq": "daily" },
+    { "path": "/affiliate", "priority": "0.9", "changefreq": "weekly" },
+    { "path": "/education", "priority": "0.8", "changefreq": "weekly" },
+    { "path": "/web3", "priority": "0.5", "changefreq": "monthly" },
     { "path": "/about", "priority": "0.8", "changefreq": "monthly" },
     { "path": "/levels", "priority": "0.9", "changefreq": "weekly" },
     { "path": "/ranks", "priority": "0.8", "changefreq": "weekly" },

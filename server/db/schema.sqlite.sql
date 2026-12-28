@@ -20,6 +20,17 @@ CREATE TABLE IF NOT EXISTS users (
   placement_parent_id         TEXT,
   placement_name              TEXT,
   placement_side              TEXT,
+  -- Positioning system (sponsor relationship stays in sponsor_id; the placement
+  -- relationship is separate and only changed through authorized backend ops).
+  -- placement_status: 'PENDING_PLACEMENT' (registered, waiting for the sponsor to
+  -- choose a seat — excluded from commission & rank legs) | 'ACTIVE'.
+  placement_status            TEXT NOT NULL DEFAULT 'ACTIVE',
+  -- Weighted edge length to placement_parent_id (>= 1; default 1 = one level).
+  placement_offset            INTEGER NOT NULL DEFAULT 1,
+  -- Canonical numeric global depth (sum of offsets from the apex root; may exceed 20).
+  placement_depth             INTEGER,
+  placed_by                   TEXT,
+  placed_at                   TEXT,
   rank_name                   TEXT DEFAULT 'Starter',
   level                       TEXT,
   level_letter                TEXT,
@@ -69,6 +80,8 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE INDEX IF NOT EXISTS idx_sponsor ON users (sponsor_id);
 CREATE INDEX IF NOT EXISTS idx_placement ON users (placement_parent_id);
 CREATE INDEX IF NOT EXISTS idx_level_number ON users (level_number);
+CREATE INDEX IF NOT EXISTS idx_placement_status ON users (placement_status, sponsor_id);
+CREATE INDEX IF NOT EXISTS idx_placement_depth ON users (placement_depth);
 
 CREATE TABLE IF NOT EXISTS user_credentials (
   user_id       TEXT PRIMARY KEY,
@@ -141,11 +154,19 @@ CREATE TABLE IF NOT EXISTS commission_ledger (
   -- 'engine' = produced by recalculateAllNetworkEarnings (safe to replace per
   -- period); 'manual' = imported/adjusted by hand (NEVER auto-deleted).
   origin           TEXT NOT NULL DEFAULT 'manual',
+  -- Engine idempotency key (`period|beneficiary|type|source|level`); NULL for manual rows.
+  idempotency_key  TEXT,
+  -- Matrix policy basis used when the row was produced ('sponsor' | 'placement').
+  basis            TEXT,
+  -- Beneficiary placement depth snapshot at calculation time.
+  placement_depth  INTEGER,
   tx_hash          TEXT,
   created_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_beneficiary ON commission_ledger (beneficiary_id, period_key);
 CREATE INDEX IF NOT EXISTS idx_ledger_source ON commission_ledger (source_user_id);
+-- Multiple NULLs are allowed: only engine rows carry an idempotency key.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_ledger_idempotency ON commission_ledger (idempotency_key);
 
 CREATE TABLE IF NOT EXISTS withdrawals (
   id                      TEXT PRIMARY KEY,
@@ -321,3 +342,94 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   created_at  TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_admin_session ON admin_sessions (admin_id);
+
+-- آموزش‌ها (Education center): rank-gated videos & PDF files.
+-- `rank_ids` stores a JSON array of contractual rank ids (e.g. ["rank_starter"])
+-- or ["global"] to make the item visible to every rank.
+CREATE TABLE IF NOT EXISTS education_content (
+  id          TEXT PRIMARY KEY,
+  title       TEXT NOT NULL,
+  description TEXT,
+  type        TEXT NOT NULL,
+  source      TEXT NOT NULL DEFAULT 'link',
+  url         TEXT NOT NULL,
+  rank_ids    TEXT NOT NULL,
+  sort_order  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_education_type ON education_content (type);
+
+-- ============================================================
+-- Positioning system (Global & Local Positioning)
+-- ============================================================
+
+-- Append-only audit trail of every placement decision. Application code only
+-- INSERTs here; historical rows are never updated or deleted.
+CREATE TABLE IF NOT EXISTS placement_history (
+  id                 TEXT PRIMARY KEY,
+  user_id            TEXT NOT NULL,
+  action             TEXT NOT NULL,          -- INITIAL_PLACEMENT | REPLACEMENT | ADMIN_OVERRIDE | REJECTED_ATTEMPT
+  sponsor_id         TEXT,
+  previous_parent_id TEXT,
+  new_parent_id      TEXT,
+  previous_depth     INTEGER,
+  new_depth          INTEGER,
+  placement_offset   INTEGER,
+  local_level        INTEGER,                -- level chosen relative to the placement parent / actor
+  actor_id           TEXT NOT NULL,
+  actor_role         TEXT NOT NULL,          -- 'sponsor' | 'admin' | 'system'
+  reason             TEXT,
+  request_id         TEXT UNIQUE,
+  created_at         TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_ph_user ON placement_history (user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_ph_actor ON placement_history (actor_id, created_at);
+
+-- Configurable placement permissions per rank and/or colour. No numeric limits
+-- are hard-coded in the engine — the project owner defines real rules here.
+CREATE TABLE IF NOT EXISTS positioning_rules (
+  id                    TEXT PRIMARY KEY,
+  rank_id               TEXT,                -- contractual rank id (e.g. rank_starter); NULL when colour-based
+  color_key             TEXT,                -- colour key (maps to ranks.badge_color); NULL when rank-based
+  max_placement_depth   INTEGER NOT NULL,    -- max local level this member may place a referral at
+  max_global_depth      INTEGER,             -- optional absolute ceiling on the resulting global depth
+  max_direct_placements INTEGER,             -- optional capacity: max direct placement children per parent
+  is_active             INTEGER NOT NULL DEFAULT 1,
+  updated_by            TEXT,
+  updated_at            TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_pr_rank ON positioning_rules (rank_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_pr_color ON positioning_rules (color_key, is_active);
+
+-- Transitive closure of the weighted placement tree:
+-- depth = sum of placement_offset along the path ancestor -> descendant.
+CREATE TABLE IF NOT EXISTS placement_closure (
+  ancestor_id   TEXT NOT NULL,
+  descendant_id TEXT NOT NULL,
+  depth         INTEGER NOT NULL,
+  PRIMARY KEY (ancestor_id, descendant_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pc_descendant ON placement_closure (descendant_id, depth);
+
+-- Idempotency ledger for placement operations (requestId replay protection).
+CREATE TABLE IF NOT EXISTS placement_requests (
+  request_id      TEXT PRIMARY KEY,
+  actor_id        TEXT NOT NULL,
+  target_user_id  TEXT NOT NULL,
+  action          TEXT NOT NULL,
+  status          TEXT NOT NULL,             -- 'applied' | 'rejected'
+  http_status     INTEGER,
+  response_json   TEXT,
+  created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Settlement period finalization: a finalized period is never silently rewritten.
+CREATE TABLE IF NOT EXISTS commission_periods (
+  period_key   TEXT PRIMARY KEY,
+  status       TEXT NOT NULL DEFAULT 'open', -- 'open' | 'finalized'
+  finalized_at TEXT,
+  finalized_by TEXT,
+  note         TEXT,
+  updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);

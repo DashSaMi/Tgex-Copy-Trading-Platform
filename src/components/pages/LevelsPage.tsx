@@ -54,7 +54,7 @@ export const LevelsPage: React.FC<LevelsPageProps> = ({ onNavigate }) => {
           20 TIERS (LEVEL A TO LEVEL T)
         </div>
         <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight">
-          {language === 'fa' ? 'جدول جامع ۲۰ سطح پلتفرم تیجکس (TGEX)' : 'Comprehensive 20-Level Matrix (TGEX)'}
+          {language === 'fa' ? 'جدول جامع ۲۰ سطح پلتفرم آکادمی تیجکس (Tgex Academy)' : 'Comprehensive 20-Level Matrix (Tgex Academy)'}
         </h1>
         <p className="text-sm text-slate-400 leading-relaxed">
           {language === 'fa' 

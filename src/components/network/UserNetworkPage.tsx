@@ -31,7 +31,8 @@ import {
   ExternalLink,
   ChevronLeft,
   Copy,
-  Check
+  Check,
+  Link2
 } from 'lucide-react';
 
 interface UserNetworkPageProps {
@@ -70,7 +71,30 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
 
   const userReferralCode = formatReferralCode(user.referralCode || relationalData?.user?.referralCode || user.id || 'DX-482917');
 
+  const referralLink = useMemo(() => {
+    const origin =
+      typeof window !== 'undefined' && window.location.origin && window.location.origin !== 'null'
+        ? window.location.origin
+        : 'https://tgex.online';
+    return `${origin}/signup?ref=${encodeURIComponent(userReferralCode)}`;
+  }, [userReferralCode]);
+
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const copyLink = (text: string) => {
+    try {
+      if (navigator?.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+      } else {
+        fallbackCopy(text);
+      }
+    } catch {
+      fallbackCopy(text);
+    }
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2000);
+  };
 
   const copyToClipboard = (text: string) => {
     try {
@@ -124,23 +148,43 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     sponsorName: relationalData?.sponsorUser?.fullName || relationalData?.user?.sponsorName || user.sponsorName || '—',
   };
 
-  // GLOBAL POSITION of the viewer (their seat in the whole TGEX Hybrid System),
+  // The logged-in viewer's authoritative DB record — used as a fallback when the
+  // session `user` object is missing relationship fields.
+  const myDbUser = useMemo(
+    () => databaseService.getUserById(user.id || user.email),
+    [user.id, user.email, dbTick]
+  );
+
+  // GLOBAL POSITION of the viewer (their seat in the whole Tgex Academy Hybrid System),
   // surfaced SEPARATELY from any Local Network depth.
   const myGlobalPosNumber = resolveGlobalPositionNumber({
-    globalPosition: (relationalData?.user as any)?.globalPosition || (user as any).globalPosition,
-    level: relationalData?.user?.level || user.networkLevel
+    globalPosition: (relationalData?.user as any)?.globalPosition || myDbUser?.globalPosition || (user as any).globalPosition,
+    placementDepth: (relationalData?.user as any)?.placementDepth ?? myDbUser?.placementDepth,
+    placementStatus: (relationalData?.user as any)?.placementStatus ?? myDbUser?.placementStatus,
+    level: relationalData?.user?.level || myDbUser?.level || user.networkLevel,
+    levelLetter: myDbUser?.levelLetter
   } as any);
   const myGlobalPosLetter = myGlobalPosNumber > 0 ? globalPositionLetterFromNumber(myGlobalPosNumber) : '';
+  const isMyPlacementPending =
+    (((relationalData?.user as any)?.placementStatus ?? myDbUser?.placementStatus) === 'PENDING_PLACEMENT');
+  
+  const myRankName = relationalData?.user?.rank || myDbUser?.rank || user.rankName || (isRtl ? 'عضو جدید (New Member)' : 'New Member');
+  const myLevelName = relationalData?.user?.level || myDbUser?.level || user.networkLevel || (isRtl ? 'سطح ۱ (Level A)' : 'Level A');
 
   const sponsorDisplay = useMemo(() => {
-    if (relationalData?.sponsorUser) {
+    const sponsorKey =
+      relationalData?.user?.sponsorId || myDbUser?.sponsorId || user.sponsorId;
+    const sponsorUser =
+      relationalData?.sponsorUser ||
+      (sponsorKey ? databaseService.getUserById(sponsorKey) : undefined);
+    if (sponsorUser) {
       return {
-        name: relationalData.sponsorUser.fullName,
-        username: relationalData.sponsorUser.username,
-        rank: relationalData.sponsorUser.rank,
-        level: relationalData.sponsorUser.level,
-        id: relationalData.sponsorUser.id,
-        globalPosition: (relationalData.sponsorUser as any).globalPosition as string | undefined
+        name: sponsorUser.fullName,
+        username: sponsorUser.username,
+        rank: sponsorUser.rank,
+        level: sponsorUser.level,
+        id: sponsorUser.id,
+        globalPosition: sponsorUser.globalPosition as string | undefined
       };
     }
     return {
@@ -148,13 +192,13 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
       username: '—',
       rank: '—',
       level: '—',
-      id: user.sponsorId || '—',
+      id: sponsorKey || '—',
       globalPosition: undefined as string | undefined
     };
-  }, [relationalData, user.sponsorName, user.sponsorId]);
+  }, [relationalData, myDbUser, user.sponsorName, user.sponsorId]);
 
   // The sponsor above the viewer is NOT part of the viewer's Local Network.
-  // We surface their GLOBAL POSITION (their seat in the whole TGEX Hybrid
+  // We surface their GLOBAL POSITION (their seat in the whole Tgex Academy Hybrid
   // System) — a concept fully separate from the viewer's Local Network depths.
   const topUplineNode = useMemo<NetworkTreeNode | null>(() => {
     const sid = sponsorDisplay.id;
@@ -196,8 +240,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         side: relationalData.user?.placementSide === 'left' ? 'شاخه چپ (Left Branch)' : 'شاخه راست (Right Branch)',
         treeDepth: 2,
         description: isRtl 
-          ? 'حساب کاربری شما مستقیماً در ساختار درختی شبکه تیجکس متصل و تثبیت شده است.' 
-          : 'Your account is positioned within the Tgex tree network structure.'
+          ? 'حساب کاربری شما مستقیماً در ساختار درختی شبکه آکادمی تیجکس متصل و تثبیت شده است.' 
+          : 'Your account is positioned within the Tgex Academy tree network structure.'
       };
     }
     return {
@@ -211,8 +255,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
           : '—',
       treeDepth: 1,
       description: isRtl 
-        ? 'حساب کاربری شما مستقیماً در ساختار درختی شبکه تیجکس متصل و تثبیت شده است.' 
-        : 'Your account is positioned within the Tgex tree network structure.'
+        ? 'حساب کاربری شما مستقیماً در ساختار درختی شبکه آکادمی تیجکس متصل و تثبیت شده است.' 
+        : 'Your account is positioned within the Tgex Academy tree network structure.'
     };
   }, [relationalData, user.placementParentId, isRtl]);
 
@@ -498,6 +542,17 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         </p>
       </div>
 
+      {isMyPlacementPending && (
+        <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-400/25 text-amber-100 text-xs sm:text-sm leading-6">
+          <span className="w-2 h-2 rounded-full bg-amber-400 mt-2 shrink-0" />
+          <span>
+            {isRtl
+              ? 'جایگاه کمیسیون‌دهی شما توسط فرد بالادستی در حال تعیین است. پس از تعیین جایگاه، ساختار شبکه و وضعیت کمیسیون شما به‌روزرسانی خواهد شد.'
+              : 'Your commission seat is being assigned by your sponsor. Once the placement is confirmed, your network structure and commission status will be updated.'}
+          </span>
+        </div>
+      )}
+
       {/* 5 TOP SUMMARY KPI METRIC CARDS - Fully Responsive Grid */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4 w-full min-w-0">
         
@@ -650,6 +705,46 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               </div>
             </div>
 
+            {/* Referral Link Row with Copy + Open Signup */}
+            <div className="space-y-1.5 min-w-0">
+              <span className="text-slate-400 text-[11px] flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-cyan-400" />
+                {isRtl ? 'لینک دعوت اختصاصی شما:' : 'Your Referral Link:'}
+              </span>
+              <div className="flex items-center gap-2 min-w-0">
+                <input
+                  type="text"
+                  readOnly
+                  value={referralLink}
+                  dir="ltr"
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="w-full min-w-0 bg-slate-900 border border-white/10 rounded-xl px-3 py-2 text-[11px] font-mono font-semibold text-cyan-300 focus:outline-none truncate"
+                />
+                <button
+                  type="button"
+                  onClick={() => copyLink(referralLink)}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 border border-white/10 transition cursor-pointer"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-slate-300" />}
+                  <span>{copiedLink ? (isRtl ? 'کپی شد' : 'Copied') : (isRtl ? 'کپی لینک' : 'Copy Link')}</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <span className="text-[10px] text-slate-500 leading-relaxed">
+                  {isRtl
+                    ? 'با باز کردن این لینک، صفحه ثبت‌نام با کد معرف شما به‌صورت خودکار پر می‌شود.'
+                    : 'Opening this link takes new users to signup with your referral code pre-filled.'}
+                </span>
+                <a
+                  href={referralLink}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/25 text-[11px] font-bold transition shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'باز کردن صفحه ثبت‌نام' : 'Open Signup Page'}</span>
+                </a>
+              </div>
+            </div>
+
             <div className="flex items-center justify-between pt-2 border-t border-white/5">
               <span className="text-slate-400">{isRtl ? 'تعداد افراد دعوت‌شده مستقیم:' : 'Direct Referrals Count:'}</span>
               <span className="font-bold text-cyan-300 font-mono">{activeUser.directReferralsCount} {isRtl ? 'نفر' : 'Users'}</span>
@@ -661,6 +756,16 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                   ? (isRtl ? `جایگاه ${myGlobalPosLetter} (${myGlobalPosNumber})` : `${myGlobalPosLetter} (${myGlobalPosNumber})`)
                   : '—'}
               </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">{isRtl ? 'رتبه سازمانی شما:' : 'Your Organizational Rank:'}</span>
+              <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 font-bold border border-amber-500/20 truncate max-w-[60%]">
+                {myRankName}
+              </span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">{isRtl ? 'سطح شبکه محلی شما:' : 'Your Local Network Level:'}</span>
+              <span className="font-mono text-white font-bold">{myLevelName}</span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed pt-2 border-t border-white/5">
               {isRtl 
@@ -677,11 +782,11 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         <Info className="w-5 h-5 text-blue-400 flex-shrink-0 mt-0.5" />
         <div className="leading-relaxed">
           <strong className="text-white block font-bold mb-0.5">
-            {isRtl ? 'سیستم یکپارچه معرفی و اتصالات درختی:' : 'Unified Referral and Network Placement System:'}
+            {isRtl ? 'سیستم یکپارچه معرفی و اتصالات درختی آکادمی:' : 'Academy Unified Referral and Network Placement System:'}
           </strong>
           {isRtl 
-            ? 'در سیستم TGEX، کلیه اتصالات بر اساس کد معرف (Referral Code) سازماندهی می‌شوند. وقتی کاربری را به پلتفرم دعوت می‌کنید، او مستقیماً در زیرمجموعه شما قرار می‌گیرد و پورسانت‌های ماتریس و پاداش‌های ارتقاء رتبه به صورت خودکار محاسبه و واریز می‌گردد.'
-            : 'In TGEX, all network connections are unified based on your Referral Code. When you invite new users, they are automatically placed under your tier in the hierarchy, with commissions and leadership pool shares calculated automatically.'}
+            ? 'در سیستم آکادمی تیجکس، کلیه اتصالات بر اساس کد معرف (Referral Code) سازماندهی می‌شوند. وقتی کاربری را به پلتفرم دعوت می‌کنید، او مستقیماً در زیرمجموعه شما قرار می‌گیرد و پورسانت‌های ماتریس و پاداش‌های ارتقاء رتبه به صورت خودکار محاسبه و واریز می‌گردد.'
+            : 'In Tgex Academy, all network connections are unified based on your Referral Code. When you invite new users, they are automatically placed under your tier in the hierarchy, with commissions and leadership pool shares calculated automatically.'}
         </div>
       </div>
 

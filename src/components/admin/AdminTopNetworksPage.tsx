@@ -406,7 +406,7 @@ export const AdminTopNetworksPage: React.FC<AdminTopNetworksPageProps> = ({
                         </div>
                       </td>
                       <td className="py-3 px-3">
-                        <div className="text-slate-300">{net.sponsorName || 'TGEX Head'}</div>
+                        <div className="text-slate-300">{net.sponsorName || 'Tgex Academy Head'}</div>
                         <div className="text-[11px] text-slate-500 font-mono">
                           {net.directReferralsCount ?? 0} معرفی مستقیم
                         </div>

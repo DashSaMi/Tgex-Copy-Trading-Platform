@@ -10,6 +10,15 @@ import {
 } from '../../types';
 import { dbClient } from './dbClient';
 import { hydrateDocuments, getDoc, setDoc, clearSessionsForUser } from './docStore';
+import { notificationService } from '../notificationService';
+import {
+  positionLabelFromNumber,
+  positionNumberFromLabel,
+  normalizeMatrixPolicy,
+  DEFAULT_PLATFORM_MATRIX_POLICY,
+  PLACEMENT_STATUS,
+  type MatrixPolicy
+} from './positioning';
 import {
   computeUserNetwork,
   computeSystemCommissions,
@@ -43,6 +52,8 @@ interface DbCache {
   withdrawals: WithdrawalRequest[];
   deletedKeys: string[];
   rankOverrides: Record<string, string>;
+  /** Persisted commission interpretation (basis / compression / roll-up), from the server snapshot. */
+  matrixPolicy: MatrixPolicy;
   hydrated: boolean;
   /** True only when the cache was loaded from the server SQL snapshot. */
   serverBacked: boolean;
@@ -53,9 +64,15 @@ const _cache: DbCache = {
   withdrawals: [],
   deletedKeys: [],
   rankOverrides: {},
+  matrixPolicy: normalizeMatrixPolicy(DEFAULT_PLATFORM_MATRIX_POLICY),
   hydrated: false,
   serverBacked: false,
 };
+
+/** Current matrix policy (server snapshot when available, platform default otherwise). */
+export function getMatrixPolicy(): MatrixPolicy {
+  return { ..._cache.matrixPolicy };
+}
 
 const LOCAL_USERS_KEY = 'tgex_cache_users_v1';
 const LOCAL_WITHDRAWALS_KEY = 'tgex_cache_withdrawals_v1';
@@ -127,6 +144,7 @@ export function hydrateDatabaseFromSnapshot(snap: {
   deletedKeys?: string[];
   rankOverrides?: Record<string, string>;
   documents?: Record<string, any>;
+  matrixPolicy?: Partial<MatrixPolicy>;
 }): void {
   _cache.users = Array.isArray(snap.users) ? (snap.users as DbUserEntity[]) : [];
   _cache.withdrawals = Array.isArray(snap.withdrawals) ? (snap.withdrawals as WithdrawalRequest[]) : [];
@@ -139,6 +157,9 @@ export function hydrateDatabaseFromSnapshot(snap: {
       _cache.rankOverrides[k.toLowerCase()] = snap.rankOverrides[k];
     }
   }
+  _cache.matrixPolicy = snap.matrixPolicy
+    ? normalizeMatrixPolicy(snap.matrixPolicy)
+    : normalizeMatrixPolicy(DEFAULT_PLATFORM_MATRIX_POLICY);
   hydrateDocuments(snap.documents, true);
   _cache.hydrated = true;
   _cache.serverBacked = true;
@@ -229,10 +250,22 @@ export interface DbUserEntity {
   placementParentId: string;       // VARCHAR(32) REFERENCES users(id)
   placementName: string;           // Human-readable placement label
   placementSide: 'left' | 'center' | 'right'; // ENUM('left', 'center', 'right')
+  /**
+   * Positioning lifecycle. New registrations start as 'PENDING_PLACEMENT' (no
+   * structural seat yet, excluded from commission & rank legs) until their
+   * sponsor assigns a placement through the backend. Legacy rows are 'ACTIVE'.
+   */
+  placementStatus?: 'PENDING_PLACEMENT' | 'ACTIVE';
+  /** Weighted edge length to placementParentId (>= 1, default 1). */
+  placementOffset?: number;
+  /** Canonical numeric global depth from the apex root (null while pending). */
+  placementDepth?: number | null;
+  placedBy?: string;
+  placedAt?: string;
   rank: string;                    // VARCHAR(50)
   level: string;                   // VARCHAR(50)
   /**
-   * Global Position: the member's absolute seat in the WHOLE TGEX Hybrid System
+   * Global Position: the member's absolute seat in the WHOLE Tgex Academy Hybrid System
    * (A -> Z, extendable, NO 20-layer cap). Independent of Local Network Level
    * (the relative 1..20 depth inside the member's own downline) which is what
    * drives commission. Persisted in the `global_position` column.
@@ -286,10 +319,10 @@ export { MAX_DIRECT_PLACEMENT_SLOTS };
 export function formatReferralCode(raw?: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return 'DX-482917';
-  if (/^ROOT$/i.test(trimmed) || /^TGEX-ROOT$/i.test(trimmed)) return 'ROOT';
+  if (/^ROOT$/i.test(trimmed) || /^Tgex Academy-ROOT$/i.test(trimmed)) return 'ROOT';
   if (/^DX-/i.test(trimmed)) return `DX-${trimmed.slice(3)}`;
   if (/^usr_/i.test(trimmed)) return `DX-${trimmed.slice(4)}`;
-  if (/^TGEX-/i.test(trimmed)) return `DX-${trimmed.slice(5)}`;
+  if (/^Tgex Academy-/i.test(trimmed)) return `DX-${trimmed.slice(5)}`;
   return `DX-${trimmed}`;
 }
 
@@ -324,7 +357,7 @@ export function getLevelIndexFromLevelString(levelStr?: string): number {
     str.includes('ROOT') || 
     str.includes('ADMIN') || 
     str.includes('MASTER') || 
-    str.includes('TGEX-ROOT') ||
+    str.includes('Tgex Academy-ROOT') ||
     str.includes('ریشه')
   ) {
     return 0; // Root sponsor -> Direct children are Level 1 (A)
@@ -354,10 +387,9 @@ export function getLevelCommissionRate(levelNumber: number): number {
   return config ? config.rate : 0.05;
 }
 
-// ============================================================
 // GLOBAL POSITION vs LOCAL NETWORK LEVEL
 // ------------------------------------------------------------
-// GLOBAL POSITION  = the member's absolute seat in the WHOLE TGEX Hybrid System.
+// GLOBAL POSITION  = the member's absolute seat in the WHOLE Tgex Academy Hybrid System.
 //                    A -> Z (and beyond). NO 20-layer cap: the global structure
 //                    keeps growing past Z with AA, AB, ... It is used ONLY to
 //                    describe the member's place in the overall system, never to
@@ -377,24 +409,12 @@ export const MAX_LOCAL_NETWORK_LEVELS = 20;
  * 1 -> A, 2 -> B, ... 26 -> Z, 27 -> AA, ... (never capped).
  */
 export function globalPositionLetterFromNumber(n: number): string {
-  if (!Number.isFinite(n) || n < 1) return '';
-  let num = Math.floor(n);
-  let out = '';
-  while (num > 0) {
-    const rem = (num - 1) % 26;
-    out = GLOBAL_POSITION_ALPHABET[rem] + out;
-    num = Math.floor((num - 1) / 26);
-  }
-  return out;
+  return positionLabelFromNumber(n);
 }
 
 /** Inverse of {@link globalPositionLetterFromNumber}: 'A' -> 1, 'Z' -> 26, 'AA' -> 27. */
 export function globalPositionNumberFromLetter(letter?: string): number {
-  const l = (letter || '').trim().toUpperCase();
-  if (!l || !/^[A-Z]+$/.test(l)) return 0;
-  let n = 0;
-  for (const ch of l) n = n * 26 + (GLOBAL_POSITION_ALPHABET.indexOf(ch) + 1);
-  return n;
+  return positionNumberFromLabel(letter);
 }
 
 /**
@@ -405,6 +425,11 @@ export function globalPositionNumberFromLetter(letter?: string): number {
  */
 export function resolveGlobalPositionNumber(user?: Partial<DbUserEntity> & Partial<User> | null): number {
   if (!user) return 0;
+  // Canonical value first: numeric placement depth (weighted placement path).
+  const depth = Number((user as any).placementDepth);
+  if (Number.isFinite(depth) && depth >= 0 && (user as any).placementDepth !== null && (user as any).placementDepth !== undefined && (user as any).placementStatus !== 'PENDING_PLACEMENT') {
+    return depth;
+  }
   const explicit = (user as any).globalPosition as string | undefined;
   const byLetter = globalPositionNumberFromLetter(explicit);
   if (byLetter > 0) return byLetter;
@@ -422,7 +447,7 @@ export function resolveGlobalPositionNumberFromLevelString(levelStr?: string): n
     str.includes('ROOT') ||
     str.includes('ADMIN') ||
     str.includes('MASTER') ||
-    str.includes('TGEX-ROOT') ||
+    str.includes('Tgex Academy-ROOT') ||
     str.includes('ریشه')
   ) {
     return 0; // Apex root -> its direct children are Global Position A (1)
@@ -514,7 +539,7 @@ export function getRequiredRankForRelativeTier(relativeTier: number): { id: stri
  * - ... and so on sequentially through Z and beyond.
  *
  * IMPORTANT: this computes the member's GLOBAL POSITION (their seat in the whole
- * TGEX Hybrid System). It is NOT a Local Network Level. The 20-layer cap does NOT
+ * Tgex Academy Hybrid System). It is NOT a Local Network Level. The 20-layer cap does NOT
  * apply here — the global chain keeps growing past 20 (A..Z, then AA, AB, ...).
  * The 20-layer cap applies only to a member's LOCAL network depth, which is
  * computed relative to each beneficiary (see computeUserNetwork / getRelative20LevelsForUser).
@@ -546,24 +571,24 @@ export function getLayerFromSponsor(sponsorUser: DbUserEntity | User | undefined
 }
 
 /**
- * THE 9 REAL SYSTEM USERS IN THE DATABASE
- * Follows the clean sequential hybrid multilevel referral architecture:
- * Admin/Root (Apex) -> Level A -> Level B -> Level C -> Level D ...
+ * THE ONLY REAL SYSTEM USER IN THE DATABASE: the Admin/Root (Apex).
+ * All demo/test users were removed. Real members register through the signup
+ * flow and are placed by their sponsor; the apex stays at the top of the tree.
  */
 export const SEED_REAL_USERS: DbUserEntity[] = [
   {
     id: 'DX-482917',
-    fullName: 'TGEX Head',
-    username: 'tgex_head',
+    fullName: 'Tgex Academy Head',
+    username: 'academy_head',
     email: 'saman.karimian12@gmail.com',
     phone: '+989121112233',
-    sponsorId: 'TGEX-ROOT',
-    sponsorName: 'ریشه شبکه تیجکس (Tgex Root)',
-    placementParentId: 'TGEX-ROOT-01',
-    placementName: 'شاخه اصلی سیستم هیبرید (Root Node)',
+    sponsorId: 'Tgex Academy-ROOT',
+    sponsorName: 'ریشه آکادمی تیجکس (Academy Root)',
+    placementParentId: 'Tgex Academy-ROOT-01',
+    placementName: 'شاخه اصلی سیستم آکادمی (Academy Root Node)',
     placementSide: 'center',
-    rank: 'Platinum Executive (مدیر ارشد و ریشه شبکه)',
-    level: 'ریشه سیستم هیبرید (Master Root)',
+    rank: 'Platinum Executive (مدیر ارشد و ریشه آکادمی)',
+    level: 'ریشه سیستم آکادمی (Academy Master Root)',
     accountStatus: 'active',
     volumeUsdt: 0,
     profitUsdt: 0,
@@ -574,582 +599,6 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     country: 'ایران',
     registrationDate: '2024-11-01 09:00',
     lastLogin: '2026-08-23 10:30'
-  },
-  {
-    id: 'DX-102948',
-    fullName: 'علی محمدی',
-    username: 'ali_mohammadi',
-    email: 'ali.mohammadi@gmail.com',
-    phone: '+989123456789',
-    sponsorId: 'DX-482917',
-    sponsorName: 'TGEX Head',
-    placementParentId: 'DX-482917',
-    placementName: 'TGEX Head (شاخه چپ)',
-    placementSide: 'left',
-    rank: 'Gold Leader (رهبر طلایی - Level A)',
-    level: 'سطح ۱ (Level A)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: 'TXj2k7U8g6H4Y1Nm9vL0pQ5wR3tZ8sB1aC',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-01-14 10:30',
-    lastLogin: '2026-08-22 14:22'
-  },
-  {
-    id: 'DX-772109',
-    fullName: 'سارا امینی',
-    username: 'sara_amini',
-    email: 'sara.amini@techcorp.io',
-    phone: '+989128883322',
-    sponsorId: 'DX-482917',
-    sponsorName: 'TGEX Head',
-    placementParentId: 'DX-482917',
-    placementName: 'TGEX Head (شاخه راست)',
-    placementSide: 'right',
-    rank: 'Silver Leader (رهبر نقره‌ای - Level A)',
-    level: 'سطح ۱ (Level A)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x71C8363837918fbF326eB0D6F189F82088f12345',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-04-12 14:10',
-    lastLogin: '2026-08-22 12:45'
-  },
-  {
-    id: 'DX-449210',
-    fullName: 'مهدی حسینی',
-    username: 'mehdi_hoseini',
-    email: 'ali.reza@gmail.com',
-    phone: '+989351234567',
-    sponsorId: 'DX-482917',
-    sponsorName: 'TGEX Head',
-    placementParentId: 'DX-482917',
-    placementName: 'TGEX Head (شاخه میانی)',
-    placementSide: 'center',
-    rank: 'Bronze Leader (رهبر برنزی - Level A)',
-    level: 'سطح ۱ (Level A)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x12B...445e',
-    twoFactorEnabled: false,
-    country: 'ایران',
-    registrationDate: '2025-02-18 09:15',
-    lastLogin: '2026-08-22 11:20'
-  },
-  {
-    id: 'DX-551029',
-    fullName: 'رضا کمالی',
-    username: 'reza_kamali',
-    email: 'reza.kamali@yahoo.com',
-    phone: '+989354445566',
-    sponsorId: 'DX-102948',
-    sponsorName: 'علی محمدی',
-    placementParentId: 'DX-102948',
-    placementName: 'علی محمدی (شاخه راست)',
-    placementSide: 'right',
-    rank: 'Silver Leader (رهبر نقره‌ای - Level B)',
-    level: 'سطح ۲ (Level B)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-03-20 18:45',
-    lastLogin: '2026-08-21 19:40'
-  },
-  {
-    id: 'DX-663910',
-    fullName: 'پرهام شایان',
-    username: 'parham_shayan',
-    email: 'parham.sh@gmail.com',
-    phone: '+989127771199',
-    sponsorId: 'DX-772109',
-    sponsorName: 'سارا امینی',
-    placementParentId: 'DX-772109',
-    placementName: 'سارا امینی (شاخه راست)',
-    placementSide: 'right',
-    rank: 'Bronze Leader (رهبر برنزی - Level B)',
-    level: 'سطح ۲ (Level B)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x22C...990d',
-    twoFactorEnabled: false,
-    country: 'ایران',
-    registrationDate: '2025-05-02 16:30',
-    lastLogin: '2026-08-21 21:00'
-  },
-  {
-    id: 'DX-331084',
-    fullName: 'مریم کاظمی',
-    username: 'maryam_kazemi',
-    email: 'maryam.k@yahoo.com',
-    phone: '+989352223344',
-    sponsorId: 'DX-772109',
-    sponsorName: 'سارا امینی',
-    placementParentId: 'DX-772109',
-    placementName: 'سارا امینی (شاخه چپ)',
-    placementSide: 'left',
-    rank: 'Bronze Leader (رهبر برنزی - Level B)',
-    level: 'سطح ۲ (Level B)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x44D...112a',
-    twoFactorEnabled: false,
-    country: 'ایران',
-    registrationDate: '2025-05-18 11:20',
-    lastLogin: '2026-08-20 18:15'
-  },
-  {
-    id: 'DX-809531',
-    fullName: 'فرهاد نصیری',
-    username: 'farhad_nasiri',
-    email: 'unverified@tgex.io',
-    phone: '+989120000099',
-    sponsorId: 'DX-551029',
-    sponsorName: 'رضا کمالی',
-    placementParentId: 'DX-551029',
-    placementName: 'رضا کمالی (شاخه چپ)',
-    placementSide: 'left',
-    rank: 'Member (عضو فعال - Level C)',
-    level: 'سطح ۳ (Level C)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x33A...771e',
-    twoFactorEnabled: false,
-    country: 'ایران',
-    registrationDate: '2026-08-19 07:00',
-    lastLogin: '2026-08-23 09:10'
-  },
-  {
-    id: 'DX-999000',
-    fullName: 'کامران نجفی',
-    username: 'kamran_najafi',
-    email: 'disabled@tgex.io',
-    phone: '+989129998877',
-    sponsorId: 'DX-809531',
-    sponsorName: 'فرهاد نصیری',
-    placementParentId: 'DX-809531',
-    placementName: 'فرهاد نصیری (شاخه چپ)',
-    placementSide: 'left',
-    rank: 'Member (عضو معلق - Level D)',
-    level: 'سطح ۴ (Level D)',
-    accountStatus: 'suspended',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: undefined,
-    twoFactorEnabled: false,
-    country: 'ایران',
-    registrationDate: '2025-02-10 11:00',
-    lastLogin: '2025-02-10 11:05'
-  },
-  {
-    id: 'DX-518290',
-    fullName: 'سینا ابراهیمی',
-    username: 'sina_ebrahimi',
-    email: 'sina.eb@gmail.com',
-    phone: '+989125551122',
-    sponsorId: 'DX-999000',
-    sponsorName: 'کامران نجفی',
-    placementParentId: 'DX-999000',
-    placementName: 'شاخه توسعه ماتریس',
-    placementSide: 'right',
-    rank: 'Expansion Leader (رهبر توسعه - Level E)',
-    level: 'سطح ۵ (Level E)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x55A...991e',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-06-01 10:00',
-    lastLogin: '2026-08-20 14:00'
-  },
-  {
-    id: 'DX-619283',
-    fullName: 'نوید شمس',
-    username: 'navid_shams',
-    email: 'navid.shams@gmail.com',
-    phone: '+989126662233',
-    sponsorId: 'DX-518290',
-    sponsorName: 'سینا ابراهیمی',
-    placementParentId: 'DX-518290',
-    placementName: 'سینا ابراهیمی (شاخه راست)',
-    placementSide: 'right',
-    rank: 'Regional Coordinator (هماهنگ‌کننده منطقه‌ای - Level F)',
-    level: 'سطح ۶ (Level F)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x66B...882c',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-06-15 12:00',
-    lastLogin: '2026-08-19 11:30'
-  },
-  {
-    id: 'DX-728192',
-    fullName: 'نگار یزدانی',
-    username: 'negar_yazdani',
-    email: 'negar.y@yahoo.com',
-    phone: '+989127773344',
-    sponsorId: 'DX-619283',
-    sponsorName: 'نوید شمس',
-    placementParentId: 'DX-619283',
-    placementName: 'نوید شمس (شاخه چپ)',
-    placementSide: 'left',
-    rank: 'Accelerator Lead (شتاب‌دهنده شبکه - Level G)',
-    level: 'سطح ۷ (Level G)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x77C...773d',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-07-02 09:30',
-    lastLogin: '2026-08-18 16:20'
-  },
-  {
-    id: 'DX-819203',
-    fullName: 'حسام تقوی',
-    username: 'hesam_taghavi',
-    email: 'hesam.taghavi@gmail.com',
-    phone: '+989128884455',
-    sponsorId: 'DX-728192',
-    sponsorName: 'نگار یزدانی',
-    placementParentId: 'DX-728192',
-    placementName: 'شاخه پایداری تیم',
-    placementSide: 'right',
-    rank: 'Core Leader (کانون پایداری تیم - Level H)',
-    level: 'سطح ۸ (Level H)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x88D...664e',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-07-20 14:15',
-    lastLogin: '2026-08-17 10:10'
-  },
-  {
-    id: 'DX-918234',
-    fullName: 'آرمان درخشان',
-    username: 'arman_derakhshan',
-    email: 'arman.d@gmail.com',
-    phone: '+989129995566',
-    sponsorId: 'DX-819203',
-    sponsorName: 'حسام تقوی',
-    placementParentId: 'DX-819203',
-    placementName: 'باشگاه رهبران',
-    placementSide: 'center',
-    rank: 'Leadership Initiate (رهبر ورودی - Level I)',
-    level: 'سطح ۹ (Level I)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x99E...555f',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-08-05 16:40',
-    lastLogin: '2026-08-16 19:00'
-  },
-  {
-    id: 'DX-109281',
-    fullName: 'امیررضا صادقی',
-    username: 'amirreza_sadeghi',
-    email: 'amirreza.s@gmail.com',
-    phone: '+989121116677',
-    sponsorId: 'DX-918234',
-    sponsorName: 'آرمان درخشان',
-    placementParentId: 'DX-918234',
-    placementName: 'معماران ساختار',
-    placementSide: 'right',
-    rank: 'Structure Architect (معمار ساختار - Level J)',
-    level: 'سطح ۱۰ (Level J)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x10F...446a',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-08-25 11:20',
-    lastLogin: '2026-08-15 15:45'
-  },
-  {
-    id: 'DX-119283',
-    fullName: 'پگاه نوری',
-    username: 'pegah_noori',
-    email: 'pegah.noori@yahoo.com',
-    phone: '+989122227788',
-    sponsorId: 'DX-109281',
-    sponsorName: 'امیررضا صادقی',
-    placementParentId: 'DX-109281',
-    placementName: 'استراتژیست‌های کلان',
-    placementSide: 'left',
-    rank: 'Macro Strategist (استراتژیست کلان - Level K)',
-    level: 'سطح ۱۱ (Level K)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x11A...337b',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-09-10 13:10',
-    lastLogin: '2026-08-14 09:30'
-  },
-  {
-    id: 'DX-128392',
-    fullName: 'دانیال اکبری',
-    username: 'danial_akbari',
-    email: 'danial.ak@gmail.com',
-    phone: '+989123338899',
-    sponsorId: 'DX-119283',
-    sponsorName: 'پگاه نوری',
-    placementParentId: 'DX-119283',
-    placementName: 'پیشگامان ارشد',
-    placementSide: 'right',
-    rank: 'Senior Pioneer (پیشگام ارشد - Level L)',
-    level: 'سطح ۱۲ (Level L)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x12B...228c',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-09-28 17:50',
-    lastLogin: '2026-08-13 18:20'
-  },
-  {
-    id: 'DX-139281',
-    fullName: 'نیلوفر رستمی',
-    username: 'niloufar_rostami',
-    email: 'niloufar.r@gmail.com',
-    phone: '+989124449900',
-    sponsorId: 'DX-128392',
-    sponsorName: 'دانیال اکبری',
-    placementParentId: 'DX-128392',
-    placementName: 'مدیران اجرایی ماتریس',
-    placementSide: 'left',
-    rank: 'Executive Director (مدیر اجرایی - Level M)',
-    level: 'سطح ۱۳ (Level M)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x13C...119d',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-10-14 10:00',
-    lastLogin: '2026-08-12 11:00'
-  },
-  {
-    id: 'DX-149281',
-    fullName: 'میلاد خسروی',
-    username: 'milad_khosravi',
-    email: 'milad.kh@gmail.com',
-    phone: '+989125550011',
-    sponsorId: 'DX-139281',
-    sponsorName: 'نیلوفر رستمی',
-    placementParentId: 'DX-139281',
-    placementName: 'مدیران ارشد توسعه',
-    placementSide: 'right',
-    rank: 'Senior Development Director (مدیر ارشد توسعه - Level N)',
-    level: 'سطح ۱۴ (Level N)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x14D...001e',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-11-02 15:30',
-    lastLogin: '2026-08-11 14:15'
-  },
-  {
-    id: 'DX-159281',
-    fullName: 'مهسا غفاری',
-    username: 'mahsa_ghaffari',
-    email: 'mahsa.gh@yahoo.com',
-    phone: '+989126661122',
-    sponsorId: 'DX-149281',
-    sponsorName: 'میلاد خسروی',
-    placementParentId: 'DX-149281',
-    placementName: 'مدیریت منطقه‌ای',
-    placementSide: 'left',
-    rank: 'Regional Director (مدیر منطقه‌ای - Level O)',
-    level: 'سطح ۱۵ (Level O)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x15E...992f',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-11-20 09:15',
-    lastLogin: '2026-08-10 16:40'
-  },
-  {
-    id: 'DX-169281',
-    fullName: 'آرش جهانگیری',
-    username: 'arash_jahangiri',
-    email: 'arash.j@gmail.com',
-    phone: '+989127772233',
-    sponsorId: 'DX-159281',
-    sponsorName: 'مهسا غفاری',
-    placementParentId: 'DX-159281',
-    placementName: 'شورای عالی مدیریت',
-    placementSide: 'right',
-    rank: 'Grand Executive (مدیر عالی‌رتبه - Level P)',
-    level: 'سطح ۱۶ (Level P)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x16F...883a',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-12-05 12:45',
-    lastLogin: '2026-08-09 13:00'
-  },
-  {
-    id: 'DX-179281',
-    fullName: 'شیدا مرادی',
-    username: 'sheida_moradi',
-    email: 'sheida.m@gmail.com',
-    phone: '+989128883344',
-    sponsorId: 'DX-169281',
-    sponsorName: 'آرش جهانگیری',
-    placementParentId: 'DX-169281',
-    placementName: 'سفیران عالی پلتفرم',
-    placementSide: 'center',
-    rank: 'Platform Ambassador (سفیر عالی پلتفرم - Level Q)',
-    level: 'سطح ۱۷ (Level Q)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x17A...774b',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2025-12-22 14:00',
-    lastLogin: '2026-08-08 17:30'
-  },
-  {
-    id: 'DX-189281',
-    fullName: 'سروش بهرامی',
-    username: 'soroush_bahrami',
-    email: 'soroush.b@yahoo.com',
-    phone: '+989129994455',
-    sponsorId: 'DX-179281',
-    sponsorName: 'شیدا مرادی',
-    placementParentId: 'DX-179281',
-    placementName: 'معتمدان کلان شبکه',
-    placementSide: 'right',
-    rank: 'Network Trustee (معتمد کلان شبکه - Level R)',
-    level: 'سطح ۱۸ (Level R)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x18B...665c',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2026-01-10 11:30',
-    lastLogin: '2026-08-07 10:15'
-  },
-  {
-    id: 'DX-199281',
-    fullName: 'کیانوش پیروزی',
-    username: 'kianoush_pirouzi',
-    email: 'kianoush.p@gmail.com',
-    phone: '+989121115566',
-    sponsorId: 'DX-189281',
-    sponsorName: 'سروش بهرامی',
-    placementParentId: 'DX-189281',
-    placementName: 'هیئت امنای شبکه',
-    placementSide: 'left',
-    rank: 'Trustee Board Senior (عضو ارشد هیئت امنا - Level S)',
-    level: 'سطح ۱۹ (Level S)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x19C...556d',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2026-02-01 16:00',
-    lastLogin: '2026-08-06 12:20'
-  },
-  {
-    id: 'DX-209281',
-    fullName: 'کیارش تهرانی',
-    username: 'kiarash_tehrani',
-    email: 'kiarash.t@tgex.io',
-    phone: '+989122226677',
-    sponsorId: 'DX-199281',
-    sponsorName: 'کیانوش پیروزی',
-    placementParentId: 'DX-199281',
-    placementName: 'نقطه اوج ماتریس تیجکس',
-    placementSide: 'center',
-    rank: 'Titan Sovereign (نقطه اوج ماتریس - Level T Titan)',
-    level: 'سطح ۲۰ (Level T)',
-    accountStatus: 'active',
-    volumeUsdt: 0,
-    profitUsdt: 0,
-    totalEarningsUsdt: 0,
-    currentMonthEarningsUsdt: 0,
-    walletAddress: '0x20D...447e',
-    twoFactorEnabled: true,
-    country: 'ایران',
-    registrationDate: '2026-02-15 18:30',
-    lastLogin: '2026-08-05 14:00'
   }
 ];
 
@@ -1157,8 +606,8 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
   {
     id: 'wreq_101',
     userId: 'DX-482917',
-    userFullName: 'TGEX Head',
-    username: 'tgex_head',
+    userFullName: 'Tgex Academy Head',
+    username: 'academy_head',
     userEmail: 'saman.karimian12@gmail.com',
     walletAddress: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
     walletLink: 'https://tronscan.org/#/address/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
@@ -1167,54 +616,6 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
     submittedAtPersian: '۱۴۰۵/۰۶/۰۲ - ساعت ۱۸:۳۵',
     submittedAtIso: '2026-08-23T18:35:00Z',
     status: 'pending',
-  },
-  {
-    id: 'wreq_102',
-    userId: 'DX-102948',
-    userFullName: 'علی محمدی',
-    username: 'ali_mohammadi',
-    userEmail: 'ali.mohammadi@gmail.com',
-    walletAddress: 'TXj2k7U8g6H4Y1Nm9vL0pQ5wR3tZ8sB1aC',
-    walletLink: 'https://tronscan.org/#/address/TXj2k7U8g6H4Y1Nm9vL0pQ5wR3tZ8sB1aC',
-    networkType: 'TRC20 (USDT)',
-    amountUsdt: 145,
-    submittedAtPersian: '۱۴۰۵/۰۶/۰۱ - ساعت ۱۴:۲۰',
-    submittedAtIso: '2026-08-22T14:20:00Z',
-    status: 'approved',
-    reviewedByAdminEmail: 'financial@tgex.io',
-    reviewedAtPersian: '۱۴۰۵/۰۶/۰۱ - ساعت ۱۶:۰۰',
-    txHash: '0x9482bf...318e'
-  },
-  {
-    id: 'wreq_103',
-    userId: 'DX-772109',
-    userFullName: 'سارا امینی',
-    username: 'sara_amini',
-    userEmail: 'sara.amini@techcorp.io',
-    walletAddress: '0x71C8363837918fbF326eB0D6F189F82088f12345',
-    walletLink: 'https://etherscan.io/address/0x71C8363837918fbF326eB0D6F189F82088f12345',
-    networkType: 'ERC20 (USDT)',
-    amountUsdt: 320.5,
-    submittedAtPersian: '۱۴۰۵/۰۵/۳۰ - ساعت ۱۱:۱۵',
-    submittedAtIso: '2026-08-21T11:15:00Z',
-    status: 'rejected',
-    rejectionReason: 'آدرس ولت ثبت شده متعلق به شبکه اتریوم است در حالی که درخواست با شبکه ترون ثبت شده بود.',
-    reviewedByAdminEmail: 'compliance@tgex.io',
-    reviewedAtPersian: '۱۴۰۵/۰۵/۳۰ - ساعت ۱۳:۳۰'
-  },
-  {
-    id: 'wreq_104',
-    userId: 'DX-551029',
-    userFullName: 'رضا کمالی',
-    username: 'reza_kamali',
-    userEmail: 'reza.kamali@yahoo.com',
-    walletAddress: 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
-    walletLink: 'https://tronscan.org/#/address/TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE',
-    networkType: 'TRC20 (USDT)',
-    amountUsdt: 88.75,
-    submittedAtPersian: '۱۴۰۵/۰۶/۰۲ - ساعت ۱۰:۴۵',
-    submittedAtIso: '2026-08-23T10:45:00Z',
-    status: 'pending'
   }
 ];
 
@@ -1468,7 +869,7 @@ class DatabaseService {
     // Reset all users rank (except root) to the first rank 'استارتر (Starter)' per user request
     let updated = !isInitialized;
     users = users.map(u => {
-      const isRoot = u.id === 'DX-482917' || u.id === 'TGEX-ROOT';
+      const isRoot = u.id === 'DX-482917' || u.id === 'Tgex Academy-ROOT';
       if (!isRoot && u.rank !== 'استارتر (Starter)') {
         updated = true;
         return { ...u, rank: 'استارتر (Starter)' };
@@ -1484,7 +885,7 @@ class DatabaseService {
         users.filter(p => !activeSeedUsers.some(s => s.id === p.id))
       );
       users = merged.map(u => {
-        const isRoot = u.id === 'DX-482917' || u.id === 'TGEX-ROOT';
+        const isRoot = u.id === 'DX-482917' || u.id === 'Tgex Academy-ROOT';
         if (!isRoot) return { ...u, rank: 'استارتر (Starter)' };
         return u;
       });
@@ -1533,7 +934,17 @@ class DatabaseService {
     if (!matchedUser) {
       return { 
         valid: false, 
-        error: `کد معرف «${trimmed}» در سامانه تیجکس یافت نشد. لطفاً کد معرف واقعی حامی خود را بررسی و مجدداً وارد فرمایید.` 
+        error: `کد معرف «${trimmed}» در سامانه آکادمی تیجکس یافت نشد. لطفاً کد معرف واقعی حامی خود را بررسی و مجدداً وارد فرمایید.` 
+      };
+    }
+
+
+    // The TGEX Head (admin) referral code can be switched off from the admin panel.
+    if (matchedUser.id === HEAD_ADMIN_USER_ID && !getAdminReferralActive()) {
+      return {
+
+        valid: false,
+        error: 'استفاده از کد معرف مدیر (TGEX Head) در حال حاضر توسط مدیریت غیرفعال شده است.'
       };
     }
 
@@ -1570,7 +981,7 @@ class DatabaseService {
     const trimmed = code.trim();
 
     // Direct match with any registered user or tree parent
-    if (trimmed.toUpperCase() === 'ROOT' || trimmed.toUpperCase() === 'TGEX-ROOT' || trimmed.toUpperCase() === 'TGEX-ROOT-01') {
+    if (trimmed.toUpperCase() === 'ROOT' || trimmed.toUpperCase() === 'Tgex Academy-ROOT' || trimmed.toUpperCase() === 'Tgex Academy-ROOT-01') {
       const rootUser = this.getUserById('DX-482917');
       if (rootUser) {
         return { valid: true, user: rootUser };
@@ -1657,13 +1068,13 @@ class DatabaseService {
     while (current && current.sponsorId && !visited.has(current.id)) {
       visited.add(current.id);
       if (
-        current.sponsorId === 'TGEX-ROOT' || 
+        current.sponsorId === 'Tgex Academy-ROOT' || 
         current.sponsorId.toUpperCase().includes('ROOT')
       ) {
         chain.unshift({
-          id: 'TGEX-ROOT',
-          fullName: 'ریشه پلتفرم تیجکس (Tgex Master Root)',
-          username: 'tgex_root',
+          id: 'Tgex Academy-ROOT',
+          fullName: 'ریشه آکادمی تیجکس (Tgex Academy Master Root)',
+          username: 'academy_root',
           level: 'ریشه کل (Apex)',
           rank: 'Global Master Root',
           referralCode: 'ROOT'
@@ -1778,7 +1189,7 @@ class DatabaseService {
     if (!sponsor) {
       // Empty roster: keep the caller-supplied code as both sponsor and placement
       // so registration can still persist a self-consistent row.
-      const fallback = (referralCode || 'TGEX-ROOT').trim() || 'TGEX-ROOT';
+      const fallback = (referralCode || 'Tgex Academy-ROOT').trim() || 'Tgex Academy-ROOT';
       return {
         sponsorId: fallback,
         sponsorName: fallback,
@@ -1936,7 +1347,19 @@ class DatabaseService {
         req: l.req
       })),
       overrides: _cache.rankOverrides,
-      approvalRecords: this.getRankApprovalRecords()
+      approvalRecords: this.getRankApprovalRecords(),
+      matrixPolicy: _cache.matrixPolicy
+    });
+  }
+
+  /** Members of `sponsorId` still waiting for a placement seat (PENDING_PLACEMENT). */
+  getPendingPlacementsForSponsor(sponsorId: string): DbUserEntity[] {
+    if (!sponsorId) return [];
+    const clean = sponsorId.toLowerCase().replace(/^usr_/, '').replace(/^dx-/, '');
+    return this.getUsers().filter(u => {
+      if ((u.placementStatus || PLACEMENT_STATUS.ACTIVE) !== PLACEMENT_STATUS.PENDING) return false;
+      const s = (u.sponsorId || '').toLowerCase();
+      return s === sponsorId.toLowerCase() || s.replace(/^usr_/, '').replace(/^dx-/, '') === clean;
     });
   }
 
@@ -2019,9 +1442,9 @@ class DatabaseService {
         email: rootUserIdOrEmail.includes('@') ? rootUserIdOrEmail : `${rootUserIdOrEmail}@user.tgex.io`,
         phone: '+989000000000',
         sponsorId: 'DX-482917',
-        sponsorName: 'TGEX Head',
+        sponsorName: 'Tgex Academy Head',
         placementParentId: 'DX-482917',
-        placementName: 'TGEX Head (شاخه مستقیم)',
+        placementName: 'Tgex Academy Head (شاخه مستقیم)',
         placementSide: 'left',
         rank: 'Member (عضو جدید)',
         level: 'سطح ۱ (Level A)',
@@ -2112,7 +1535,7 @@ class DatabaseService {
 
     while (current && current.sponsorId && depth <= 10) {
       const sponsorId = current.sponsorId.trim();
-      if (!sponsorId || sponsorId === 'TGEX-ROOT' || sponsorId === 'ROOT') break;
+      if (!sponsorId || sponsorId === 'Tgex Academy-ROOT' || sponsorId === 'ROOT') break;
       
       const sponsor = this.getUserById(sponsorId);
       if (!sponsor) {
@@ -2240,8 +1663,8 @@ class DatabaseService {
     ]);
 
     const fallbackSponsorId =
-      target.sponsorId && target.sponsorId !== target.id ? target.sponsorId : 'TGEX-ROOT';
-    const fallbackSponsorName = target.sponsorName || 'ریشه پلتفرم تیجکس';
+      target.sponsorId && target.sponsorId !== target.id ? target.sponsorId : 'Tgex Academy-ROOT';
+    const fallbackSponsorName = target.sponsorName || 'ریشه آکادمی تیجکس';
     const fallbackPlacementId =
       target.placementParentId && target.placementParentId !== target.id
         ? target.placementParentId
@@ -2728,6 +2151,13 @@ class DatabaseService {
     };
     requests.unshift(newReq);
     this.saveWithdrawalRequests(requests);
+    notificationService.add(req.userId, {
+      category: 'financial',
+      tone: 'info',
+      title: 'درخواست برداشت ثبت شد',
+      message: `درخواست برداشت ${newReq.amountUsdt} USDT شما ثبت شد و در انتظار بررسی قرار گرفت.`,
+      actionPage: 'dashboard'
+    });
     return newReq;
   }
 
@@ -2740,6 +2170,13 @@ class DatabaseService {
     requests[idx].reviewedAtPersian = getPersianDateTimeNow();
     requests[idx].txHash = txHash || '';
     this.saveWithdrawalRequests(requests);
+    notificationService.add(requests[idx].userId, {
+      category: 'financial',
+      tone: 'success',
+      title: 'درخواست برداشت تأیید شد',
+      message: `درخواست برداشت ${requests[idx].amountUsdt} USDT شما تأیید و پرداخت شد.`,
+      actionPage: 'dashboard'
+    });
     return true;
   }
 
@@ -2752,6 +2189,13 @@ class DatabaseService {
     requests[idx].reviewedByAdminEmail = adminEmail;
     requests[idx].reviewedAtPersian = getPersianDateTimeNow();
     this.saveWithdrawalRequests(requests);
+    notificationService.add(requests[idx].userId, {
+      category: 'financial',
+      tone: 'danger',
+      title: 'درخواست برداشت رد شد',
+      message: `درخواست برداشت شما رد شد.${reason ? ` دلیل: ${reason}` : ''}`,
+      actionPage: 'dashboard'
+    });
     return true;
   }
 
@@ -2803,7 +2247,7 @@ class DatabaseService {
     const users = this.getUsers();
     
     let sql = `-- =======================================================
--- TGEX PLATFORM DATABASE SCHEMA & SEED DATA (HYBRID SYSTEM)
+-- TGEX ACADEMY PLATFORM DATABASE SCHEMA & SEED DATA
 -- Target Engine: MySQL 8.0+ / MariaDB 10.4+ (cPanel Compatible)
 -- Character Set: utf8mb4 / Collation: utf8mb4_unicode_ci
 -- Generated at: ${new Date().toISOString()}
@@ -2822,9 +2266,9 @@ CREATE TABLE \`users\` (
   \`username\` VARCHAR(50) NOT NULL COMMENT 'Unique username',
   \`email\` VARCHAR(100) NOT NULL COMMENT 'Email address',
   \`phone\` VARCHAR(20) DEFAULT NULL COMMENT 'International Phone Number',
-  \`sponsor_id\` VARCHAR(32) NOT NULL DEFAULT 'TGEX-ROOT' COMMENT 'Direct Sponsor ID',
+  \`sponsor_id\` VARCHAR(32) NOT NULL DEFAULT 'Tgex Academy-ROOT' COMMENT 'Direct Sponsor ID',
   \`sponsor_name\` VARCHAR(100) DEFAULT NULL COMMENT 'Sponsor display name',
-  \`placement_parent_id\` VARCHAR(32) NOT NULL DEFAULT 'TGEX-ROOT' COMMENT 'Tree Placement Parent ID',
+  \`placement_parent_id\` VARCHAR(32) NOT NULL DEFAULT 'Tgex Academy-ROOT' COMMENT 'Tree Placement Parent ID',
   \`placement_name\` VARCHAR(100) DEFAULT NULL COMMENT 'Placement display label',
   \`placement_side\` ENUM('left','center','right') NOT NULL DEFAULT 'left' COMMENT 'Hybrid Branch Side',
   \`rank\` VARCHAR(50) NOT NULL DEFAULT 'Member' COMMENT 'Organizational Rank Title',

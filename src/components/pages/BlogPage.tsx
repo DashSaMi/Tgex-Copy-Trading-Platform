@@ -54,14 +54,14 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
         { id: 'Reward Model & Matrix', label: 'طرح درآمدی و ماتریس' },
         { id: 'Copy Trading Guides', label: 'آموزش و راهنماها' },
         { id: 'Security & Crypto', label: 'امنیت و صرافی' },
-        { id: 'Tgex News', label: 'اخبار تیجکس' }
+        { id: 'Tgex Academy News', label: 'اخبار آکادمی تیجکس' }
       ]
     : [
         { id: 'all', label: 'All Articles' },
         { id: 'Reward Model & Matrix', label: 'Reward Model & Matrix' },
         { id: 'Copy Trading Guides', label: 'Strategy Guides' },
         { id: 'Security & Crypto', label: 'Security & Exchange' },
-        { id: 'Tgex News', label: 'TGEX News' }
+        { id: 'Tgex Academy News', label: 'Academy News' }
       ];
 
   const getPostTitle = (p: BlogPost) => (isFa ? p.title : p.titleEn || p.title);
@@ -106,7 +106,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
           <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#070B14] to-slate-950" />
           <img
             src={blogHeroImg}
-            alt={isFa ? 'تحلیل‌های بازار و پژوهش تیجکس' : 'TGEX Research & Editorial Studio'}
+            alt={isFa ? 'تحلیل‌های بازار و پژوهش آکادمی تیجکس' : 'Tgex Academy Research & Editorial Studio'}
             referrerPolicy="no-referrer"
             loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-45"
@@ -116,7 +116,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
           <div className="relative z-10 max-w-3xl mx-auto text-center space-y-6">
             <div className="flex items-center justify-center gap-2 text-xs font-mono text-cyan-300 font-bold">
               <BookOpen className="w-4 h-4 text-cyan-400" />
-              <span>{isFa ? 'ژورنال و پایگاه دانش تیجکس' : 'TGEX RESEARCH & EDITORIAL DESK'}</span>
+              <span>{isFa ? 'ژورنال و پایگاه دانش آکادمی تیجکس' : 'TGEX ACADEMY RESEARCH & EDITORIAL DESK'}</span>
             </div>
 
             <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight text-balance leading-[1.15]">
@@ -397,7 +397,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
               {isFa ? 'آماده بررسی ساختار شبکه هستید؟' : 'READY TO EXPLORE THE NETWORK?'}
             </div>
             <h3 className="text-xl sm:text-2xl font-black text-white">
-              {isFa ? 'ساختار ۲۰ سطحی و رتبه‌های سازمانی تیجکس را بررسی کنید' : 'Explore TGEX 20-Level Matrix & Leadership Ranks'}
+              {isFa ? 'ساختار ۲۰ سطحی و رتبه‌های سازمانی آکادمی تیجکس را بررسی کنید' : 'Explore Tgex Academy 20-Level Matrix & Leadership Ranks'}
             </h3>
           </div>
           <div className="flex flex-wrap items-center gap-3 shrink-0">
@@ -414,7 +414,7 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
               className="px-5 py-3 rounded-xl bg-gradient-to-r from-blue-600 to-cyan-500 hover:from-blue-500 hover:to-cyan-400 text-white text-xs font-bold shadow-lg shadow-blue-600/25 flex items-center gap-2 transition cursor-pointer"
             >
               <Rocket className="w-4 h-4" />
-              <span>{isFa ? 'ثبت‌نام در تیجکس' : 'Join TGEX'}</span>
+              <span>{isFa ? 'ثبت‌نام در آکادمی' : 'Join Academy'}</span>
             </button>
           </div>
         </motion.section>

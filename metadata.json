@@ -1,6 +1,6 @@
 {
-  "name": "Tgex - Copy Trading Marketing Platform",
-  "description": "The public fintech platform uniting institutional copy trading connectivity with a structured 20-level marketing network.",
+  "name": "Tgex Academy - Education & Copy Trading Platform",
+  "description": "Tgex Academy: an ecosystem for copy-trading education, market news analysis, non-custodial copy trading, a transparent 20-layer commission on realized profits, and a roadmap toward Web3 and AI.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

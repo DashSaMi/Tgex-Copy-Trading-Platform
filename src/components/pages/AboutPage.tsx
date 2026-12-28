@@ -26,7 +26,10 @@ import {
   TrendingUp,
   ChevronRight,
   ChevronLeft,
-  HelpCircle
+  HelpCircle,
+  GraduationCap,
+  PlayCircle,
+  CheckCircle2
 } from 'lucide-react';
 
 interface AboutPageProps {
@@ -52,8 +55,8 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
       icon: Lock,
       title: isFa ? (cms?.about?.pillar1Title || 'معماری بدون تصدی (Non-Custodial)') : 'Zero-Custody Architecture',
       desc: isFa
-        ? (cms?.about?.pillar1Desc || 'دارایی‌ها همواره در حساب شخصی کاربر در صرافی باقی می‌ماند. تیجکس هیچ‌گونه دسترسی برداشت ندارد و صرفاً زیرساخت محاسبه پاداش بازاریابی را فراهم می‌کند.')
-        : 'Capital remains strictly in your personal exchange account. TGEX provides zero-withdrawal marketing telemetry and transparent reward accounting.',
+        ? (cms?.about?.pillar1Desc || 'دارایی‌ها همواره در حساب شخصی کاربر در صرافی باقی می‌ماند. آکادمی تیجکس هیچ‌گونه دسترسی برداشت ندارد و صرفاً زیرساخت محاسبه پاداش بازاریابی را فراهم می‌کند.')
+        : 'Capital remains strictly in your personal exchange account. Tgex Academy provides zero-withdrawal marketing telemetry and transparent reward accounting.',
       badgeBg: 'bg-blue-500/10 border-blue-500/30',
       iconColor: 'text-blue-400',
       dotBg: 'bg-blue-500',
@@ -72,10 +75,10 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
     },
     {
       icon: Zap,
-      title: isFa ? (cms?.about?.pillar3Title || 'توزیع قطعی و شفاف ۲۰٪ بازاریابی') : 'Deterministic 20% Marketing Split',
+      title: isFa ? (cms?.about?.pillar3Title || 'محاسبه شفاف و سرورساید پاداش‌ها') : 'Server-Side Reward Engine',
       desc: isFa
-        ? (cms?.about?.pillar3Desc || 'تفکیک دقیق سود: ۵۰٪ سرمایه‌گذار، ۳۰٪ تریدر و ۲۰٪ سیستم بازاریابی (۳٪ مستقیم، ۱۴٪ شبکه ۲۰ سطحی و ۳٪ استخر رهبری).')
-        : 'Exact profit split: 50% Investor, 30% Trader, and 20% Marketing Pool (3% Direct, 14% across 20 Network Levels, and 3% Leadership Pool).',
+        ? (cms?.about?.pillar3Desc || 'محاسبه لحظه‌ای و شفاف پورسانت‌های شبکه بر پایه سود محقق‌شده (Realized Profit)، بدون کارمزد پنهان و با گزارش‌گیری کامل در داشبورد کاربری.')
+        : 'Real-time, transparent network commission accounting based strictly on realised profit — no hidden fees, with full reporting in your dashboard.',
       badgeBg: 'bg-emerald-500/10 border-emerald-500/30',
       iconColor: 'text-emerald-400',
       dotBg: 'bg-emerald-500',
@@ -134,7 +137,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
           <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#070B14] to-slate-950" />
           <img
             src={aboutHqImg}
-            alt={isFa ? 'دفتر مرکزی و زیرساخت معماری تیجکس' : 'TGEX Institutional Fintech Headquarters'}
+            alt={isFa ? 'آکادمی تیجکس؛ آموزش کپی تریدینگ و تحلیل اخبار' : 'Tgex Academy — Copy Trading Education & News'}
             referrerPolicy="no-referrer"
             loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-55"
@@ -150,11 +153,11 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
                 transition={{ delay: 0.1 }}
                 className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-300"
               >
-                <span className="font-bold">TGEX</span>
+                <span className="font-bold">TGEX ACADEMY</span>
                 <span aria-hidden="true" className="text-slate-600">·</span>
-                <span>{isFa ? (cms?.about?.tagline || 'درباره اکوسیستم تیجکس') : 'ABOUT TGEX ECOSYSTEM'}</span>
+                <span>{isFa ? (cms?.about?.tagline || 'درباره آکادمی تیجکس') : 'ABOUT TGEX ACADEMY'}</span>
                 <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className="text-slate-400">{isFa ? 'زیرساخت بازاریابی صرافی' : 'EXCHANGE MARKETING INFRASTRUCTURE'}</span>
+                <span className="text-slate-400">{isFa ? 'آموزش، تحلیل اخبار و کپی تریدینگ' : 'EDUCATION · NEWS · COPY TRADING'}</span>
               </motion.div>
 
               <motion.h1
@@ -168,11 +171,11 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
                     <span>{cms.about.title}</span>
                   ) : (
                     <>
-                      معماری نوین{' '}
+                      آکادمی تیجکس؛{' '}
                       <span className="bg-clip-text text-transparent bg-gradient-to-l from-blue-400 via-cyan-300 to-emerald-400">
-                        بازاریابی شبکه‌ای
+                        یادگیری کپی تریدینگ
                       </span>{' '}
-                      و توسعه اکوسیستم
+                      و تحلیل اخبار بازار
                     </>
                   )
                 ) : (
@@ -193,35 +196,35 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
                 className="text-sm sm:text-base text-slate-300 max-w-2xl leading-relaxed"
               >
                 {isFa
-                  ? (cms?.about?.subtitle || 'تیجکس به‌عنوان بازوی بازاریابی و توسعه ساختار ۲۰ سطحی صرافی طراحی شده است تا تقسیم سود شفاف، ارتقای رتبه‌های شایستگی و همکاری تیمی پایدار را با استانداردهای بین‌المللی ارائه دهد.')
-                  : 'TGEX is engineered as the dedicated 20-level exchange marketing ecosystem delivering transparent profit-sharing accounting, merit-based leadership ranks, and institutional governance.'}
+                  ? (cms?.about?.subtitle || 'آکادمی تیجکس (Tgex Academy) یک مرکز آموزش و تحلیل است که کپی تریدینگ، مدیریت ریسک، بررسی اخبار بازار و ساختار کمیسیون ۲۰ لایه را به زبان ساده آموزش می‌دهد و در کنار آن امکان کپی تریدینگ غیرحضانتی و درآمدزایی شفاف را فراهم می‌کند.')
+                  : 'Tgex Academy (Tgex Academy) is an education and analysis hub that teaches copy trading, risk management, market news and the 20-layer commission structure in plain language — paired with non-custodial copy trading and transparent rewards.'}
               </motion.p>
             </div>
 
-            {/* Key Architectural Ratio Summary */}
+            {/* Tgex Academy Highlight */}
             <motion.div
               initial={{ opacity: 0, y: 18 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.34, duration: 0.5 }}
-              className="lg:col-span-4 rounded-2xl bg-slate-950/85 border border-white/15 backdrop-blur-md p-5 space-y-3"
+              className="lg:col-span-4 rounded-2xl bg-slate-950/85 border border-cyan-500/25 backdrop-blur-md p-5 space-y-3"
             >
-              <div className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">
-                {isFa ? 'الگوی رسمی توزیع سود' : 'OFFICIAL PROFIT ALLOCATION'}
+              <div className="flex items-center gap-2 text-[11px] font-mono text-cyan-300 uppercase tracking-wider">
+                <GraduationCap className="w-4 h-4 shrink-0" />
+                <span>{isFa ? 'آکادمی تیجکس (Tgex Academy)' : 'TGEX ACADEMY'}</span>
               </div>
-              <div className="grid grid-cols-3 gap-2 text-center">
-                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-white/5">
-                  <div className="text-lg font-black text-emerald-400 font-mono tabular-nums">50%</div>
-                  <div className="text-[10px] text-slate-300 mt-0.5">{isFa ? 'سرمایه‌گذار' : 'Investor'}</div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-white/5">
-                  <div className="text-lg font-black text-blue-400 font-mono tabular-nums">30%</div>
-                  <div className="text-[10px] text-slate-300 mt-0.5">{isFa ? 'تریدر' : 'Trader'}</div>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-white/5">
-                  <div className="text-lg font-black text-cyan-400 font-mono tabular-nums">20%</div>
-                  <div className="text-[10px] text-slate-300 mt-0.5">{isFa ? 'بازاریابی' : 'Marketing'}</div>
-                </div>
-              </div>
+              <p className="text-[11px] leading-relaxed text-slate-300">
+                {isFa
+                  ? 'مرکز آموزش رسمی آکادمی تیجکس؛ ویدیوها و فایل‌های PDF طبقه‌بندی‌شده بر اساس رتبه شما، از اتصال امن API و منطق کپی‌تریدینگ تا تحلیل اخبار، مدیریت ریسک و ساختار کمیسیون ۲۰ لایه.'
+                  : 'Tgex Academy’s official learning hub — rank-gated videos and PDF material covering secure API connection, copy-trading mechanics, market news, risk management, and the 20-layer commission matrix.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('education')}
+                className="w-full px-4 py-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-200 border border-cyan-500/30 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <span>{isFa ? 'ورود به بخش آموزش' : 'Enter Education'}</span>
+                {isFa ? <ArrowLeft className="w-3.5 h-3.5 shrink-0" /> : <ArrowRight className="w-3.5 h-3.5 shrink-0" />}
+              </button>
             </motion.div>
           </div>
         </motion.div>
@@ -256,7 +259,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
               </p>
               <div className="pt-4 border-t border-white/10 flex items-center justify-between text-xs text-slate-400 font-mono tabular-nums">
                 <span>{isFa ? (cms?.about?.missionStat || '۲۰ سطح ساختار شبکه') : '20 Network Layers'}</span>
-                <span className="text-blue-400">{isFa ? 'توزیع ۱۴٪ + ۳٪ + ۳٪' : '14% + 3% + 3% Split'}</span>
+                <span className="text-blue-400">{isFa ? 'شفافیت کامل پاداش‌ها' : 'Full Reward Transparency'}</span>
               </div>
             </div>
           </motion.div>
@@ -310,7 +313,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
             {isFa ? 'بنیان‌های فنی سامانه' : 'CORE ENGINEERING PILLARS'}
           </div>
           <h2 className="text-3xl sm:text-4xl font-black text-white text-balance">
-            {isFa ? '۳ ستون اصلی معماری تیجکس' : 'The 3 Architectural Pillars'}
+            {isFa ? '۳ ستون اصلی آکادمی تیجکس' : 'The 3 Pillars of Tgex Academy'}
           </h2>
           <p className="text-slate-400 max-w-2xl mx-auto text-sm">
             {isFa
@@ -363,6 +366,97 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
       </section>
 
       {/* ═══════════════════════════════════════════════════════
+          SECTION 3B: TGEX ACADEMY — OFFICIAL LEARNING HUB
+          ═══════════════════════════════════════════════════════ */}
+      <section className="px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto py-14">
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true }}
+          transition={{ duration: 0.45 }}
+          className="relative rounded-3xl overflow-hidden border border-cyan-500/20 bg-gradient-to-br from-cyan-950/40 via-slate-900/90 to-slate-950 p-8 sm:p-12"
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+            <div className="lg:col-span-7 space-y-4">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/25 text-[11px] font-mono text-cyan-300">
+                <GraduationCap className="w-4 h-4 shrink-0" />
+                <span>{isFa ? 'آکادمی رسمی تیجکس (Tgex Academy)' : 'Official Tgex Academy'}</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-black text-white text-balance">
+                {isFa ? 'آموزش گام‌به‌گام: از اتصال صرافی تا کپی تریدینگ و کمیسیون ۲۰ لایه' : 'Step-by-step: From Exchange Connection to Copy Trading & 20-Layer Commissions'}
+              </h2>
+              <p className="text-sm sm:text-base text-slate-300/85 leading-relaxed">
+                {isFa
+                  ? 'آکادمی تیجکس یک مرکز آموزشی متمرکز است که محتوای ویدیویی و فایل‌های PDF را بر اساس رتبه سازمانی شما در دسترس قرار می‌دهد. هدف ما این است که هر عضو، مستقل و بدون نیاز به دانش فنی پیشرفته، کپی تریدینگ و مدیریت ریسک را بیاموزد، اخبار بازار را تحلیل کند و ساختار کمیسیون ۲۰ لایه را بشناسد.'
+                  : 'Tgex Academy is a centralized learning center that unlocks video courses and PDF guides based on your organizational rank. Members learn copy trading and risk management, follow market news, securely connect their exchange account, and understand the 20-layer commission structure — without needing advanced technical knowledge.'}
+              </p>
+              <div className="flex flex-wrap gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('education')}
+                  className="px-6 py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-sm shadow-xl shadow-cyan-600/20 flex items-center gap-2 transition cursor-pointer"
+                >
+                  <PlayCircle className="w-4 h-4 shrink-0" />
+                  <span>{isFa ? 'مشاهده محتوای آموزشی' : 'Browse Educational Content'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('faq')}
+                  className="px-6 py-3 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-100 font-bold text-sm border border-white/15 hover:border-cyan-400/40 flex items-center gap-2 transition cursor-pointer"
+                >
+                  <span>{isFa ? 'سوالات متداول' : 'FAQ'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  {
+                    icon: Lock,
+                    title: isFa ? 'اتصال امن API' : 'Secure API Connection',
+                    desc: isFa ? 'راهنمای کلید فقط-خواندنی و بدون مجوز برداشت' : 'Read-only key setup with zero withdrawal access'
+                  },
+                  {
+                    icon: TrendingUp,
+                    title: isFa ? 'مبانی کپی‌تریدینگ' : 'Copy-Trading Basics',
+                    desc: isFa ? 'انتخاب تریدر، تخصیص سرمایه و حد ضرر' : 'Trader selection, allocation, and stop-loss'
+                  },
+                  {
+                    icon: ShieldCheck,
+                    title: isFa ? 'مدیریت ریسک' : 'Risk Management',
+                    desc: isFa ? 'تحلیل دراداون و تنوع‌بخشی به سبد' : 'Drawdown analysis and portfolio diversification'
+                  },
+                  {
+                    icon: Network,
+                    title: isFa ? 'درک ماتریس ۲۰ سطحی' : 'Understanding the 20-Level Matrix',
+                    desc: isFa ? 'منطق Sponsor، Spillover و تحلیل شبکه' : 'Sponsor logic, Spillover, and network analytics'
+                  }
+                ].map((item, i) => (
+                  <div
+                    key={i}
+                    className="p-4 rounded-2xl bg-slate-950/70 border border-white/10 hover:border-cyan-500/30 transition-colors"
+                  >
+                    <item.icon className="w-5 h-5 text-cyan-400 mb-2.5" />
+                    <div className="text-sm font-bold text-white mb-1">{item.title}</div>
+                    <div className="text-[11px] text-slate-400 leading-relaxed">{item.desc}</div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-3 leading-relaxed flex items-start gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                <span>
+                  {isFa
+                    ? 'محتوای هر رتبه به صورت خودکار برای اعضای همان رتبه و بالاتر آزاد می‌شود.'
+                    : 'Content for each rank is automatically unlocked for members at that rank and above.'}
+                </span>
+              </p>
+            </div>
+          </div>
+        </motion.div>
+      </section>
+
+      {/* ═══════════════════════════════════════════════════════
           SECTION 4: INTERACTIVE ECOSYSTEM BENTO EXPLORER
           ═══════════════════════════════════════════════════════ */}
       <section className="px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto py-14">
@@ -401,7 +495,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
               <ArrowUpRight className="w-5 h-5 text-slate-500 group-hover:text-white transition-colors" />
             </div>
             <div className="space-y-2 pt-8">
-              <div className="text-[11px] font-mono text-blue-400">14% NETWORK · 20 LAYERS</div>
+              <div className="text-[11px] font-mono text-blue-400">20 LAYERS · LOCAL NETWORK</div>
               <h3 className="text-2xl font-black text-white">
                 {isFa ? 'طرح درآمدی ۲۰ سطحی و منطق Spillover' : '20-Level Plan & Spillover Matrix'}
               </h3>
@@ -542,7 +636,7 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
           <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-[#070B14] to-slate-950" />
           <img
             src={ctaBgImg}
-            alt={isFa ? 'پشتیبانی تخصصی تیجکس' : 'TGEX Support Infrastructure'}
+            alt={isFa ? 'پشتیبانی تخصصی آکادمی تیجکس' : 'Tgex Academy Support Infrastructure'}
             referrerPolicy="no-referrer"
             loading="lazy"
             className="absolute inset-0 w-full h-full object-cover object-center opacity-60"
@@ -560,8 +654,8 @@ export const AboutPage: React.FC<AboutPageProps> = ({ onNavigate }) => {
               </h2>
               <p className="text-slate-300 text-sm leading-relaxed">
                 {isFa
-                  ? 'در هر ساعت از شبانه‌روز می‌توانید از طریق تیکت مستقیم با کارشناسان فنی و بازاریابی تیجکس در ارتباط باشید.'
-                  : 'Connect directly with TGEX technical and marketing specialists at any time through our support desk.'}
+                  ? 'در هر ساعت از شبانه‌روز می‌توانید از طریق تیکت مستقیم با کارشناسان فنی و آموزشی آکادمی تیجکس در ارتباط باشید.'
+                  : 'Connect directly with Tgex Academy technical and education specialists at any time through our support desk.'}
               </p>
             </div>
 

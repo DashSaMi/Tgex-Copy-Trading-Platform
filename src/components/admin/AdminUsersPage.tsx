@@ -1403,7 +1403,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
               <h3 className="font-bold text-white text-sm">حساب‌های معاملاتی و اتصال کپی ترید</h3>
               <div className="p-4 rounded-xl bg-slate-900/80 border border-white/5 flex items-center justify-between">
                 <div>
-                  <div className="font-bold text-white">حساب معاملاتی متصل: Tgex Institutional Pro</div>
+                  <div className="font-bold text-white">حساب معاملاتی متصل: Tgex Academy Institutional Pro</div>
                   <div className="text-slate-400 text-[11px]">استراتژی فعال: Trend Momentum Grid (Alpha-1)</div>
                 </div>
                 <span className="px-2.5 py-1 rounded bg-emerald-500/10 text-emerald-400 font-bold">

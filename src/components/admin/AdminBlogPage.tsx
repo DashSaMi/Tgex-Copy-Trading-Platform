@@ -159,7 +159,7 @@ export const AdminBlogPage: React.FC = () => {
     setTagsInput('کپی تریدینگ, ماتریس ۲۰ سطحی, آموزش, سود دلاری');
     setStatus('published');
     setAuthorName('مهندس آریا شایان');
-    setAuthorRole('معمار سیستم مالی تیجکس');
+    setAuthorRole('معمار سیستم مالی آکادمی تیجکس');
     setAuthorAvatar(authorAria);
     setReadTime(5);
     setIsFeatured(false);
@@ -921,7 +921,7 @@ export const AdminBlogPage: React.FC = () => {
                       <option value="طرح درآمدی و ماتریس">طرح درآمدی و ماتریس</option>
                       <option value="آموزش کپی تریدینگ">آموزش کپی تریدینگ</option>
                       <option value="امنیت و کریپتو">امنیت و کریپتو</option>
-                      <option value="اخبار تیجکس">اخبار تیجکس</option>
+                      <option value="اخبار آکادمی تیجکس">اخبار آکادمی تیجکس</option>
                     </select>
                   </div>
 

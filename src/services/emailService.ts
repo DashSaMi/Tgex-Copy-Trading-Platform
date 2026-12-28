@@ -1,5 +1,5 @@
 /**
- * Email Dispatch Service for TGEX Authentication & OTP Verification
+ * Email Dispatch Service for Tgex Academy Authentication & OTP Verification
  * Supports both Live External Providers (Resend, SendGrid, SMTP) and Mock/Test Dispatch
  */
 
@@ -54,7 +54,7 @@ export const emailService = {
       expiresAt: Date.now() + 5 * 60 * 1000 // 5 minutes
     });
 
-    console.info(`%c[TGEX Email OTP] Code for ${cleanEmail}: ${generatedCode}`, 'color: #38bdf8; font-weight: bold;');
+    console.info(`%c[Tgex Academy Email OTP] Code for ${cleanEmail}: ${generatedCode}`, 'color: #38bdf8; font-weight: bold;');
 
     return {
       success: true,

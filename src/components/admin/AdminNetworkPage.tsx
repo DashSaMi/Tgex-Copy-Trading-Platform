@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AdminUserItem, PageId } from '../../types';
 import { databaseService, DbUserEntity, NetworkEarningsRow, resolveGlobalPositionNumber, globalPositionLetterFromNumber } from '../../services/db/databaseService';
 import { resolveUserDisplayName } from '../../services/db/commissionEngine';
+import { AdminPlacementPanel } from './AdminPlacementPanel';
 import { useLanguage } from '../../context/LanguageContext';
 import { 
   Network, 
@@ -59,9 +60,9 @@ function buildDynamicTreeFromDatabase(): TreeNodeData {
   if (!users || users.length === 0) {
     return {
       id: 'DX-482917',
-      name: 'TGEX Head',
+      name: 'Tgex Academy Head',
       username: 'tgex_head',
-      sponsorName: 'ریشه شبکه تیجکس',
+      sponsorName: 'ریشه شبکه آکادمی تیجکس',
       sponsorId: 'TGEX-ROOT',
       placementName: 'شاخه اصلی سیستم هیبرید',
       placementId: 'ROOT',
@@ -103,7 +104,7 @@ function buildDynamicTreeFromDatabase(): TreeNodeData {
       id: u.id,
       name: resolveUserDisplayName(u),
       username: u.username,
-      sponsorName: u.sponsorName || 'TGEX Head',
+      sponsorName: u.sponsorName || 'Tgex Academy Head',
       sponsorId: u.sponsorId || 'DX-482917',
       placementName: u.placementName || `${u.fullName} (${u.placementSide === 'left' ? 'شاخه چپ' : 'شاخه راست'})`,
       placementId: u.placementParentId || 'ROOT',
@@ -394,6 +395,9 @@ export const AdminNetworkPage: React.FC<AdminNetworkPageProps> = ({
           <span>بروزرسانی درخت</span>
         </button>
       </div>
+
+      {/* Positioning system administration (pending seats, rules, policy, history) */}
+      <AdminPlacementPanel />
 
       {/* 1. SEARCH USER & INSPECTOR BAR */}
       <div className="p-5 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4 shadow-xl">

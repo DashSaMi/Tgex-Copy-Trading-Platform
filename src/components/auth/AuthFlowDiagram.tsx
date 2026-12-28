@@ -86,13 +86,13 @@ export const AuthFlowDiagram: React.FC<AuthFlowDiagramProps> = ({ onNavigate }) 
       <div className="text-center max-w-2xl mx-auto space-y-5">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-slate-300 text-[11px] font-bold font-mono tracking-widest uppercase">
           <ShieldCheck className="w-3.5 h-3.5" />
-          معماری کامل احراز هویت تیجکس
+          معماری کامل احراز هویت آکادمی تیجکس
         </div>
         <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
           سند معماری سیستم امنیت
         </h1>
         <p className="text-sm text-slate-400 leading-relaxed max-w-xl mx-auto">
-          جداسازی کامل لایه‌های احراز هویت فرانت‌اند، سرور میانی تیجکس و رابط کاربری اتصال به صرافی خارجی با استانداردهای امنیتی بدون افشای کلیدها.
+          جداسازی کامل لایه‌های احراز هویت فرانت‌اند، سرور میانی آکادمی تیجکس و رابط کاربری اتصال به صرافی خارجی با استانداردهای امنیتی بدون افشای کلیدها.
         </p>
       </div>
 
@@ -178,7 +178,7 @@ export const AuthFlowDiagram: React.FC<AuthFlowDiagramProps> = ({ onNavigate }) 
               معماری اتصال سه‌لایه‌ای امن
             </h2>
             <p className="text-xs font-mono text-slate-500">
-              Frontend → TGEX Backend → External Exchange
+              Frontend → Tgex Academy Backend → External Exchange
             </p>
           </div>
 
@@ -201,7 +201,7 @@ export const AuthFlowDiagram: React.FC<AuthFlowDiagramProps> = ({ onNavigate }) 
             <div className="p-6 rounded-2xl bg-slate-900 border border-slate-700 space-y-5 relative overflow-hidden">
               <div className="flex items-center gap-2.5 text-white font-bold text-sm border-b border-slate-800 pb-4 relative z-10">
                 <Server className="w-4 h-4 text-slate-400" />
-                <span>۲. سرور واسط (TGEX)</span>
+                <span>۲. سرور واسط (Tgex Academy)</span>
               </div>
               <ul className="space-y-3 text-slate-300 text-xs font-sans relative z-10">
                 <li>• هشینگ پسوردها با الگوریتم bcrypt</li>

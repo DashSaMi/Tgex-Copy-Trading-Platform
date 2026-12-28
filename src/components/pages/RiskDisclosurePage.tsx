@@ -56,8 +56,8 @@ export const RiskDisclosurePage: React.FC<RiskDisclosurePageProps> = ({ onNaviga
           </h2>
           <p className="text-slate-400">
             {language === 'fa'
-              ? 'کاربر باید تنها با سرمایه‌ای اقدام به معامله و کپی کند که توانایی تحمل زیان احتمالی آن را دارد. هیچ مشاوره‌ای در تیجکس (Tgex) به عنوان توصیه سرمایه‌گذاری قطعی تلقی نمی‌گردد.'
-              : 'Users should only trade and copy with capital they can afford to lose. No advice provided by Tgex should be construed as definitive investment recommendations.'}
+              ? 'کاربر باید تنها با سرمایه‌ای اقدام به معامله و کپی کند که توانایی تحمل زیان احتمالی آن را دارد. هیچ مشاوره‌ای در آکادمی تیجکس (Tgex Academy) به عنوان توصیه سرمایه‌گذاری قطعی تلقی نمی‌گردد.'
+              : 'Users should only trade and copy with capital they can afford to lose. No advice provided by Tgex Academy should be construed as definitive investment recommendations.'}
           </p>
         </section>
       </div>

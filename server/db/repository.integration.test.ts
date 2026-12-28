@@ -48,6 +48,16 @@ function resetStaging(): void {
   db.exec('DELETE FROM documents');
   db.exec('DELETE FROM user_rank_overrides');
   db.exec('DELETE FROM deleted_users');
+  db.exec('DELETE FROM placement_history');
+  db.exec('DELETE FROM placement_closure');
+  db.exec('DELETE FROM placement_requests');
+  db.exec('DELETE FROM positioning_rules');
+  db.exec('DELETE FROM commission_periods');
+  db.exec('DELETE FROM auth_sessions');
+  // Reset the explicit matrix policy to the platform default (placement basis,
+  // no compression, no roll-up) so tests never leak policy into each other.
+  repo.setMatrixPolicy({ basis: 'placement', compression: false, rollUp: false, windowLevels: 20 });
+  repo.setPlatformSetting('PLACEMENT_REASSIGN_ENABLED', '0');
 }
 
 let seq = 0;
@@ -77,6 +87,8 @@ function addUser(o: {
     sponsorName: o.sponsorId || '',
     placementParentId: o.placementParentId || '',
     placementName: o.placementParentId || '',
+    placementStatus: 'ACTIVE',
+    placementOffset: 1,
     rank: o.rank || 'استارتر (Starter)',
     kycStatus: 'approved',
     accountStatus: 'active',
@@ -89,7 +101,7 @@ function addUser(o: {
     callexWeekProfitUsdt: o.callexWeekProfitUsdt ?? 0,
     callexWeekKey: o.callexWeekKey ?? null,
     callexWeeklyProfitUsdt: o.callexWeeklyProfitUsdt ?? 0
-  });
+  }, { trustedPlacementWrite: true });
 }
 
 function ledgerRows() {
@@ -451,10 +463,12 @@ test('integration: the 21st referral is placed by spillover but keeps the real s
     username: 'TST-R21',
     sponsorId: resolved.sponsorId,
     placementParentId: resolved.placementParentId,
+    placementStatus: 'ACTIVE',
+    placementOffset: 1,
     rank: 'استارتر (Starter)',
     kycStatus: 'approved',
     accountStatus: 'active'
-  });
+  }, { trustedPlacementWrite: true });
   assert.equal(r21.sponsorId, 'TST-S', 'sponsorId must be persisted unchanged');
   assert.equal(r21.placementParentId, 'TST-C1', 'placementParentId must be persisted as the spillover target');
 
@@ -497,12 +511,14 @@ test('integration: registering the same referral twice never creates a duplicate
     username: 'TST-DUP',
     sponsorId: 'TST-S',
     placementParentId: 'TST-S',
+    placementStatus: 'ACTIVE' as const,
+    placementOffset: 1,
     rank: 'استارتر (Starter)',
     kycStatus: 'approved' as const,
     accountStatus: 'active' as const
   };
-  repo.upsertUser(payload);
-  repo.upsertUser({ ...payload, fullName: 'TST-DUP UPDATED' });
+  repo.upsertUser(payload, { trustedPlacementWrite: true });
+  repo.upsertUser({ ...payload, fullName: 'TST-DUP UPDATED' }, { trustedPlacementWrite: true });
 
   const rows = repo.getAllUsers().filter(u => u.id === 'TST-DUP');
   assert.equal(rows.length, 1, 'upsert must never duplicate a user row');
@@ -520,19 +536,30 @@ test('integration: the DB router serves registration, spillover and Callex resol
 
   const app = express();
   app.use(express.json());
-  app.use('/api/db', createDbRouter());
+  app.use('/api/db', createDbRouter({
+    verifyAdmin: (req) => (req.headers.authorization === 'Bearer admin-token' ? { sub: 'admin@tgex.test', role: 'super_admin' } : null)
+  }));
   const server = app.listen(0);
   const port = (server.address() as any).port;
   const base = `http://127.0.0.1:${port}/api/db`;
+  const adminHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer admin-token' };
 
   try {
-    // The 21st referral is resolved by the registration resolver, then persisted
-    // through the same POST /users endpoint the client uses.
+    // Registration through POST /users (admin-authorized): the sponsor relationship
+    // is stored, but placement fields supplied by the client are IGNORED (protected
+    // fields) and the new member enters PENDING_PLACEMENT until the sponsor assigns
+    // a seat. The same endpoint now requires admin authorization (S-1).
+    const noAuthRes = await fetch(`${base}/users`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'TST-HTTP21', email: 'http21@staging.test' })
+    });
+    assert.equal(noAuthRes.status, 401);
     const roster = repo.getAllUsers() as any[];
     const resolved = databaseService.resolveSponsorAndPlacement('TST-S', undefined, roster);
     const postRes = await fetch(`${base}/users`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: adminHeaders,
       body: JSON.stringify({
         id: 'TST-HTTP21',
         email: 'http21@staging.test',
@@ -546,20 +573,23 @@ test('integration: the DB router serves registration, spillover and Callex resol
     const postBody: any = await postRes.json();
     assert.equal(postBody.success, true);
     assert.equal(postBody.data.sponsorId, 'TST-S');
-    assert.equal(postBody.data.placementParentId, 'TST-C1');
+    assert.equal(postBody.data.placementParentId, '', 'client-supplied placementParentId must be ignored');
+    assert.equal(postBody.data.placementStatus, 'PENDING_PLACEMENT', 'new members enter PENDING_PLACEMENT');
+    assert.equal(postBody.data.placementDepth, null);
 
     // The persisted user is visible through GET /users/:id.
-    const getRes = await fetch(`${base}/users/TST-HTTP21`);
+    const getRes = await fetch(`${base}/users/TST-HTTP21`, { headers: adminHeaders });
     const getBody: any = await getRes.json();
     assert.equal(getBody.data.id, 'TST-HTTP21');
     assert.equal(getBody.data.sponsorId, 'TST-S');
+    assert.equal(getBody.data.placementStatus, 'PENDING_PLACEMENT');
 
-    // Callex pending-review resolution is exposed on the router.
+    // Callex pending-review resolution is exposed on the router (admin only).
     addUser({ id: 'TST-U9', email: 'u9@staging.test', callexLastPeriodKey: TWO_MONTHS_AGO, callexPrevCumulativeUsdt: 1000 });
     repo.applyCallexSummary('u9@staging.test', { total_deposits: 0, total_copytrade_profit: 1600 });
     const resolveRes = await fetch(`${base}/callex/resolve-pending`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: adminHeaders,
       body: JSON.stringify({ email: 'u9@staging.test', action: 'accept' })
     });
     assert.equal(resolveRes.status, 200);
@@ -570,7 +600,7 @@ test('integration: the DB router serves registration, spillover and Callex resol
     // A malformed action is rejected.
     const badRes = await fetch(`${base}/callex/resolve-pending`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: adminHeaders,
       body: JSON.stringify({ email: 'u9@staging.test', action: 'nonsense' })
     });
     assert.equal(badRes.status, 400);
@@ -661,11 +691,13 @@ test('integration: client databaseService mirrors server management-approval cap
     username: 'TST-PEND',
     sponsorId: 'TST-CL1',
     placementParentId: 'TST-CL1',
+    placementStatus: 'ACTIVE',
+    placementOffset: 1,
     rank: 'استارتر (Starter)',
     kycStatus: 'pending',
     accountStatus: 'active',
     profitUsdt: 500
-  });
+  }, { trustedPlacementWrite: true });
   const negChild = addUser({ id: 'TST-NEG', sponsorId: 'TST-CL1', placementParentId: 'TST-CL1', profitUsdt: -200 });
 
   repo.recalculateAllNetworkEarnings();
@@ -702,8 +734,11 @@ test('integration: client databaseService mirrors server management-approval cap
   assert.equal(databaseService.getUserRelationalData('TST-SM1')!.totalEarningsUsdt, 12);
 });
 
-test('integration: compressed roll-up commission sums identically in SQLite commission_ledger and user totals', () => {
+test('integration: legacy policy (sponsor chain + compression + roll-up) still sums identically in ledger and user totals', () => {
   resetStaging();
+  // Explicitly select the legacy interpretation for this scenario — compression
+  // and roll-up are configurable flags, never silently implied.
+  repo.setMatrixPolicy({ basis: 'sponsor', compression: true, rollUp: true });
   // ROOT (Senior Manager -> 20 lvls, 20 pts) -> INACT (pending, compressed) -> ST1 (Starter, 3 lvls) -> M1 (Starter) -> M2 (Starter) -> LEAF ($1000 profit)
   addUser({ id: 'TST-ROOT', rank: 'مدیر ارشد (Senior Manager)' });
   repo.setRankOverride('TST-ROOT', 'rank_senior_manager', 'test-admin@tgex.test');
@@ -714,11 +749,13 @@ test('integration: compressed roll-up commission sums identically in SQLite comm
     username: 'TST-INACT',
     sponsorId: 'TST-ROOT',
     placementParentId: 'TST-ROOT',
+    placementStatus: 'ACTIVE',
+    placementOffset: 1,
     rank: 'استارتر (Starter)',
     kycStatus: 'pending',
     accountStatus: 'active',
     profitUsdt: 0
-  });
+  }, { trustedPlacementWrite: true });
   addUser({ id: 'TST-ST1', sponsorId: 'TST-INACT', placementParentId: 'TST-INACT', rank: 'استارتر (Starter)' });
   addUser({ id: 'TST-M1', sponsorId: 'TST-ST1', placementParentId: 'TST-ST1', rank: 'استارتر (Starter)' });
   addUser({ id: 'TST-M2', sponsorId: 'TST-M1', placementParentId: 'TST-M1', rank: 'استارتر (Starter)' });
