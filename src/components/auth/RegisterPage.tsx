@@ -42,7 +42,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [sponsorCode, setSponsorCode] = useState('DX-482917');
+  const [sponsorCode, setSponsorCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState('');
@@ -98,6 +98,10 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
       inheritedLayer: undefined
     };
   }, [sponsorCode]);
+
+  // Only flag the field when a code was actually typed and is rejected — an empty
+  // field must stay neutral (never pre-filled with a real referral code).
+  const sponsorInvalid = !!sponsorCode.trim() && (!sponsorValidation || !sponsorValidation.valid);
 
   // Live username validation (format + uniqueness against the roster)
   const usernameValidation = useMemo(() => {
@@ -615,21 +619,23 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     type="text"
                     value={sponsorCode}
                     onChange={(e) => setSponsorCode(e.target.value)}
-                    placeholder={isFa ? 'مثال: DX-482917' : 'e.g. DX-482917'}
+                    placeholder={isFa ? 'کد معرف حامی خود را وارد کنید' : 'Enter your sponsor referral code'}
                     required
                     className={`w-full px-4 py-3 rounded-xl bg-slate-950 border text-white text-sm font-mono focus:outline-none transition ${
                       sponsorValidation?.valid
                         ? 'border-emerald-500/60 focus:border-emerald-500'
-                        : 'border-rose-500/50 focus:border-rose-500'
+                        : sponsorInvalid
+                          ? 'border-rose-500/50 focus:border-rose-500'
+                          : 'border-white/15 focus:border-blue-500'
                     }`}
                     dir="ltr"
                   />
                   <div className="absolute right-3 top-1/2 -translate-y-1/2">
                     {sponsorValidation?.valid ? (
                       <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                    ) : (
+                    ) : sponsorInvalid ? (
                       <AlertTriangle className="w-5 h-5 text-rose-400" />
-                    )}
+                    ) : null}
                   </div>
                 </div>
 
@@ -654,9 +660,13 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                       </span>
                     </div>
                   </div>
-                ) : (
+                ) : sponsorInvalid ? (
                   <div className="text-xs text-rose-400 font-mono">
                     {isFa ? 'کد معرف نامعتبر است یا در پایگاه داده یافت نشد' : 'Referral code is invalid or not registered'}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-400 font-mono">
+                    {isFa ? 'کد معرف واقعی حامی خود را وارد نمایید.' : 'Enter the real referral code of your sponsor.'}
                   </div>
                 )}
               </div>

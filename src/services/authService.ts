@@ -553,6 +553,10 @@ export class MockAuthService implements IAuthService {
     // E.g., if sponsor is in Layer B, new user becomes Layer C with Level C's commission rate
     const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
 
+    // Using the TGEX Head (admin) referral code places the member directly at
+    // Global Position 1 (A) and requires no manual location verification.
+    const usesAdminReferral = databaseService.isAdminReferralCode(resolvedSp.sponsorId);
+
     const randomNum = Math.floor(100000 + Math.random() * 900000);
     const userId = 'usr_' + randomNum;
     const dbUserId = 'DX-' + randomNum;
@@ -610,7 +614,8 @@ export class MockAuthService implements IAuthService {
       placementSide: resolvedSp.placementSide,
       rank: 'استارتر (Starter)',
       level: layerInfo.networkLevel,
-      globalPosition: layerInfo.levelLetter,
+      globalPosition: usesAdminReferral ? 'A' : layerInfo.levelLetter,
+      usedAdminReferral: usesAdminReferral,
       accountStatus: 'active',
       volumeUsdt: 0,
       profitUsdt: 0,
@@ -735,6 +740,9 @@ export class MockAuthService implements IAuthService {
       const resolvedSp = databaseService.resolveSponsorAndPlacement(pendingSponsor);
       const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
 
+      // Admin (TGEX Head) referral code -> Global Position 1 (A), no location verification.
+      const usesAdminReferral = databaseService.isAdminReferralCode(resolvedSp.sponsorId);
+
       // Use the username chosen on the sign-up form; fall back to a derived one.
       const desiredUsername = sanitizeUsername(pendingReg?.username) || `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`;
       const chosenUsername = ensureUniqueUsername(desiredUsername, [email, userId, dbUserId]);
@@ -783,7 +791,8 @@ export class MockAuthService implements IAuthService {
         placementSide: resolvedSp.placementSide,
         rank: 'استارتر (Starter)',
         level: layerInfo.networkLevel,
-        globalPosition: layerInfo.levelLetter,
+        globalPosition: usesAdminReferral ? 'A' : layerInfo.levelLetter,
+        usedAdminReferral: usesAdminReferral,
         accountStatus: 'active',
         volumeUsdt: 0,
         profitUsdt: 0,

@@ -34,6 +34,7 @@ import {
   Download,
   Copy,
   Check,
+  Key,
   X
 } from 'lucide-react';
 import { 
@@ -387,6 +388,35 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
           </div>
           <div className="text-[11px] text-amber-400 font-medium">
             دوره تسویه فعال و جاری
+          </div>
+        </div>
+
+        {/* KPI 9: Admin (TGEX Head) Referral Code Usage */}
+        <div
+          onClick={() => onSwitchTab('settings')}
+          className="p-5 rounded-2xl bg-slate-900/60 hover:bg-slate-900 border border-white/10 hover:border-cyan-500/40 transition cursor-pointer space-y-3 shadow-lg group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">
+              ثبت‌نام با کد معرف مدیر (Admin Referral)
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center group-hover:scale-110 transition">
+              <Key className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="text-2xl sm:text-3xl font-black text-cyan-300 font-mono" dir="ltr">
+            {(kpis.adminReferralUsageCount ?? 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] font-medium">
+            <span
+              className={`px-2 py-0.5 rounded-md border font-bold ${
+                kpis.adminReferralActive
+                  ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+                  : 'text-rose-400 border-rose-500/30 bg-rose-500/10'
+              }`}
+            >
+              {kpis.adminReferralActive ? 'فعال (Active)' : 'غیرفعال (Deactivated)'}
+            </span>
           </div>
         </div>
 

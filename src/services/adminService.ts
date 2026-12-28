@@ -10,7 +10,7 @@ import {
   LevelBreakdownItem,
   User
 } from '../types';
-import { databaseService } from './db/databaseService';
+import { databaseService, getAdminReferralActive, setAdminReferralActive } from './db/databaseService';
 import { defaultIsEligible } from './db/commissionEngine';
 import { getDoc, setDoc } from './db/docStore';
 
@@ -116,8 +116,25 @@ class AdminService {
       currentMonthUsdt,
       userGrowthPercent: 0,
       networkGrowthPercent: 0,
-      profitGrowthPercent: 0
+      profitGrowthPercent: 0,
+      adminReferralUsageCount: databaseService.getAdminReferralUsageCount(),
+      adminReferralActive: getAdminReferralActive()
     };
+  }
+
+  /** How many members joined using the TGEX Head (admin) referral code. */
+  getAdminReferralUsageCount(): number {
+    return databaseService.getAdminReferralUsageCount();
+  }
+
+  /** Whether the TGEX Head (admin) referral code is currently active. Default: active. */
+  isAdminReferralActive(): boolean {
+    return getAdminReferralActive();
+  }
+
+  /** Enable / disable the TGEX Head (admin) referral code. */
+  setAdminReferralActive(active: boolean): void {
+    setAdminReferralActive(active);
   }
 
   /**

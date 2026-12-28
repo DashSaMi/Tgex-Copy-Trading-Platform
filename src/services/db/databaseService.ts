@@ -238,6 +238,12 @@ export interface DbUserEntity {
    * drives commission. Persisted in the `global_position` column.
    */
   globalPosition?: string;
+  /**
+   * True when the member registered with the TGEX Head (admin) referral code.
+   * Such members are auto-placed at Global Position 1 (A) and require NO manual
+   * location/position verification by an admin.
+   */
+  usedAdminReferral?: boolean;
   accountStatus: 'active' | 'suspended' | 'pending'; // ENUM('active', 'suspended', 'pending')
   volumeUsdt: number;              // DECIMAL(14,2) (Defaults to 0.00 until external API is connected)
   profitUsdt: number;              // DECIMAL(14,2) (Defaults to 0.00 until external API is connected)
@@ -442,6 +448,27 @@ export function formatGlobalPosition(user?: Partial<DbUserEntity> & Partial<User
   if (n <= 0) return '';
   const letter = globalPositionLetterFromNumber(n);
   return `${letter} (جایگاه ${n})`;
+}
+
+/**
+ * The TGEX Head / apex admin account. Registering with its referral code places
+ * the member directly at Global Position 1 (A) and skips manual location
+ * verification (they already sit on the apex's first seat).
+ */
+export const HEAD_ADMIN_USER_ID = 'DX-482917';
+
+/** Persisted admin switch: whether the TGEX Head referral code may be used. Default: active. */
+export const ADMIN_REFERRAL_SETTING_KEY = 'admin_referral_code_setting';
+
+/** Reads the admin-referral switch. Defaults to ACTIVE when never configured. */
+export function getAdminReferralActive(): boolean {
+  const saved = getDoc<{ active?: boolean } | null>(ADMIN_REFERRAL_SETTING_KEY, null);
+  return saved?.active !== false; // default active
+}
+
+/** Persists the admin-referral switch (active / deactive). */
+export function setAdminReferralActive(active: boolean): void {
+  setDoc(ADMIN_REFERRAL_SETTING_KEY, { active: !!active });
 }
 
 export function getUnlockedDownlineDepthForRank(rankStr?: string, userId?: string, email?: string, override?: string): number {
@@ -1496,20 +1523,25 @@ class DatabaseService {
     }
 
     const trimmed = code.trim();
-    
-    // Special Root bypass for apex network initialization if needed
-    if (trimmed.toUpperCase() === 'ROOT' || trimmed.toUpperCase() === 'TGEX-ROOT') {
-      const rootUser = this.getUserById('DX-482917');
-      if (rootUser) {
-        return { valid: true, user: rootUser };
-      }
-    }
 
-    const matchedUser = this.getUserById(trimmed);
+    // Special Root bypass for apex network initialization if needed
+    const isRootAlias =
+      trimmed.toUpperCase() === 'ROOT' ||
+      trimmed.toUpperCase() === 'TGEX-ROOT' ||
+      trimmed.toUpperCase() === HEAD_ADMIN_USER_ID;
+    const matchedUser = isRootAlias ? this.getUserById(HEAD_ADMIN_USER_ID) : this.getUserById(trimmed);
     if (!matchedUser) {
       return { 
         valid: false, 
         error: `کد معرف «${trimmed}» در سامانه تیجکس یافت نشد. لطفاً کد معرف واقعی حامی خود را بررسی و مجدداً وارد فرمایید.` 
+      };
+    }
+
+    // The TGEX Head (admin) referral code can be switched off from the admin panel.
+    if (matchedUser.id === HEAD_ADMIN_USER_ID && !getAdminReferralActive()) {
+      return {
+        valid: false,
+        error: 'استفاده از کد معرف مدیر (TGEX Head) در حال حاضر توسط مدیریت غیرفعال شده است.'
       };
     }
 
@@ -1808,6 +1840,31 @@ class DatabaseService {
         (u.sponsorName && u.sponsorName.toLowerCase() === sponsorIdOrUsername.toLowerCase())
       );
     });
+  }
+
+  /** True when the given code resolves to the TGEX Head (admin) account. */
+  isAdminReferralCode(code?: string): boolean {
+    if (!code || !code.trim()) return false;
+    const u = this.getUserById(code.trim());
+    return !!u && u.id === HEAD_ADMIN_USER_ID;
+  }
+
+  /**
+   * How many members joined using the TGEX Head (admin) referral code — directly
+   * sponsored by the Head. Used by the admin panel referral counter.
+   */
+  getAdminReferralUsageCount(): number {
+    return this.getDirectReferrals(HEAD_ADMIN_USER_ID).length;
+  }
+
+  /** Whether the TGEX Head (admin) referral code may currently be used. Default: active. */
+  getAdminReferralActive(): boolean {
+    return getAdminReferralActive();
+  }
+
+  /** Enable / disable the TGEX Head (admin) referral code. */
+  setAdminReferralActive(active: boolean): void {
+    setAdminReferralActive(active);
   }
 
   /**

@@ -554,6 +554,10 @@ export interface AdminKPISummary {
   userGrowthPercent: number;
   networkGrowthPercent: number;
   profitGrowthPercent: number;
+  /** Members who joined using the TGEX Head (admin) referral code. */
+  adminReferralUsageCount: number;
+  /** Whether the admin referral code is currently active (default: true). */
+  adminReferralActive: boolean;
 }
 
 export interface LevelBreakdownItem {

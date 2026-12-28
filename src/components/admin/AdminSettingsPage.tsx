@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { PageId } from '../../types';
+import { databaseService } from '../../services/db/databaseService';
 import { 
   Settings as SettingsIcon, 
   ShieldCheck, 
@@ -13,7 +14,8 @@ import {
   Terminal, 
   Database,
   Layers,
-  Key
+  Key,
+  UserPlus
 } from 'lucide-react';
 
 export const AdminSettingsPage: React.FC<{ onNavigate?: (page: PageId) => void }> = () => {
@@ -24,11 +26,21 @@ export const AdminSettingsPage: React.FC<{ onNavigate?: (page: PageId) => void }
   const [oracleSyncIntervalSec, setOracleSyncIntervalSec] = useState(15);
   const [maxMatrixDepth, setMaxMatrixDepth] = useState(20);
   const [kycAutoApproval, setKycAutoApproval] = useState(false);
+  const [adminReferralActive, setAdminReferralActiveState] = useState<boolean>(() => databaseService.getAdminReferralActive());
+  const [adminReferralUsageCount, setAdminReferralUsageCount] = useState<number>(() => databaseService.getAdminReferralUsageCount());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3000);
+  };
+
+  const handleToggleAdminReferral = () => {
+    const next = !adminReferralActive;
+    databaseService.setAdminReferralActive(next);
+    setAdminReferralActiveState(next);
+    setAdminReferralUsageCount(databaseService.getAdminReferralUsageCount());
+    showToast(next ? 'کد معرف مدیر (TGEX Head) فعال شد.' : 'کد معرف مدیر (TGEX Head) غیرفعال شد.');
   };
 
   const handleSaveSettings = (e: React.FormEvent) => {
@@ -200,6 +212,54 @@ export const AdminSettingsPage: React.FC<{ onNavigate?: (page: PageId) => void }
 
             <div className="p-3 bg-slate-950 rounded-2xl border border-white/5 text-[11px] text-slate-400">
               پروتکل امنیتی: تمام اتصالات به صرافی دارای امضای دیجیتال HMAC-SHA256 هستند.
+            </div>
+          </div>
+        </div>
+
+        {/* Section 5: Admin (TGEX Head) Referral Code Control */}
+        <div className="md:col-span-2 p-6 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4">
+          <div className="flex items-center gap-2 text-cyan-400 font-bold text-sm border-b border-white/10 pb-3">
+            <Key className="w-4 h-4" />
+            <span>کد معرف مدیر (Admin Referral Code) — TGEX Head</span>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-4 p-3 bg-slate-950 rounded-2xl border border-white/5">
+              <div>
+                <div className="font-bold text-white">استفاده از کد معرف مدیر:</div>
+                <div className="text-[11px] text-slate-400">
+                  وقتی فعال باشد، کاربرانی که با کد معرف مدیر ثبت‌نام کنند مستقیماً در «جایگاه سراسری ۱ (A)» قرار می‌گیرند و نیازی به تأیید موقعیت/جایگاه توسط مدیر ندارند.
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={adminReferralActive}
+                onClick={handleToggleAdminReferral}
+                className={`shrink-0 relative w-12 h-6 rounded-full transition ${adminReferralActive ? 'bg-emerald-500' : 'bg-slate-700'}`}
+                title={adminReferralActive ? 'غیرفعال کردن' : 'فعال کردن'}
+              >
+                <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${adminReferralActive ? 'left-0.5' : 'right-0.5'}`} />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 p-3 bg-slate-950 rounded-2xl border border-white/5 text-[11px] text-slate-300">
+              <UserPlus className="w-4 h-4 text-cyan-400 shrink-0" />
+              <span>
+                تعداد کاربرانی که تاکنون با کد معرف مدیر ثبت‌نام کرده‌اند:{' '}
+                <strong className="text-white font-mono">{adminReferralUsageCount}</strong> کاربر
+              </span>
+            </div>
+
+            <div
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${
+                adminReferralActive
+                  ? 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10'
+                  : 'text-rose-400 border-rose-500/30 bg-rose-500/10'
+              }`}
+            >
+              <span>وضعیت فعلی:</span>
+              <span>{adminReferralActive ? 'فعال (Active)' : 'غیرفعال (Deactivated)'}</span>
             </div>
           </div>
         </div>
