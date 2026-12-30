@@ -20,7 +20,7 @@ function walk(dir, out = []) {
   return out;
 }
 
-const HERO_PRELOAD = '    <link rel="preload" as="image" type="image/avif" href="/neon-trading-dashboard-800-v2.avif" imagesrcset="/neon-trading-dashboard-480-v2.avif 480w, /neon-trading-dashboard-800-v2.avif 800w, /neon-trading-dashboard-1400-v2.avif 1400w" imagesizes="(min-width: 1280px) 750px, (min-width: 1000px) 56vw, (min-width: 640px) 650px, calc(100vw - 32px)" fetchpriority="high">';
+const HERO_PRELOAD = '    <link rel="preload" as="image" type="image/avif" href="/neon-trading-dashboard-800-v3.avif" imagesrcset="/neon-trading-dashboard-480-v3.avif 480w, /neon-trading-dashboard-800-v3.avif 800w, /neon-trading-dashboard-1400-v3.avif 1400w" imagesizes="(min-width: 1280px) 750px, (min-width: 1000px) 56vw, (min-width: 640px) 650px, calc(100vw - 32px)" fetchpriority="high">';
 
 // Route-specific HTML shell for `/`: preloads the above-the-fold hero artwork
 // so the browser starts downloading it before React mounts. Other routes use

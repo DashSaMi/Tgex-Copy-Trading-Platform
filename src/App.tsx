@@ -9,6 +9,7 @@ import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { LanguageLoadingOverlay } from './components/LanguageLoadingOverlay';
 import { TopLoadingBar } from './components/TopLoadingBar';
+import { PageSpinner } from './components/PageSpinner';
 
 // Pages
 // MainPage stays eager because it is the `/` landing route. Every other route,
@@ -112,6 +113,16 @@ function AppContent() {
   const [adminSessionReady, setAdminSessionReady] = useState<boolean>(false);
   const [barActive, setBarActive] = useState<boolean>(true);
   const [hasNavigated, setHasNavigated] = useState<boolean>(false);
+  const [routeLoading, setRouteLoading] = useState<boolean>(false);
+
+  // Show the simple circular page loader briefly on route changes so every
+  // navigation gives immediate visual feedback (lazy chunks keep it visible
+  // for as long as they are still loading).
+  useEffect(() => {
+    if (!routeLoading) return;
+    const id = window.setTimeout(() => setRouteLoading(false), 260);
+    return () => window.clearTimeout(id);
+  }, [routeLoading, currentPage]);
 
   // Drive the transparent fixed top loading bar. It stays on while the SQL
   // snapshot is still hydrating, then completes and fades on every route
@@ -239,6 +250,7 @@ function AppContent() {
     const handlePopState = () => {
       const route = resolveRouteFromPathname(window.location.pathname);
       setHasNavigated(true);
+      setRouteLoading(true);
       setCurrentPage(route.page);
       if (route.blogSlug) {
         setSelectedBlogSlug(route.blogSlug);
@@ -378,6 +390,7 @@ function AppContent() {
     }
 
     setHasNavigated(true);
+    if (targetPage !== currentPage) setRouteLoading(true);
     setCurrentPage(targetPage);
     const nextPath = targetPage === 'home'
       ? '/'
@@ -461,7 +474,7 @@ function AppContent() {
     return (
       <>
         <TopLoadingBar active={barActive} />
-        <div className="min-h-screen bg-[#05070A]" dir="ltr" />
+        <PageSpinner className="min-h-screen bg-[#05070A]" label={language === 'fa' ? 'در حال بارگذاری...' : 'Loading...'} />
       </>
     );
   }
@@ -490,7 +503,7 @@ function AppContent() {
             <span className="text-xs text-slate-500 font-mono">Tgex Academy AdSpace # {sharedAdUserId}</span>
           </div>
 
-          <Suspense fallback={null}>
+          <Suspense fallback={<PageSpinner className="min-h-[40vh]" />}>
             <AdCanvasPage userId={sharedAdUserId} isPublicShared={true} />
           </Suspense>
         </div>
@@ -503,7 +516,7 @@ function AppContent() {
     return (
       <>
         <TopLoadingBar active={barActive} />
-        <Suspense fallback={<div className="min-h-screen bg-[#05070A]" />}>
+        <Suspense fallback={<PageSpinner className="min-h-screen bg-[#05070A]" />}>
           <AdminLoginPage
             onNavigate={handleNavigate}
             onAdminLoginSuccess={() => {
@@ -533,7 +546,7 @@ function AppContent() {
             </button>
           </div>
         )}
-        <Suspense fallback={<div className="min-h-screen bg-[#05070A]" />}>
+        <Suspense fallback={<PageSpinner className="min-h-screen bg-[#05070A]" />}>
           <AdminLayout
             currentUser={currentUser}
             onNavigatePage={handleNavigate}
@@ -603,7 +616,10 @@ function AppContent() {
 
       {/* Main Page Content Body */}
       <main className="flex-1 overflow-x-clip">
-        <Suspense fallback={null}>
+        {routeLoading ? (
+          <PageSpinner className="min-h-[60vh]" label={language === 'fa' ? 'در حال بارگذاری صفحه...' : 'Loading page...'} />
+        ) : (
+        <Suspense fallback={<PageSpinner className="min-h-[60vh]" label={language === 'fa' ? 'در حال بارگذاری صفحه...' : 'Loading page...'} />}>
         <AnimatePresence
           mode="wait"
           custom={{ authDir: authTransitionDir, isRtl: dir === 'rtl' }}
@@ -793,6 +809,7 @@ function AppContent() {
           </motion.div>
         </AnimatePresence>
         </Suspense>
+        )}
       </main>
 
       {/* Global Footer */}

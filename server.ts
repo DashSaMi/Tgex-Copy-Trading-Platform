@@ -2335,10 +2335,10 @@ async function startServer() {
           res.setHeader('Cache-Control', 'no-cache, must-revalidate');
         } else if (/\.avif$/i.test(base)) {
           res.setHeader('Content-Type', 'image/avif');
-          if (/^neon-trading-dashboard-.*-v2\.avif$/i.test(base)) {
+          if (/^neon-trading-dashboard-.*-v\d+\.avif$/i.test(base)) {
             res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
-        } else if (/^neon-trading-dashboard-.*-v2\.webp$/i.test(base)) {
+        } else if (/^neon-trading-dashboard-.*-v\d+\.webp$/i.test(base)) {
           res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
         }
       }

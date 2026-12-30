@@ -76,13 +76,13 @@ type TileTone = 'cyan' | 'emerald' | 'blue' | 'amber' | 'violet' | 'indigo';
 const HOME_SCROLL_STORAGE_KEY = 'tgex_home_scroll_target';
 const HOME_SCROLL_EVENT = 'tgex:scroll-section';
 
-const HERO_ARTWORK_FALLBACK = '/neon-trading-dashboard-800-fallback.jpg';
-const HERO_ARTWORK_AVIF_480 = '/neon-trading-dashboard-480-v2.avif';
-const HERO_ARTWORK_AVIF_800 = '/neon-trading-dashboard-800-v2.avif';
-const HERO_ARTWORK_AVIF_1400 = '/neon-trading-dashboard-1400-v2.avif';
-const HERO_ARTWORK_WEBP_480 = '/neon-trading-dashboard-480-v2.webp';
-const HERO_ARTWORK_WEBP_800 = '/neon-trading-dashboard-800-v2.webp';
-const HERO_ARTWORK_WEBP_1400 = '/neon-trading-dashboard-1400-v2.webp';
+const HERO_ARTWORK_FALLBACK = '/neon-trading-dashboard-800-fallback.png';
+const HERO_ARTWORK_AVIF_480 = '/neon-trading-dashboard-480-v3.avif';
+const HERO_ARTWORK_AVIF_800 = '/neon-trading-dashboard-800-v3.avif';
+const HERO_ARTWORK_AVIF_1400 = '/neon-trading-dashboard-1400-v3.avif';
+const HERO_ARTWORK_WEBP_480 = '/neon-trading-dashboard-480-v3.webp';
+const HERO_ARTWORK_WEBP_800 = '/neon-trading-dashboard-800-v3.webp';
+const HERO_ARTWORK_WEBP_1400 = '/neon-trading-dashboard-1400-v3.webp';
 const HERO_ARTWORK_SIZES =
   '(min-width: 1280px) 750px, (min-width: 1000px) 56vw, (min-width: 640px) 650px, calc(100vw - 32px)';
 
