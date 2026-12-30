@@ -129,7 +129,16 @@ CREATE TABLE IF NOT EXISTS ranks (
   required_direct_active  TINYINT     NOT NULL DEFAULT 0,
   required_leg_rank_id    VARCHAR(50) DEFAULT NULL,
   required_leg_count      TINYINT     NOT NULL DEFAULT 0,
-  requires_approval       TINYINT(1)  NOT NULL DEFAULT 0
+  requires_approval       TINYINT(1)  NOT NULL DEFAULT 0,
+  badge                   VARCHAR(16)  DEFAULT NULL,
+  badge_bg                VARCHAR(120) DEFAULT NULL,
+  description             TEXT         DEFAULT NULL,
+  required_team_aum       DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  max_leg_volume_percent  DECIMAL(6,2)  NOT NULL DEFAULT 100.00,
+  required_leg_rank_name  VARCHAR(80)   DEFAULT NULL,
+  required_leg_rank_order INT           NOT NULL DEFAULT 0,
+  unlocked_matrix_levels  VARCHAR(255)  DEFAULT NULL,
+  leadership_pool_points  INT           NOT NULL DEFAULT 0
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS commission_ledger (
@@ -231,13 +240,22 @@ CREATE TABLE IF NOT EXISTS kyc_audit_logs (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS admin_users (
-  id            VARCHAR(32) NOT NULL PRIMARY KEY,
-  email         VARCHAR(100) NOT NULL UNIQUE,
-  password_hash VARCHAR(255) NOT NULL,
-  password_salt VARCHAR(64)  DEFAULT NULL,
-  role          VARCHAR(40)  NOT NULL DEFAULT 'admin',
-  permissions   JSON         DEFAULT NULL,
-  created_at    DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+  id               VARCHAR(32) NOT NULL PRIMARY KEY,
+  email            VARCHAR(100) NOT NULL UNIQUE,
+  password_hash    VARCHAR(255) NOT NULL,
+  password_salt    VARCHAR(64)  DEFAULT NULL,
+  role             VARCHAR(40)  NOT NULL DEFAULT 'admin',
+  permissions      JSON         DEFAULT NULL,
+  full_name        VARCHAR(120) DEFAULT NULL,
+  username         VARCHAR(80)  DEFAULT NULL,
+  role_title       VARCHAR(120) DEFAULT NULL,
+  status           VARCHAR(20)  NOT NULL DEFAULT 'active',
+  avatar           VARCHAR(16)  DEFAULT NULL,
+  allowed_tabs     JSON         DEFAULT NULL,
+  permission_level VARCHAR(20)  DEFAULT NULL,
+  last_login       DATETIME     DEFAULT NULL,
+  created_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS admin_audit_logs (
@@ -273,7 +291,7 @@ CREATE TABLE IF NOT EXISTS support_tickets (
   user_full_name VARCHAR(100) DEFAULT NULL,
   category       VARCHAR(60)  DEFAULT NULL,
   description    TEXT         DEFAULT NULL,
-  image_url      VARCHAR(255) DEFAULT NULL,
+  image_url      LONGTEXT,
   status         ENUM('pending','read_and_answered','ended') NOT NULL DEFAULT 'pending',
   rating_points  TINYINT      DEFAULT NULL,
   created_at     DATETIME     DEFAULT NULL,
@@ -318,7 +336,7 @@ CREATE TABLE IF NOT EXISTS platform_settings (
 -- Generic JSON document store for content-style datasets (CMS, SEO, Blog,
 -- and the former localStorage key/value registries).
 CREATE TABLE IF NOT EXISTS documents (
-  doc_key    VARCHAR(120) NOT NULL PRIMARY KEY,
+  doc_key    VARCHAR(191) NOT NULL PRIMARY KEY,
   doc_value  LONGTEXT,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -339,6 +357,9 @@ CREATE TABLE IF NOT EXISTS education_content (
   id          VARCHAR(64)  NOT NULL PRIMARY KEY,
   title       VARCHAR(255) NOT NULL,
   description TEXT,
+  title_en    VARCHAR(255) DEFAULT NULL,
+  description_en TEXT,
+  cover_image TEXT,
   type        ENUM('video','pdf') NOT NULL,
   source      ENUM('upload','link') NOT NULL DEFAULT 'link',
   url         TEXT NOT NULL,
@@ -417,4 +438,14 @@ CREATE TABLE IF NOT EXISTS commission_periods (
   finalized_by VARCHAR(100) DEFAULT NULL,
   note         VARCHAR(255) DEFAULT NULL,
   updated_at   DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+
+CREATE TABLE IF NOT EXISTS blog_engagement (
+  slug       VARCHAR(140) NOT NULL,
+  visitor_id VARCHAR(80)  NOT NULL,
+  kind       ENUM('view','like') NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (slug, visitor_id, kind),
+  KEY idx_blog_engagement_slug (slug, kind)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

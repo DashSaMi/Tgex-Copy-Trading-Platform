@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { PageId, AuthStateType, User } from '../../types';
 import { authService } from '../../services/authService';
+import { useLanguage } from '../../context/LanguageContext';
 import { 
   MailCheck, 
   ArrowLeft, 
@@ -23,6 +24,9 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
   onNavigate,
   onVerificationComplete
 }) => {
+  const { language, dir } = useLanguage();
+  const isFa = language === 'fa';
+  const L = (fa: string, en: string) => (isFa ? fa : en);
   const targetEmail = email || 'trader@tgex.io';
   const [digits, setDigits] = useState(['', '', '', '', '', '']);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
@@ -107,7 +111,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
   // Perform full verification with step-by-step progress animation
   const executeVerification = async (codeToVerify: string) => {
     if (codeToVerify.length !== 6) {
-      setErrorMessage('لطفاً تمام ۶ رقم کد تأیید را وارد نمایید.');
+      setErrorMessage(L('لطفاً تمام ۶ رقم کد تأیید را وارد نمایید.', 'Please enter all 6 digits of the verification code.'));
       return;
     }
 
@@ -116,14 +120,14 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
     setIsVerifyingProgress(true);
     setVerifyStep(1);
     setVerifyProgressPercent(35);
-    setVerifyStatusText('در حال اعتبارسنجی کد امنیتی ۶ رقمی...');
+    setVerifyStatusText(L('در حال اعتبارسنجی کد امنیتی ۶ رقمی...', 'Validating the 6-digit security code...'));
 
     try {
       // Step 1: Validating OTP token (after 450ms)
       await new Promise(r => setTimeout(r, 450));
       setVerifyStep(2);
       setVerifyProgressPercent(75);
-      setVerifyStatusText('تأیید هویت و صدور نشست امنیتی کاربری (JWT Session)...');
+      setVerifyStatusText(L('تأیید هویت و صدور نشست امنیتی کاربری (JWT Session)...', 'Verifying identity and issuing your secure session (JWT)...'));
 
       const result = await authService.verifyEmail({
         email: targetEmail,
@@ -132,7 +136,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
 
       if (!result.success || !result.user) {
         setIsVerifyingProgress(false);
-        setErrorMessage(result.message || 'کد وارد شده نادرست است یا منقضی شده است.');
+        setErrorMessage(!isFa && result.message ? result.message : (result.message || L('کد وارد شده نادرست است یا منقضی شده است.', 'The code is incorrect or has expired.')));
         return;
       }
 
@@ -140,7 +144,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
       await new Promise(r => setTimeout(r, 550));
       setVerifyStep(3);
       setVerifyProgressPercent(100);
-      setVerifyStatusText('ورود موفقیت‌آمیز! در حال انتقال به داشبورد کاربری...');
+      setVerifyStatusText(L('ورود موفقیت‌آمیز! در حال انتقال به داشبورد کاربری...', 'Verified successfully! Redirecting to your dashboard...'));
 
       setTimeout(() => {
         setIsVerifyingProgress(false);
@@ -149,7 +153,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
 
     } catch (err) {
       setIsVerifyingProgress(false);
-      setErrorMessage('خطایی در اعتبارسنجی کد رخ داد. لطفاً مجدداً امتحان فرمایید.');
+      setErrorMessage(L('خطایی در اعتبارسنجی کد رخ داد. لطفاً مجدداً امتحان فرمایید.', 'An error occurred while verifying the code. Please try again.'));
     }
   };
 
@@ -163,18 +167,18 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
     setCanResend(false);
     setCountdown(60);
     setErrorMessage('');
-    setResendSuccessMessage('در حال ارسال مجدد کد...');
+    setResendSuccessMessage(L('در حال ارسال مجدد کد...', 'Resending code...'));
     
     try {
       const res = await authService.resendVerificationCode(targetEmail);
-      setResendSuccessMessage(res.message);
+      setResendSuccessMessage(isFa ? res.message : L('کد تأیید مجدداً ارسال شد.', 'Verification code resent successfully.'));
     } catch (err) {
-      setErrorMessage('ارسال مجدد کد با خطا مواجه شد.');
+      setErrorMessage(L('ارسال مجدد کد با خطا مواجه شد.', 'Failed to resend the code.'));
     }
   };
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 relative overflow-hidden text-right" dir="rtl">
+    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 relative overflow-hidden text-start" dir={dir}>
       {/* Ambient glows */}
       <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none -z-10"></div>
       <div className="absolute top-10 right-10 w-72 h-72 bg-emerald-500/10 rounded-full blur-[100px] pointer-events-none -z-10"></div>
@@ -187,10 +191,10 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
             <MailCheck className="w-7 h-7 animate-pulse" />
           </div>
           <h1 className="text-2xl font-extrabold text-white">
-            تأیید ایمیل و ورود مستقیم
+            {L('تأیید ایمیل و ورود مستقیم', 'Verify Email & Sign In')}
           </h1>
           <p className="text-xs text-slate-400">
-            کد تأیید ۶ رقمی امن به آدرس ایمیل زیر ارسال گردید:
+            {L('کد تأیید ۶ رقمی امن به آدرس ایمیل زیر ارسال گردید:', 'A secure 6-digit verification code was sent to:')}
           </p>
           <div className="text-xs font-mono font-bold text-blue-400 bg-blue-950/40 border border-blue-500/20 py-1.5 px-3 rounded-xl inline-block" dir="ltr">
             {targetEmail}
@@ -201,16 +205,16 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
         <div className="p-3 rounded-2xl bg-slate-900/80 border border-white/10 text-xs">
           <div className="flex items-center justify-between text-[11px]">
             <span className="text-emerald-400 font-bold flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> ۱. ارسال کد
+              <CheckCircle2 className="w-3.5 h-3.5" /> {L('۱. ارسال کد', '1. Code Sent')}
             </span>
-            <span className="text-slate-600">←</span>
+            <span className="text-slate-600">{dir === 'rtl' ? '←' : '→'}</span>
             <span className="text-blue-400 font-bold flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-blue-400 animate-ping"></span>
-              ۲. درج کد ۶ رقمی
+              {L('۲. درج کد ۶ رقمی', '2. Enter 6-Digit Code')}
             </span>
-            <span className="text-slate-600">←</span>
+            <span className="text-slate-600">{dir === 'rtl' ? '←' : '→'}</span>
             <span className="text-emerald-400 font-bold flex items-center gap-1">
-              <LayoutDashboard className="w-3.5 h-3.5" /> ۳. ورود به داشبورد
+              <LayoutDashboard className="w-3.5 h-3.5" /> {L('۳. ورود به داشبورد', '3. Open Dashboard')}
             </span>
           </div>
         </div>
@@ -239,7 +243,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
             {/* 6-Digit OTP inputs */}
             <div className="space-y-2 text-center">
               <label className="text-xs font-semibold text-slate-300 block">
-                کد ۶ رقمی را وارد نمایید
+                {L('کد ۶ رقمی را وارد نمایید', 'Enter the 6-digit code')}
               </label>
               
               <div className="flex justify-center gap-2" dir="ltr">
@@ -261,7 +265,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
 
             {/* Countdown / Resend Button */}
             <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-white/5">
-              <span>کد را دریافت نکردید؟</span>
+              <span>{L('کد را دریافت نکردید؟', "Didn't receive the code?")}</span>
               {canResend ? (
                 <button
                   type="button"
@@ -269,11 +273,11 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
                   className="text-blue-400 hover:text-blue-300 font-semibold flex items-center gap-1.5 transition"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>ارسال مجدد کد</span>
+                  <span>{L('ارسال مجدد کد', 'Resend Code')}</span>
                 </button>
               ) : (
                 <span className="font-mono text-slate-500">
-                  ارسال مجدد تا ({countdown} ثانیه)
+                  {isFa ? `ارسال مجدد تا (${countdown} ثانیه)` : `Resend in ${countdown}s`}
                 </span>
               )}
             </div>
@@ -287,12 +291,12 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
               {isVerifyingProgress ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin text-white" />
-                  <span>در حال اعتبارسنجی و ورود به داشبورد...</span>
+                  <span>{L('در حال اعتبارسنجی و ورود به داشبورد...', 'Verifying & signing you in...')}</span>
                 </>
               ) : (
                 <>
-                  <span>تأیید کد و ورود به داشبورد</span>
-                  <ArrowLeft className="w-4 h-4" />
+                  <span>{L('تأیید کد و ورود به داشبورد', 'Verify Code & Continue')}</span>
+                  {dir === 'rtl' ? <ArrowLeft className="w-4 h-4" /> : <ArrowLeft className="w-4 h-4 rotate-180" />}
                 </>
               )}
             </button>
@@ -306,7 +310,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
               onClick={() => onNavigate('login')}
               className="text-slate-300 hover:underline"
             >
-              بازگشت به صفحه ورود
+              {L('بازگشت به صفحه ورود', 'Back to Sign In')}
             </button>
             <span className="text-slate-700">•</span>
             <button
@@ -314,7 +318,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
               onClick={() => onNavigate('login')}
               className="text-blue-400 hover:underline"
             >
-              تغییر آدرس ایمیل
+              {L('تغییر آدرس ایمیل', 'Change Email Address')}
             </button>
           </div>
 
@@ -324,7 +328,7 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
 
       {/* High-Tech Animated Verification & Redirection Progress Overlay Modal */}
       {isVerifyingProgress && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200" dir="rtl">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200" dir={dir}>
           <div className="w-full max-w-md bg-slate-900 border border-emerald-500/40 rounded-3xl p-6 sm:p-7 shadow-2xl shadow-emerald-500/20 text-center space-y-5 relative overflow-hidden">
             
             {/* Top Glow Ambient */}
@@ -339,10 +343,10 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
             {/* Title & Target */}
             <div className="space-y-1">
               <h3 className="text-lg font-black text-white">
-                تأیید هویت و اتصال به داشبورد
+                {L('تأیید هویت و اتصال به داشبورد', 'Verifying Identity & Connecting to Dashboard')}
               </h3>
               <p className="text-xs text-slate-400">
-                ایمیل کاربر:{' '}
+                {L('ایمیل کاربر:', 'User email:')}{' '}
                 <span className="text-emerald-400 font-mono font-bold" dir="ltr">{targetEmail}</span>
               </p>
             </div>
@@ -356,13 +360,13 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
                 ></div>
               </div>
               <div className="flex justify-between text-[10px] text-slate-400 font-mono">
-                <span>پیشرفت تأیید هویت</span>
+                <span>{L('پیشرفت تأیید هویت', 'Verification progress')}</span>
                 <span className="text-emerald-400 font-bold">{verifyProgressPercent}%</span>
               </div>
             </div>
 
             {/* Steps Visual List */}
-            <div className="bg-slate-950/70 border border-white/10 rounded-2xl p-3.5 space-y-2.5 text-right text-xs">
+            <div className={`bg-slate-950/70 border border-white/10 rounded-2xl p-3.5 space-y-2.5 text-xs ${isFa ? 'text-right' : 'text-left'}`}>
               
               {/* Step 1 */}
               <div className={`flex items-center justify-between p-2 rounded-xl transition ${verifyStep >= 1 ? 'bg-emerald-500/10 text-white' : 'text-slate-500'}`}>
@@ -372,9 +376,9 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
                   ) : (
                     <div className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center font-bold text-[10px] animate-spin">⟳</div>
                   )}
-                  <span className="text-[11px] font-medium">۱. بررسی صحت کد امنیتی ۶ رقمی</span>
+                  <span className="text-[11px] font-medium">{L('۱. بررسی صحت کد امنیتی ۶ رقمی', '1. Validate the 6-digit security code')}</span>
                 </div>
-                <span className="text-[10px] font-mono text-slate-400">{verifyStep > 1 ? 'تکمیل' : 'درحال بررسی'}</span>
+                <span className="text-[10px] font-mono text-slate-400">{verifyStep > 1 ? L('تکمیل', 'Done') : L('درحال بررسی', 'Checking')}</span>
               </div>
 
               {/* Step 2 */}
@@ -385,11 +389,11 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
                   ) : verifyStep === 2 ? (
                     <div className="w-5 h-5 rounded-full bg-emerald-500 text-white flex items-center justify-center font-bold text-[10px] animate-spin">⟳</div>
                   ) : (
-                    <div className="w-5 h-5 rounded-full bg-slate-800 text-slate-500 flex items-center justify-center font-bold text-[10px]">۲</div>
+                    <div className="w-5 h-5 rounded-full bg-slate-800 text-slate-500 flex items-center justify-center font-bold text-[10px]">{isFa ? '۲' : '2'}</div>
                   )}
-                  <span className="text-[11px] font-medium">۲. تأیید هویت و ایجاد نشست امن کاربری</span>
+                  <span className="text-[11px] font-medium">{L('۲. تأیید هویت و ایجاد نشست امن کاربری', '2. Verify identity and create a secure session')}</span>
                 </div>
-                <span className="text-[10px] font-mono text-slate-400">{verifyStep > 2 ? 'تکمیل' : verifyStep === 2 ? 'درحال صدور' : 'در انتظار'}</span>
+                <span className="text-[10px] font-mono text-slate-400">{verifyStep > 2 ? L('تکمیل', 'Done') : verifyStep === 2 ? L('درحال صدور', 'Issuing') : L('در انتظار', 'Waiting')}</span>
               </div>
 
               {/* Step 3 */}
@@ -398,11 +402,11 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
                   {verifyStep === 3 ? (
                     <CheckCircle2 className="w-5 h-5 text-emerald-400 animate-bounce" />
                   ) : (
-                    <div className="w-5 h-5 rounded-full bg-slate-800 text-slate-500 flex items-center justify-center font-bold text-[10px]">۳</div>
+                    <div className="w-5 h-5 rounded-full bg-slate-800 text-slate-500 flex items-center justify-center font-bold text-[10px]">{isFa ? '۳' : '3'}</div>
                   )}
-                  <span className="text-[11px]">۳. انتقال مستقیم به داشبورد کاربری</span>
+                  <span className="text-[11px]">{L('۳. انتقال مستقیم به داشبورد کاربری', '3. Redirect directly to your dashboard')}</span>
                 </div>
-                <span className="text-[10px] font-mono">{verifyStep === 3 ? 'انتقال...' : 'در انتظار'}</span>
+                <span className="text-[10px] font-mono">{verifyStep === 3 ? L('انتقال...', 'Redirecting...') : L('در انتظار', 'Waiting')}</span>
               </div>
 
             </div>

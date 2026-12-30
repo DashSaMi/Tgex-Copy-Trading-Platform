@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { PageId, User } from '../types';
 import { useLanguage } from '../context/LanguageContext';
 import { ThemeToggle } from './ThemeToggle';
+import { resolveGlobalPositionNumber, globalPositionLetterFromNumber } from '../services/db/databaseService';
+import { formatGlobalPositionLabel } from '../services/db/positioning';
 import { notificationService, UserNotification, NotificationCategory } from '../services/notificationService';
 import { 
   Menu, 
@@ -61,6 +63,12 @@ export const Navbar: React.FC<NavbarProps> = ({
   onLogout
 }) => {
   const { t, language, dir } = useLanguage();
+  const isFa = language === 'fa';
+  const navGlobalNumber = currentUser ? resolveGlobalPositionNumber(currentUser as any) : 0;
+  const navGlobalLetter = navGlobalNumber > 0 ? globalPositionLetterFromNumber(navGlobalNumber) : '';
+  const navGlobalLabel = navGlobalLetter
+    ? formatGlobalPositionLabel(navGlobalLetter, navGlobalNumber, isFa)
+    : '';
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [drawerSearchQuery, setDrawerSearchQuery] = useState('');
   const [infoDropdownOpen, setInfoDropdownOpen] = useState(false);
@@ -408,8 +416,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                     {currentUser.fullName || currentUser.email}
                   </div>
                   <div className="text-[10px] text-blue-400 font-mono">
-                    {language === 'fa' ? 'جایگاه ' : 'Global Pos '}
-                    {currentUser.globalPosition || currentUser.networkLevel || 'A'}
+                  
                   </div>
                 </div>
               </button>
@@ -539,8 +546,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                       <div className="flex items-center justify-between">
                         <div className="font-bold text-white text-sm truncate max-w-[170px]">{currentUser.fullName || currentUser.email}</div>
                         <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 font-mono font-bold border border-blue-500/30">
-                          {language === 'fa' ? 'جایگاه ' : 'Global Pos '}
-                          {currentUser.globalPosition || currentUser.networkLevel || 'A'}
+                          {navGlobalLabel || '—'}
                         </span>
                       </div>
                       <button
@@ -562,7 +568,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                           label: t('nav.dashboard', 'داشبورد کاربری'),
                           sub: language === 'fa' ? 'حساب کاربری، شبکه زیرمجموعه‌ها، مالی و تیکت‌ها' : 'User account, downline network, finances & tickets',
                           icon: LayoutDashboard,
-                          badge: (language === 'fa' ? 'جایگاه ' : 'Global Pos ') + (currentUser.globalPosition || currentUser.networkLevel || 'A')
+                          badge: navGlobalLabel
                         }] : []),
                         {
                           id: 'home' as PageId,

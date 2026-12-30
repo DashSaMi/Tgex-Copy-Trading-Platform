@@ -141,6 +141,11 @@ export const PendingReferralsSection: React.FC<Props> = ({ user, compact }) => {
 
   const cardClass = compact ? 'space-y-4' : 'p-5 sm:p-6 rounded-2xl bg-[#0B0F17] border border-white/[0.08] space-y-4';
 
+  // The section only exists for sponsors who actually have referrals waiting for
+  // a seat. An active member with an empty queue sees nothing at all — no empty
+  // state, no "sign in again" banner.
+  if (!loading && pending.length === 0) return null;
+
   return (
     <section className={cardClass} data-testid="pending-referrals-section">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

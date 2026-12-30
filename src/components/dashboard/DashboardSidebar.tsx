@@ -21,7 +21,8 @@ import {
   PanelLeftOpen,
   MessageSquare,
   Megaphone,
-  Settings
+  Settings,
+  GraduationCap
 } from 'lucide-react';
 
 interface DashboardSidebarProps {
@@ -83,7 +84,13 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
         },
         { id: 'levels', label: t('dash.nav.levels'), icon: Layers },
         { id: 'rank', label: t('dash.nav.rank'), icon: Award },
-        { id: 'ads', label: t('dash.nav.ads', 'تبلیغات و بورد شخصی'), icon: Megaphone }
+        { id: 'ads', label: t('dash.nav.ads', isFa ? 'تبلیغات و بورد شخصی' : 'Ads & Personal Board'), icon: Megaphone }
+      ]
+    },
+    {
+      groupLabel: isFa ? 'آموزش و یادگیری' : 'Learning',
+      items: [
+        { id: 'education', label: t('dash.nav.education', isFa ? 'آموزش‌ها' : 'Education'), icon: GraduationCap }
       ]
     },
     {
@@ -97,7 +104,7 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
         { id: 'notifications', label: t('dash.nav.notifications'), icon: Bell },
         {
           id: 'support-tickets',
-          label: t('dash.nav.support_tickets', 'تیکت‌های پشتیبانی'),
+          label: t('dash.nav.support_tickets', isFa ? 'تیکت‌های پشتیبانی' : 'Support Tickets'),
           icon: MessageSquare
         },
         {

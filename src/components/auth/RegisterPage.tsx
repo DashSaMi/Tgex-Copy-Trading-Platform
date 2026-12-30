@@ -3,8 +3,9 @@ import { motion, AnimatePresence } from 'motion/react';
 import { PageId } from '../../types';
 import { authService, setPendingRegistration } from '../../services/authService';
 import { ticketService } from '../../services/ticketService';
-import { emailService } from '../../services/emailService';
+import { emailService, isValidEmailAddress, normalizeEmailAddress } from '../../services/emailService';
 import { databaseService, getLayerFromSponsor } from '../../services/db/databaseService';
+import { dbClient } from '../../services/db/dbClient';
 import { useLanguage } from '../../context/LanguageContext';
 import { PLATFORM_MODE_CONFIG } from '../../config/platformMode';
 import authVaultImg from '../../assets/images/auth_vault_visual_1795337868267.jpg';
@@ -100,9 +101,70 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     }
   }, [initialReferralCode]);
 
-  // Live validation of entered referral code against database
+  // Server-side signup checks (SQL is the authority). The local roster is only
+  // a fallback for static hosting; stale browser rosters must never gate signup.
+  const [serverCheck, setServerCheck] = useState<{
+    status: 'idle' | 'checking' | 'ok' | 'offline';
+    emailRegistered?: boolean;
+    usernameTaken?: boolean;
+    sponsor?: any;
+  }>({ status: 'idle' });
+
+  useEffect(() => {
+    const emailQ = email.trim().toLowerCase();
+    const usernameQ = username.trim();
+    const sponsorQ = sponsorCode.trim();
+    if (!emailQ && !usernameQ && !sponsorQ) {
+      setServerCheck({ status: 'idle' });
+      return;
+    }
+    let cancelled = false;
+    setServerCheck((prev) => ({ ...prev, status: 'checking' }));
+    const timer = setTimeout(() => {
+      void dbClient
+        .checkSignup({
+          email: emailQ || undefined,
+          username: usernameQ || undefined,
+          sponsorCode: sponsorQ || undefined
+        })
+        .then((res) => {
+          if (cancelled) return;
+          if (res) {
+            setServerCheck({ status: 'ok', emailRegistered: res.emailRegistered, usernameTaken: res.usernameTaken, sponsor: res.sponsor });
+          } else {
+            setServerCheck({ status: 'offline' });
+          }
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [email, username, sponsorCode]);
+
+  // Live validation of entered referral code: SQL result first, local roster as fallback
   const sponsorValidation = useMemo(() => {
     if (!sponsorCode.trim()) return null;
+    if (serverCheck.status === 'ok' && serverCheck.sponsor) {
+      const sp = serverCheck.sponsor;
+      if (sp.found) {
+        const inheritedLayer = getLayerFromSponsor(sp as any);
+        return {
+          valid: true,
+          name: sp.fullName || '',
+          userLevel: sp.level || '',
+          user: sp,
+          inheritedLayer
+        };
+      }
+      return {
+        valid: false,
+        pendingSponsor: sp.pendingSponsor === true,
+        name: '',
+        userLevel: '',
+        inheritedLayer: undefined
+      };
+    }
     const res = databaseService.validateReferralCode(sponsorCode.trim());
     if (res.valid && res.user) {
       const inheritedLayer = getLayerFromSponsor(res.user);
@@ -119,13 +181,13 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
       userLevel: '',
       inheritedLayer: undefined
     };
-  }, [sponsorCode]);
+  }, [sponsorCode, serverCheck]);
 
   // Only flag the field when a code was actually typed and is rejected — an empty
   // field must stay neutral (never pre-filled with a real referral code).
   const sponsorInvalid = !!sponsorCode.trim() && (!sponsorValidation || !sponsorValidation.valid);
 
-  // Live username validation (format + uniqueness against the roster)
+  // Live username validation (format + uniqueness against SQL / hydrated roster)
   const usernameValidation = useMemo(() => {
     const value = username.trim();
     if (!value) return { state: 'empty' as const, message: '' };
@@ -137,9 +199,12 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
           : 'Username must be 3-30 chars (letters, digits, _ or .).'
       };
     }
-    const taken = databaseService
-      .getUsers()
-      .some((u) => (u.username || '').toLowerCase() === value.toLowerCase());
+    const taken =
+      serverCheck.status === 'ok'
+        ? serverCheck.usernameTaken === true
+        : databaseService
+            .getUsers()
+            .some((u) => (u.username || '').toLowerCase() === value.toLowerCase());
     if (taken) {
       return {
         state: 'taken' as const,
@@ -150,7 +215,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
       state: 'available' as const,
       message: isFa ? 'نام کاربری قابل استفاده است.' : 'Username is available.'
     };
-  }, [username, isFa]);
+  }, [username, isFa, serverCheck]);
 
   const handleOpenTicketModal = () => {
     setTicketEmail(email.trim() || 'user@example.com');
@@ -159,16 +224,20 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     setTicketSubmittedId(null);
   };
 
-  const handleSubmitTicket = (e: React.FormEvent) => {
+  const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    const created = ticketService.createTicket(
-      '',
-      ticketEmail,
-      ticketName,
-      'پشتیبانی عمومی',
-      ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
-    );
-    setTicketSubmittedId(created.id);
+    try {
+      const created = await ticketService.createTicket(
+        '',
+        ticketEmail,
+        ticketName,
+        'پشتیبانی عمومی',
+        ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
+      );
+      setTicketSubmittedId(created.id);
+    } catch (err) {
+      console.error('Failed to submit support ticket', err);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -177,14 +246,24 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     setIsExistingEmailError(false);
     setSuccessMessage('');
 
-    const targetEmail = email.trim().toLowerCase();
-    if (!targetEmail || !targetEmail.includes('@')) {
+    const targetEmail = normalizeEmailAddress(email);
+    if (!isValidEmailAddress(targetEmail)) {
       setErrorMessage(isFa ? 'لطفاً یک آدرس ایمیل معتبر وارد نمایید.' : 'Please enter a valid email address.');
       return;
     }
 
-    // Check database first: email is primary key — block duplicate signup
-    if (authService.isEmailRegistered(targetEmail)) {
+    // Email is the primary key — block duplicate signup. The SQL server decides;
+    // the local roster is only consulted when the backend is unreachable.
+    if (serverCheck.status === 'ok' && serverCheck.emailRegistered === true) {
+      setIsExistingEmailError(true);
+      setErrorMessage(
+        isFa
+          ? 'این ایمیل قبلاً در وب‌سایت ثبت شده است. لطفاً وارد حساب کاربری خود شوید.'
+          : 'This email is already in use on this website. Please log in instead.'
+      );
+      return;
+    }
+    if (serverCheck.status !== 'ok' && authService.isEmailRegistered(targetEmail)) {
       setIsExistingEmailError(true);
       setErrorMessage(
         isFa
@@ -226,9 +305,13 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
     }
     if (!sponsorValidation || !sponsorValidation.valid) {
       setErrorMessage(
-        isFa
-          ? `کد معرف «${sponsorCode}» نامعتبر است یا در پایگاه داده وجود ندارد.`
-          : `Sponsor referral code "${sponsorCode}" is invalid or not found in database.`
+        (sponsorValidation as any)?.pendingSponsor
+          ? (isFa
+              ? 'این عضو هنوز جایگاه خود را نگرفته و کد معرفش فعال نیست. لطفاً از یک کد معرف فعال استفاده کنید.'
+              : 'That member has no placement yet, so their referral code is not active. Please use an active referral code.')
+          : isFa
+            ? `کد معرف «${sponsorCode}» نامعتبر است یا در پایگاه داده وجود ندارد.`
+            : `Sponsor referral code "${sponsorCode}" is invalid or not found in database.`
       );
       return;
     }
@@ -463,13 +546,25 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                 </label>
                 <input
                   type="email"
+                  maxLength={254}
+                  autoComplete="email"
+                  inputMode="email"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  dir="ltr"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="user@example.com"
                   required
                   className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-white/15 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-blue-500 transition"
-                  dir="ltr"
                 />
+                {email.trim().toLowerCase().endsWith('.co') && (
+                  <p className="text-[10px] text-amber-300 leading-relaxed">
+                    {isFa
+                      ? 'آیا منظور شما دامنه .com است؟ اگر بله، حرف m را کامل وارد کنید.'
+                      : 'Did you mean .com? If so, make sure the final "m" is included.'}
+                  </p>
+                )}
               </div>
 
               {/* Username */}
@@ -870,11 +965,16 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
                     <label className="font-bold text-slate-300">{isFa ? 'آدرس ایمیل:' : 'Email Address:'}</label>
                     <input
                       type="email"
+                      maxLength={254}
+                      autoComplete="email"
+                      inputMode="email"
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      dir="ltr"
                       value={ticketEmail}
                       onChange={(e) => setTicketEmail(e.target.value)}
                       required
                       className="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-white"
-                      dir="ltr"
                     />
                   </div>
                   <div>

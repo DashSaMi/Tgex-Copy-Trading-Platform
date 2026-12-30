@@ -43,6 +43,7 @@ const TwentyLevelsPage = lazy(() => import('./components/levels/TwentyLevelsPage
 const AdCanvasPage = lazy(() => import('./components/dashboard/AdCanvasPage').then((m) => ({ default: m.AdCanvasPage })));
 import { adminAuthService } from './services/adminAuthService';
 import { hydrateDatabase, isDatabaseHydrated } from './services/db/databaseService';
+import { dbClient } from './services/db/dbClient';
 import { useCmsContent } from './services/cmsService';
 import { seoService } from './services/seoService';
 import { Megaphone, ArrowLeft, ArrowRight } from 'lucide-react';
@@ -82,8 +83,14 @@ const resolveRouteFromPathname = (pathname: string): { page: PageId; blogSlug?: 
     const slug = cleanPath.slice('blog/'.length).trim();
     if (slug) return { page: 'blog-detail', blogSlug: slug };
   }
-  if (cleanPath === 'admin-login' || ((cleanPath === 'admin' || cleanPath.startsWith('admin-')) && !adminAuthService.isAuthenticated())) {
+  if (cleanPath === 'admin-login') {
     return { page: 'home', shouldReplaceHome: true };
+  }
+  // Protected /admin* routes resolve normally; auth is restored asynchronously
+  // from the HttpOnly admin cookie before the route guard runs, so a refresh
+  // never drops the admin back to the homepage before session restore.
+  if (cleanPath === 'admin' || cleanPath.startsWith('admin-')) {
+    return { page: cleanPath as PageId };
   }
   return { page: cleanPath as PageId };
 };
@@ -103,6 +110,7 @@ function AppContent() {
   const [dashboardInitialTab, setDashboardInitialTab] = useState<DashboardTab>('overview');
   const [authTransitionDir, setAuthTransitionDir] = useState<number>(0);
   const [dbReady, setDbReady] = useState<boolean>(() => isDatabaseHydrated());
+  const [adminSessionReady, setAdminSessionReady] = useState<boolean>(false);
   const [barActive, setBarActive] = useState<boolean>(true);
 
   // Drive the transparent fixed top loading bar. It stays on while the SQL
@@ -118,22 +126,47 @@ function AppContent() {
     return () => window.clearTimeout(id);
   }, [dbReady, currentPage]);
 
-  // Hydrate the in-memory mirror from the server SQL store before rendering.
+  // Restore admin auth from the server HttpOnly cookie first, then hydrate the
+  // in-memory mirror (using the admin token when present so /admin gets the
+  // full SQL snapshot). This keeps an admin signed in across browser refresh
+  // without persisting tokens in localStorage/sessionStorage.
   useEffect(() => {
-    if (isDatabaseHydrated()) {
-      setDbReady(true);
-      return;
-    }
     let cancelled = false;
-    hydrateDatabase()
-      .catch((e) => console.warn('[db] hydration failed, using fallback', e))
-      .finally(() => {
-        if (!cancelled) setDbReady(true);
-      });
+    const initialize = async () => {
+      try {
+        await adminAuthService.restoreSession();
+      } catch (e) {
+        console.warn('[admin-auth] session restore failed', e);
+      }
+      if (cancelled) return;
+      if (!isDatabaseHydrated()) {
+        try {
+          await hydrateDatabase();
+        } catch (e) {
+          console.warn('[db] hydration failed, using fallback', e);
+        }
+      }
+      if (!cancelled) {
+        setAdminSessionReady(true);
+        setDbReady(true);
+      }
+    };
+    void initialize();
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Protected admin routes redirect only after the cookie restore attempt has
+  // completed and the server has confirmed there is no valid admin session.
+  useEffect(() => {
+    if (!adminSessionReady) return;
+    const isAdminPage = currentPage === 'admin' || currentPage.startsWith('admin-');
+    if (isAdminPage && !adminAuthService.isAuthenticated()) {
+      setCurrentPage('home');
+      window.history.replaceState(null, '', '/');
+    }
+  }, [adminSessionReady, currentPage]);
 
   // Restore the persisted login session AFTER the SQL snapshot is hydrated.
   // getCurrentSession() reads the docStore, which is empty until hydration
@@ -143,7 +176,28 @@ function AppContent() {
     if (!dbReady) return;
     const session = authService.getCurrentSession();
     if (session && session.user) {
-      setCurrentUser((prev) => prev || session.user);
+      // getCurrentSession() restored the server-issued Bearer token; re-hydrate
+      // the authenticated SQL snapshot before rendering the dashboard.
+      let cancelled = false;
+      hydrateDatabase()
+        .catch((e) => console.warn('[db] session hydration failed', e))
+        .finally(async () => {
+          if (cancelled) return;
+          // A session restored from a stale browser cache (pre-SQL era) may
+          // point at an account that does not exist in SQL. Verify against the
+          // server and drop the stale session so the member can register again.
+          const emailKey = String(session.user.email || '').toLowerCase();
+          if (emailKey) {
+            const check = await dbClient.checkSignup({ email: emailKey });
+            if (check && check.emailRegistered === false) {
+              console.warn('[auth] restored session user missing from SQL — clearing stale session');
+              await authService.logout();
+              return;
+            }
+          }
+          setCurrentUser((prev) => prev || session.user);
+        });
+      return () => { cancelled = true; };
     }
   }, [dbReady]);
 
@@ -283,13 +337,21 @@ function AppContent() {
     }
 
     setCurrentPage(targetPage);
-    if (targetPage === 'home') {
-      window.history.pushState(null, '', '/');
-    } else if (targetPage === 'blog-detail') {
-      const slugToUse = blogSlugOverride || selectedBlogSlug;
-      window.history.pushState(null, '', `/blog/${slugToUse}`);
-    } else {
-      window.history.pushState(null, '', `/${targetPage}`);
+    const nextPath = targetPage === 'home'
+      ? '/'
+      : targetPage === 'blog-detail'
+        ? `/blog/${blogSlugOverride || selectedBlogSlug}`
+        : `/${targetPage}`;
+    try {
+      const currentParams = new URLSearchParams(window.location.search);
+      const activeLang = currentParams.get('lang');
+      const nextUrl = new URL(nextPath, window.location.origin);
+      if (activeLang === 'fa' || activeLang === 'en') {
+        nextUrl.searchParams.set('lang', activeLang);
+      }
+      window.history.pushState(null, '', `${nextUrl.pathname}${nextUrl.search}`);
+    } catch {
+      window.history.pushState(null, '', nextPath);
     }
     if (window.scrollY > 24) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -352,7 +414,8 @@ function AppContent() {
   // Marketing pages paint immediately. Login, dashboard, and admin wait for the SQL snapshot
   // because those screens read the hydrated user store. While waiting we only
   // paint the transparent top loading bar — no full-screen background overlay.
-  if (!dbReady && !PUBLIC_FAST_PAGES.has(currentPage)) {
+  const isAdminRoute = currentPage === 'admin' || currentPage.startsWith('admin-');
+  if ((!dbReady && !PUBLIC_FAST_PAGES.has(currentPage)) || (isAdminRoute && (!adminSessionReady || !adminAuthService.isAuthenticated()))) {
     return (
       <>
         <TopLoadingBar active={barActive} />
@@ -362,7 +425,6 @@ function AppContent() {
   }
 
   const activeUser = currentUser || MOCK_USER_AUTHENTICATED;
-  const isAdminRoute = currentPage === 'admin' || currentPage.startsWith('admin-');
 
   // Intercept shared Ads presentation board
   if (sharedAdUserId) {
@@ -433,8 +495,8 @@ function AppContent() {
           <AdminLayout
             currentUser={currentUser}
             onNavigatePage={handleNavigate}
-            onLogout={() => {
-              adminAuthService.logout();
+            onLogout={async () => {
+              await adminAuthService.logout();
               showToast(t('admin.logout.success_msg'));
               handleNavigate('home');
             }}
@@ -663,7 +725,10 @@ function AppContent() {
                   user={currentUser || authService.getCurrentSession()!.user}
                   onNavigatePage={handleNavigate}
                   onLogout={handleLogout}
-                  onUserUpdate={(updated) => setCurrentUser(updated)}
+                  onUserUpdate={(updated) => {
+                    authService.updateSessionUser(updated);
+                    setCurrentUser(updated);
+                  }}
                   initialTab={dashboardInitialTab}
                 />
               ) : (

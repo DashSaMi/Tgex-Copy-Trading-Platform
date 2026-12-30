@@ -82,9 +82,9 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleApproveConfirm = () => {
+  const handleApproveConfirm = async () => {
     if (!approvingReq) return;
-    const success = databaseService.approveWithdrawalRequest(approvingReq.id, adminEmail, txHashInput.trim() || undefined);
+    const success = await databaseService.approveWithdrawalRequest(approvingReq.id, adminEmail, txHashInput.trim() || undefined);
     if (success) {
       showToast(`درخواست تسویه کاربر ${approvingReq.userFullName} با موفقیت تایید و ثبت شد.`, 'success');
       setApprovingReq(null);
@@ -93,13 +93,13 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     }
   };
 
-  const handleRejectConfirm = () => {
+  const handleRejectConfirm = async () => {
     if (!rejectingReq) return;
     if (!rejectionReasonInput.trim()) {
       showToast('لطفاً دلیل رد درخواست را وارد نمایید.', 'error');
       return;
     }
-    const success = databaseService.rejectWithdrawalRequest(rejectingReq.id, rejectionReasonInput.trim(), adminEmail);
+    const success = await databaseService.rejectWithdrawalRequest(rejectingReq.id, rejectionReasonInput.trim(), adminEmail);
     if (success) {
       showToast(`درخواست تسویه کاربر ${rejectingReq.userFullName} رد شد و دلیل در داشبورد وی ثبت گردید.`, 'info');
       setRejectingReq(null);
@@ -108,15 +108,15 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     }
   };
 
-  const handleResetToPending = (req: WithdrawalRequest) => {
-    const success = databaseService.resetWithdrawalRequestStatus(req.id);
+  const handleResetToPending = async (req: WithdrawalRequest) => {
+    const success = await databaseService.resetWithdrawalRequestStatus(req.id);
     if (success) {
       showToast(`وضعیت درخواست ${req.userFullName} به «در انتظار بررسی» بازگردانده شد.`, 'info');
       loadRequests();
     }
   };
 
-  const handleHideRequest = (req: WithdrawalRequest) => {
+  const handleHideRequest = async (req: WithdrawalRequest) => {
     if (confirmHideId !== req.id) {
       setConfirmHideId(req.id);
       setTimeout(() => {
@@ -124,7 +124,7 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
       }, 4000);
       return;
     }
-    const success = databaseService.hideWithdrawalRequest(req.id);
+    const success = await databaseService.hideWithdrawalRequest(req.id);
     setConfirmHideId(null);
     if (success) {
       showToast(`درخواست ${req.userFullName} از جدول مخفی شد (رکورد در دیتابیس حفظ شده و قابل بازیابی است).`, 'info');
@@ -132,8 +132,8 @@ export const AdminWithdrawalsPage: React.FC<AdminWithdrawalsPageProps> = ({ admi
     }
   };
 
-  const handleRestoreHidden = () => {
-    const restored = databaseService.restoreHiddenWithdrawalRequests();
+  const handleRestoreHidden = async () => {
+    const restored = await databaseService.restoreHiddenWithdrawalRequests();
     if (restored > 0) {
       showToast(`${restored} درخواست مخفی‌شده مجدداً در لیست نمایش داده شد.`, 'info');
       loadRequests();

@@ -18,6 +18,8 @@ import {
   ChevronLeft
 } from 'lucide-react';
 import { getDoc, setDoc } from '../../services/db/docStore';
+import { databaseService } from '../../services/db/databaseService';
+import { notificationService } from '../../services/notificationService';
 
 interface NotificationItem {
   id: string;
@@ -117,6 +119,18 @@ export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => v
     e.preventDefault();
     if (!newTitle.trim() || !newMessage.trim()) return;
 
+    const users = databaseService.getUsers();
+    const recipients = users.filter((u) => {
+      if (newTarget === 'all') return true;
+      if (newTarget === 'leaders') {
+        const r = String(u.rank || '').toLowerCase();
+        return r.includes('manager') || r.includes('leader') || r.includes('مدیر') || r.includes('راهبر');
+      }
+      if (newTarget === 'kyc_pending') { const kyc = (u as any).kycStatus; return kyc === 'pending' || kyc === 'not_submitted'; }
+      if (newTarget === 'active_traders') return u.accountStatus === 'active' && u.accountMode !== 'test';
+      return false;
+    });
+
     const newNotif: NotificationItem = {
       id: `NOTIF-${Date.now().toString().slice(-4)}`,
       title: newTitle,
@@ -126,9 +140,20 @@ export const AdminNotificationsPage: React.FC<{ onNavigate?: (page: PageId) => v
       status: 'published',
       sentAt: new Date().toISOString().replace('T', ' ').slice(0, 16),
       readCount: 0,
-      totalRecipients: newTarget === 'all' ? 1284 : newTarget === 'leaders' ? 98 : 240,
+      totalRecipients: recipients.length,
       author: 'super.admin@tgex.io'
     };
+
+    // Fan out into each recipient's per-user notification feed (SQL documents).
+    for (const u of recipients) {
+      notificationService.add(u.id, {
+        category: 'academy',
+        tone: newType === 'urgent' ? 'danger' : newType === 'warning' ? 'warning' : 'info',
+        title: newTitle,
+        message: newMessage,
+        actionPage: 'dashboard'
+      });
+    }
 
     persistNotifications([newNotif, ...notifications]);
     setCurrentPage(1);

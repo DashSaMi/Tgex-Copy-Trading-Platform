@@ -15,6 +15,7 @@
 // ============================================================
 import { Router, type Request, type Response } from 'express';
 import type { DbUser, WithdrawalRow } from './types';
+import { getDatabaseEngine } from './database';
 import {
   getAllUsers,
   getUserById,
@@ -25,6 +26,8 @@ import {
   getSnapshot,
   getSnapshotForUser,
   getRelative20LevelsForUser,
+  getLocalPositionForViewer,
+  getNetworkUsersForUser,
   recalculateAllNetworkEarnings,
   applyCallexSummary,
   resolveCallexPendingReview,
@@ -56,7 +59,22 @@ import {
   getPlatformSettings,
   setPlatformSetting,
   listCommissionPeriods,
-  finalizeCommissionPeriod
+  finalizeCommissionPeriod,
+  getPublicContent,
+  updateUserByAdmin,
+  updateOwnProfile,
+  updateCommissionLevel,
+  listSupportTickets,
+  getSupportTicket,
+  createSupportTicket,
+  addSupportTicketMessage,
+  endSupportTicket,
+  rateSupportTicket,
+  listAdminAccounts,
+  createAdminAccount,
+  setAdminAccountStatus,
+  listRankConfigs,
+  updateRankConfig
 } from './repository';
 
 export interface DbRouterOptions {
@@ -79,9 +97,32 @@ const USER_WRITABLE_DOC_KEYS = new Set([
   'blog_visitor_id'
 ]);
 
-function isUserWritableDocKey(key: string): boolean {
+function userKeyVariants(user: DbUser): string[] {
+  const clean = String(user.id || '').toLowerCase().trim().replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
+  return Array.from(new Set([
+    String(user.id || '').toLowerCase(),
+    String(user.email || '').toLowerCase(),
+    clean,
+    clean ? `dx-${clean}` : '',
+    clean ? `usr_${clean}` : ''
+  ].filter(Boolean)));
+}
+
+function isUserWritableDocKey(key: string, actor?: Actor): boolean {
   const k = String(key || '');
-  return USER_WRITABLE_DOC_KEYS.has(k) || k.startsWith('ad_board_');
+  if (USER_WRITABLE_DOC_KEYS.has(k) || k.startsWith('ad_board_')) return true;
+  if (actor?.kind === 'user') {
+    const variants = userKeyVariants(actor.user);
+    if (k.startsWith('user_notifications_v1_')) {
+      const suffix = k.slice('user_notifications_v1_'.length).toLowerCase();
+      return variants.includes(suffix);
+    }
+    if (k.startsWith('user_board_')) {
+      const suffix = k.slice('user_board_'.length).toLowerCase();
+      return variants.includes(suffix);
+    }
+  }
+  return false;
 }
 
 function unauthorized(res: Response, code = 'AUTH_REQUIRED', message = 'Authentication required') {
@@ -138,7 +179,35 @@ export function createDbRouter(options: DbRouterOptions = {}): Router {
   // Public health only — no user counts, documents or financial data.
   // ============================================================
   router.get('/health', (_req, res) => {
-    res.json({ status: 'ok', engine: process.env.DB_CLIENT || 'sqlite', timestamp: new Date().toISOString() });
+    res.json({ status: 'ok', engine: getDatabaseEngine(), timestamp: new Date().toISOString() });
+  });
+
+  // Public content for unauthenticated visitors (blog, CMS, SEO, public settings).
+  // Never includes users, withdrawals, credentials or private documents.
+  router.get('/public', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({ success: true, ...getPublicContent() });
+  });
+
+  // Public support ticket intake for visitors on the login / signup screens.
+  router.post('/tickets/public', (req, res) => {
+    const body = req.body || {};
+    const email = String(body.userEmail || '').trim().toLowerCase();
+    const category = String(body.category || '').trim();
+    const description = String(body.description || '').trim();
+    if (!email || !email.includes('@') || !category || !description) {
+      return res.status(400).json({ success: false, message: 'email, category and description are required' });
+    }
+    const ticket = createSupportTicket({
+      id: typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined,
+      userId: '',
+      userEmail: email,
+      userFullName: String(body.userFullName || email.split('@')[0]),
+      category,
+      description,
+      imageUrl: typeof body.imageUrl === 'string' ? body.imageUrl : undefined
+    });
+    return res.status(201).json({ success: true, data: ticket });
   });
 
   // ============================================================
@@ -197,16 +266,89 @@ export function createDbRouter(options: DbRouterOptions = {}): Router {
     return res.json({ success: true });
   });
 
+  // Admin profile / status edit — only the explicitly allowed fields are written.
+  router.patch('/users/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const updated = updateUserByAdmin(req.params.id, req.body || {});
+      if (!updated) return res.status(404).json({ success: false, message: 'User not found' });
+      return res.json({ success: true, data: updated });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: String(e?.message || 'Invalid user update') });
+    }
+  });
+
+  // Member self-service rank upgrade (own override only; validated rank id).
+  router.post('/me/rank', (req, res) => {
+    const actor = resolveUser(req);
+    if (!actor) return unauthorized(res, 'AUTH_REQUIRED', 'A user session is required');
+    const rankId = String(req.body?.rankId || '').trim();
+    if (!rankId) return res.status(400).json({ success: false, message: 'rankId is required' });
+    try {
+      setRankOverride(actor.user.id, rankId, 'self');
+      if (actor.user.email) setRankOverride(actor.user.email, rankId, 'self');
+      return res.json({ success: true });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: String(e?.message || 'Invalid rank') });
+    }
+  });
+
+  // Member self-service profile / 2FA update (own row only).
+  router.patch('/me', (req, res) => {
+    const actor = resolveUser(req);
+    if (!actor) return unauthorized(res, 'AUTH_REQUIRED', 'A user session is required');
+    try {
+      const updated = updateOwnProfile(actor.user.id, req.body || {});
+      if (!updated) return res.status(404).json({ success: false, message: 'User not found' });
+      return res.json({ success: true, data: updated });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: String(e?.message || 'Invalid profile update') });
+    }
+  });
+
   // 20-level network for a user (admin only: contains other members' data)
   router.get('/users/:id/network', (req, res) => {
     if (!requireAdmin(req, res)) return;
     return res.json({ success: true, data: getRelative20LevelsForUser(req.params.id) });
   });
 
+  // Viewer-relative Local Position + independent Global Position.
+  // The same member resolves differently for each viewer because Local Position
+  // is never stored on the member row.
+  router.get('/positioning/local/:targetId', (req, res) => {
+    const actor = requireAuth(req, res);
+    if (!actor) return;
+    const viewerId = actor.kind === 'admin' ? String(req.query.viewerId || actor.sub || '') : actor.user.id;
+    const targetId = req.params.targetId;
+    if (!viewerId) return res.status(400).json({ success: false, message: 'viewerId is required' });
+    if (actor.kind !== 'admin') {
+      const allowed = new Set(getNetworkUsersForUser(actor.user).map(u => u.id.toLowerCase()));
+      allowed.add(actor.user.id.toLowerCase());
+      if (actor.user.email) allowed.add(actor.user.email.toLowerCase());
+      if (!allowed.has(targetId.toLowerCase())) {
+        return res.status(403).json({ success: false, message: 'Target is not in your network' });
+      }
+    }
+    const resolved = getLocalPositionForViewer(viewerId, targetId);
+    if (!resolved) return res.status(404).json({ success: false, message: 'User not found' });
+    return res.json({ success: true, data: resolved });
+  });
+
   // Commission config + ledger (users see only their own ledger rows)
   router.get('/commission-levels', (req, res) => {
     if (!requireAuth(req, res)) return;
     return res.json({ success: true, data: getCommissionLevels() });
+  });
+
+  router.put('/commission-levels/:levelNumber', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const updated = updateCommissionLevel(Number(req.params.levelNumber), Number(req.body?.ratePercent));
+      if (!updated) return res.status(404).json({ success: false, message: 'Commission level not found' });
+      return res.json({ success: true, data: updated });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: String(e?.message || 'Invalid commission level') });
+    }
   });
 
   router.get('/ledger', (req, res) => {
@@ -479,7 +621,7 @@ export function createDbRouter(options: DbRouterOptions = {}): Router {
     }
     const safe: WithdrawalRow = {
       id: String(body.id),
-      userId: String(body.userId),
+      userId: actor.kind === 'admin' ? String(body.userId) : actor.user.id,
       userFullName: actor.kind === 'admin' ? body.userFullName : actor.user.fullName,
       username: actor.kind === 'admin' ? body.username : actor.user.username,
       userEmail: actor.kind === 'admin' ? body.userEmail : actor.user.email,
@@ -513,13 +655,154 @@ export function createDbRouter(options: DbRouterOptions = {}): Router {
   });
 
   // ============================================================
+  // Platform settings (admin) + rank configuration
+  // ============================================================
+  router.get('/settings', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    return res.json({ success: true, data: getPlatformSettings() });
+  });
+
+  router.put('/settings', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const patch = req.body && typeof req.body === 'object' ? req.body : {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (!/^[A-Z0-9_]{2,80}$/.test(key)) continue;
+      setPlatformSetting(key, String(value ?? ''));
+    }
+    return res.json({ success: true, data: getPlatformSettings() });
+  });
+
+  router.get('/ranks', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    return res.json({ success: true, data: listRankConfigs() });
+  });
+
+  router.put('/ranks/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    const updated = updateRankConfig(req.params.id, req.body || {});
+    if (!updated) return res.status(404).json({ success: false, message: 'Rank not found' });
+    return res.json({ success: true, data: updated });
+  });
+
+  // ============================================================
+  // Support tickets — users see/create their own; admins see all.
+  // ============================================================
+  router.get('/tickets', (req, res) => {
+    const actor = requireAuth(req, res);
+    if (!actor) return;
+    if (actor.kind === 'admin') return res.json({ success: true, data: listSupportTickets() });
+    return res.json({ success: true, data: listSupportTickets({ userId: actor.user.id, userEmail: actor.user.email }) });
+  });
+
+  router.post('/tickets', (req, res) => {
+    const actor = requireAuth(req, res);
+    if (!actor) return;
+    const body = req.body || {};
+    const category = String(body.category || '').trim();
+    const description = String(body.description || '').trim();
+    if (!category || !description) {
+      return res.status(400).json({ success: false, message: 'category and description are required' });
+    }
+    const ticket = createSupportTicket({
+      id: typeof body.id === 'string' && body.id.trim() ? body.id.trim() : undefined,
+      userId: actor.kind === 'admin' ? String(body.userId || actor.sub) : actor.user.id,
+      userEmail: actor.kind === 'admin' ? String(body.userEmail || '') : actor.user.email,
+      userFullName: actor.kind === 'admin' ? String(body.userFullName || '') : actor.user.fullName,
+      category,
+      description,
+      imageUrl: typeof body.imageUrl === 'string' ? body.imageUrl : undefined
+    });
+    return res.status(201).json({ success: true, data: ticket });
+  });
+
+  router.post('/tickets/:id/messages', (req, res) => {
+    const actor = requireAuth(req, res);
+    if (!actor) return;
+    const ticket = getSupportTicket(req.params.id);
+    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
+    if (actor.kind === 'user' && ticket.userId.toLowerCase() !== actor.user.id.toLowerCase()) {
+      return forbidden(res, 'NOT_AUTHORIZED', 'Not allowed to reply to this ticket');
+    }
+    const message = String(req.body?.message || '').trim();
+    if (!message) return res.status(400).json({ success: false, message: 'message is required' });
+    const sender = actor.kind === 'admin' ? 'admin' : 'user';
+    const senderName = actor.kind === 'admin' ? (actor.sub || 'admin') : actor.user.fullName;
+    const updated = addSupportTicketMessage(ticket.id, sender, senderName, message);
+    return res.json({ success: true, data: updated });
+  });
+
+  router.post('/tickets/:id/end', (req, res) => {
+    const actor = requireAuth(req, res);
+    if (!actor) return;
+    const ticket = getSupportTicket(req.params.id);
+    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
+    if (actor.kind === 'user' && ticket.userId.toLowerCase() !== actor.user.id.toLowerCase()) {
+      return forbidden(res, 'NOT_AUTHORIZED', 'Not allowed to end this ticket');
+    }
+    return res.json({ success: true, data: endSupportTicket(ticket.id) });
+  });
+
+  router.post('/tickets/:id/rate', (req, res) => {
+    const actor = requireAuth(req, res);
+    if (!actor) return;
+    const ticket = getSupportTicket(req.params.id);
+    if (!ticket) return res.status(404).json({ success: false, message: 'Ticket not found' });
+    if (actor.kind === 'user' && ticket.userId.toLowerCase() !== actor.user.id.toLowerCase()) {
+      return forbidden(res, 'NOT_AUTHORIZED', 'Not allowed to rate this ticket');
+    }
+    return res.json({ success: true, data: rateSupportTicket(ticket.id, Number(req.body?.points)) });
+  });
+
+  // ============================================================
+  // Admin accounts registry (admin_users table)
+  // ============================================================
+  router.get('/admin-accounts', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    return res.json({ success: true, data: listAdminAccounts() });
+  });
+
+  router.post('/admin-accounts', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const created = createAdminAccount(req.body || {});
+      return res.status(201).json({ success: true, data: created });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: String(e?.message || 'Invalid admin account') });
+    }
+  });
+
+  router.patch('/admin-accounts/:id', (req, res) => {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const status = req.body?.status === 'inactive' ? 'inactive' : 'active';
+      const updated = setAdminAccountStatus(req.params.id, status);
+      if (!updated) return res.status(404).json({ success: false, message: 'Admin account not found' });
+      return res.json({ success: true, data: updated });
+    } catch (e: any) {
+      return res.status(400).json({ success: false, message: String(e?.message || 'Invalid admin status') });
+    }
+  });
+
+  // ============================================================
   // Generic JSON documents — never exposes or accepts credentials
   // or browser auth sessions. Users see/write only public content.
   // ============================================================
   router.get('/documents', (req, res) => {
     const actor = requireAuth(req, res);
     if (!actor) return;
-    return res.json({ success: true, data: actor.kind === 'admin' ? getAllDocuments() : getPublicDocuments() });
+    if (actor.kind === 'admin') return res.json({ success: true, data: getAllDocuments() });
+    const docs = getPublicDocuments();
+    const all = getAllDocuments();
+    const variants = userKeyVariants(actor.user);
+    for (const key of Object.keys(all)) {
+      const lowerKey = key.toLowerCase();
+      for (const prefix of ['user_notifications_v1_', 'user_board_']) {
+        if (lowerKey.startsWith(prefix) && variants.includes(lowerKey.slice(prefix.length))) {
+          docs[key] = all[key];
+        }
+      }
+    }
+    return res.json({ success: true, data: docs });
   });
 
   router.put('/documents', (req, res) => {
@@ -540,7 +823,7 @@ export function createDbRouter(options: DbRouterOptions = {}): Router {
     if (isProtectedDocumentKey(key)) {
       return forbidden(res, 'PROTECTED_DOCUMENT', 'This document key is reserved and cannot be written');
     }
-    if (actor.kind === 'user' && !isUserWritableDocKey(key)) {
+    if (actor.kind === 'user' && !isUserWritableDocKey(key, actor)) {
       return forbidden(res, 'NOT_AUTHORIZED', 'Only administrators may modify this document');
     }
     putDocument(key, req.body?.value);

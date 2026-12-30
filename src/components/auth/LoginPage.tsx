@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { PageId, User } from '../../types';
 import { authService, verifyServerCredentials } from '../../services/authService';
 import { ticketService } from '../../services/ticketService';
-import { emailService } from '../../services/emailService';
+import { emailService, isValidEmailAddress, normalizeEmailAddress } from '../../services/emailService';
 import { useLanguage } from '../../context/LanguageContext';
 import authVaultImg from '../../assets/images/auth_vault_visual_1795337868267.jpg';
 import {
@@ -70,16 +70,20 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setTicketSubmittedId(null);
   };
 
-  const handleSubmitTicket = (e: React.FormEvent) => {
+  const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
-    const created = ticketService.createTicket(
-      '',
-      ticketEmail,
-      ticketName,
-      'پشتیبانی عمومی',
-      ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
-    );
-    setTicketSubmittedId(created.id);
+    try {
+      const created = await ticketService.createTicket(
+        '',
+        ticketEmail,
+        ticketName,
+        'پشتیبانی عمومی',
+        ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
+      );
+      setTicketSubmittedId(created.id);
+    } catch (err) {
+      console.error('Failed to submit support ticket', err);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -87,8 +91,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     setErrorMessage('');
     setSuccessMessage('');
 
-    const targetEmail = email.trim().toLowerCase();
-    if (!targetEmail || !targetEmail.includes('@')) {
+    const targetEmail = normalizeEmailAddress(email);
+    if (!isValidEmailAddress(targetEmail)) {
       setErrorMessage(isFa ? 'لطفاً یک آدرس ایمیل معتبر وارد نمایید.' : 'Please enter a valid email address.');
       return;
     }
@@ -376,13 +380,25 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 </label>
                 <input
                   type="email"
+                  maxLength={254}
+                  autoComplete="email"
+                  inputMode="email"
+                  spellCheck={false}
+                  autoCapitalize="none"
+                  dir="ltr"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
                   required
                   className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-white/15 text-white text-xs sm:text-sm font-mono focus:outline-none focus:border-blue-500 transition"
-                  dir="ltr"
                 />
+                {email.trim().toLowerCase().endsWith('.co') && (
+                  <p className="text-[10px] text-amber-300 leading-relaxed">
+                    {isFa
+                      ? 'آیا منظور شما دامنه .com است؟ اگر بله، حرف m را کامل وارد کنید.'
+                      : 'Did you mean .com? If so, make sure the final "m" is included.'}
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -527,11 +543,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                     <label className="font-bold text-slate-300">{isFa ? 'آدرس ایمیل:' : 'Email Address:'}</label>
                     <input
                       type="email"
+                      maxLength={254}
+                      autoComplete="email"
+                      inputMode="email"
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      dir="ltr"
                       value={ticketEmail}
                       onChange={(e) => setTicketEmail(e.target.value)}
                       required
                       className="w-full mt-1 px-3 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-white"
-                      dir="ltr"
                     />
                   </div>
                   <div>

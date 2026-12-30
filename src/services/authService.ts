@@ -9,10 +9,10 @@ import {
   AuthResult 
 } from '../types';
 import { adminService } from './adminService';
-import { databaseService, hydrateDatabase, DbUserEntity, getLayerFromSponsor, formatReferralCode } from './db/databaseService';
+import { databaseService, hydrateDatabase, DbUserEntity, getLayerFromSponsor, formatReferralCode, HEAD_ADMIN_USER_ID } from './db/databaseService';
 import { dbClient, setAuthToken } from './db/dbClient';
 import { PLACEMENT_STATUS } from './db/positioning';
-import { emailService } from './emailService';
+import { emailService, isValidEmailAddress, normalizeEmailAddress } from './emailService';
 import { callexService } from './callexService';
 import { PLATFORM_MODE_CONFIG } from '../config/platformMode';
 import { getDoc, setDoc, getSessionDocKey } from './db/docStore';
@@ -32,6 +32,7 @@ export interface IAuthService {
   resetPassword(payload: ResetPasswordPayload): Promise<AuthResult>;
   googleAuth(): Promise<AuthResult>;
   getCurrentSession(): AuthSession | null;
+  updateSessionUser(updated: Partial<User>): void;
   logout(): Promise<void>;
   validateReferralCode(code: string): Promise<{ valid: boolean; sponsorName?: string }>;
   validateUserCredentials(email: string, password: string): { valid: boolean; user?: User; error?: string; status?: 'not_found' | 'invalid_password' | 'suspended' | 'ok' };
@@ -260,6 +261,8 @@ function buildUserFromDbEntity(dbUser: DbUserEntity, overrides?: Partial<User>):
     sponsorId: dbUser.sponsorId,
     sponsorName: dbUser.sponsorName,
     placementParentId: dbUser.placementParentId,
+    placementStatus: (dbUser.placementStatus || 'ACTIVE') as 'PENDING_PLACEMENT' | 'ACTIVE',
+    placementDepth: dbUser.placementDepth ?? null,
     networkLevel: dbUser.level,
     globalPosition: dbUser.globalPosition || undefined,
     rankName: dbUser.rank,
@@ -383,8 +386,8 @@ export class MockAuthService implements IAuthService {
   }
 
   isEmailRegistered(email: string): boolean {
-    const targetEmail = email.trim().toLowerCase();
-    if (!targetEmail || !targetEmail.includes('@')) return false;
+    const targetEmail = normalizeEmailAddress(email);
+    if (!isValidEmailAddress(targetEmail)) return false;
     if (databaseService.getUserByEmail(targetEmail)) return true;
     if (databaseService.isUserDeleted(targetEmail)) return false;
     return Boolean(MOCK_USERS[targetEmail]);
@@ -396,9 +399,9 @@ export class MockAuthService implements IAuthService {
     error?: string; 
     status?: 'not_found' | 'invalid_password' | 'suspended' | 'ok' 
   } {
-    const targetEmail = email.trim().toLowerCase();
+    const targetEmail = normalizeEmailAddress(email);
     
-    if (!targetEmail || !targetEmail.includes('@')) {
+    if (!isValidEmailAddress(targetEmail)) {
       return { 
         valid: false, 
         status: 'not_found', 
@@ -478,9 +481,9 @@ export class MockAuthService implements IAuthService {
         message: credCheck.error || 'اطلاعات ورود نادرست است.'
       };
     }
-    if (serverSession && !databaseService.getUserByEmail(email)) {
-      // Server-backed account whose full profile was not hydrated locally:
-      // hydrate the scoped server snapshot so the dashboard has the user row.
+    if (serverSession) {
+      // Upgrade the public boot cache to the authenticated SQL snapshot so every
+      // dashboard write (profile, withdrawals, tickets, notifications) reaches SQL.
       await hydrateDatabase();
     }
 
@@ -562,10 +565,10 @@ export class MockAuthService implements IAuthService {
   async register(payload: RegisterPayload): Promise<AuthResult> {
     await this.simulateDelay(800);
 
-    const email = payload.email.trim().toLowerCase();
+    const email = normalizeEmailAddress(payload.email);
     
     // Basic validation
-    if (!email || !email.includes('@')) {
+    if (!isValidEmailAddress(email)) {
       return {
         success: false,
         state: 'invalid_credentials',
@@ -573,8 +576,19 @@ export class MockAuthService implements IAuthService {
       };
     }
 
-    // Prevent duplicate registration if email already exists in database (primary key)
-    if (this.isEmailRegistered(email)) {
+    // Prevent duplicate registration if email already exists in database (primary key).
+    // When the SQL backend is reachable this is decided by the SERVER (409) — the
+    // local roster is only a static-hosting fallback, never the signup gate.
+    const serverExists = await dbClient.checkSignup({ email });
+    if (serverExists?.emailRegistered === true) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'این ایمیل قبلاً در وب‌سایت ثبت شده است. لطفاً وارد حساب کاربری خود شوید.'
+      };
+    }
+    if (serverExists === null && this.isEmailRegistered(email)) {
+      // Backend unreachable: fall back to the (hydrated) local roster only.
       return {
         success: false,
         state: 'invalid_credentials',
@@ -636,9 +650,9 @@ export class MockAuthService implements IAuthService {
       referralCode: userReferralCode,
       sponsorId: resolvedSp.sponsorId,
       sponsorName: resolvedSp.sponsorName,
-      placementParentId: '',
-      placementStatus: PLACEMENT_STATUS.PENDING,
-      networkLevel: 'در انتظار تعیین جایگاه (Pending Placement)',
+      placementParentId: usesAdminReferral ? HEAD_ADMIN_USER_ID : '',
+      placementStatus: usesAdminReferral ? PLACEMENT_STATUS.ACTIVE : PLACEMENT_STATUS.PENDING,
+      networkLevel: usesAdminReferral ? layerInfo.networkLevel : 'در انتظار تعیین جایگاه (Pending Placement)',
       rankName: 'استارتر (Starter)',
       directReferralsCount: 0,
       activeNetworkCount: 0,
@@ -665,10 +679,10 @@ export class MockAuthService implements IAuthService {
       phone: '+989' + Math.floor(100000000 + Math.random() * 900000000),
       sponsorId: resolvedSp.sponsorId,
       sponsorName: resolvedSp.sponsorName,
-      placementParentId: '',
-      placementName: '',
+      placementParentId: usesAdminReferral ? HEAD_ADMIN_USER_ID : '',
+      placementName: usesAdminReferral ? resolvedSp.sponsorName : '',
       placementSide: 'center',
-      placementStatus: PLACEMENT_STATUS.PENDING,
+      placementStatus: usesAdminReferral ? PLACEMENT_STATUS.ACTIVE : PLACEMENT_STATUS.PENDING,
       placementOffset: 1,
       rank: 'استارتر (Starter)',
       level: layerInfo.networkLevel,
@@ -702,13 +716,44 @@ export class MockAuthService implements IAuthService {
       sponsorId: resolvedSp.sponsorId,
       sponsorName: resolvedSp.sponsorName
     });
-    if (serverRegistration) {
+    if (serverRegistration?.ok && serverRegistration.data) {
+      await hydrateDatabase();
       dbUser = databaseService.getUserByEmail(email) || dbUser;
+    } else if (serverRegistration?.emailExists) {
+      // The server is the authority: its 409 wins over any local roster.
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'این ایمیل قبلاً در وب‌سایت ثبت شده است. لطفاً وارد حساب کاربری خود شوید.'
+      };
+    } else if (serverRegistration === null && this.isEmailRegistered(email)) {
+      // Backend unreachable and the hydrated roster already holds this email.
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'این ایمیل قبلاً در وب‌سایت ثبت شده است. لطفاً وارد حساب کاربری خود شوید.'
+      };
     } else {
       // Static/serverless hosting fallback only.
       databaseService.upsertUser(dbUser);
       this.saveRegisteredCredentials(email, payload.password);
     }
+
+    // Admin-referral members sit at Global Position 1 (A) and are ACTIVE from
+    // the start — never PENDING_PLACEMENT — so re-assert this after any server
+    // round-trip (the server also writes it, this keeps the local cache in sync).
+    if (usesAdminReferral && dbUser) {
+      dbUser = {
+        ...dbUser,
+        placementStatus: PLACEMENT_STATUS.ACTIVE,
+        placementParentId: HEAD_ADMIN_USER_ID,
+        placementName: resolvedSp.sponsorName,
+        globalPosition: 'A',
+        usedAdminReferral: true
+      };
+      databaseService.upsertUser(dbUser);
+    }
+
     adminService.registerNewUser(pendingUser, resolvedSp.sponsorName, '');
 
     if (isTestMode) {
@@ -746,7 +791,7 @@ export class MockAuthService implements IAuthService {
       refreshToken: 'tgex_refresh_' + Math.random().toString(36).substring(2),
       expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
     };
-    const serverToken = serverRegistration?.token || (await this.obtainServerSession(email, payload.password));
+    const serverToken = serverRegistration?.data?.token || (await this.obtainServerSession(email, payload.password));
     if (serverToken) session.serverToken = serverToken;
     setAuthToken(serverToken || null);
 
@@ -768,8 +813,16 @@ export class MockAuthService implements IAuthService {
 
   async verifyEmail(payload: VerifyEmailPayload): Promise<AuthResult> {
     await this.simulateDelay(400);
-    const email = payload.email.trim().toLowerCase();
-    const code = payload.code.trim();
+    const email = normalizeEmailAddress(payload.email);
+    const code = String(payload.code || '').trim();
+
+    if (!isValidEmailAddress(email)) {
+      return {
+        success: false,
+        state: 'invalid_credentials',
+        message: 'لطفاً یک آدرس ایمیل معتبر وارد نمایید.'
+      };
+    }
 
     if (code.length !== 6) {
       return {
@@ -807,7 +860,8 @@ export class MockAuthService implements IAuthService {
     let dbUser = databaseService.getUserByEmail(email);
 
     if (!dbUser) {
-      // Auto-provision user on verified email
+      // Auto-provision user on verified email — ON THE SERVER (SQL is the only
+      // durable store). The local roster below is only a static-hosting fallback.
       const randomNum = Math.floor(100000 + Math.random() * 900000);
       const userId = 'usr_' + randomNum;
       const dbUserId = 'DX-' + randomNum;
@@ -816,16 +870,63 @@ export class MockAuthService implements IAuthService {
 
       const pendingReg = getPendingRegistration(email);
       const pendingSponsor = pendingReg?.sponsor || 'DX-482917';
+      // Use the username chosen on the sign-up form; fall back to a derived one.
+      const desiredUsername = sanitizeUsername(pendingReg?.username) || `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`;
+      const chosenUsername = ensureUniqueUsername(desiredUsername, [email, userId, dbUserId]);
+      const storedPassword = getStoredCredentials()[email] || '';
+
+      let serverProvisioned = false;
+      try {
+        // The account may already exist in SQL even when the local (public-mode)
+        // cache cannot see it — adopt it instead of creating a duplicate.
+        const precheck = await dbClient.checkSignup({ email, username: chosenUsername });
+        if (precheck?.emailRegistered) {
+          if (storedPassword) {
+            const token = await this.obtainServerSession(email, storedPassword);
+            if (token) setAuthToken(token);
+          }
+          await hydrateDatabase();
+          dbUser = databaseService.getUserByEmail(email);
+          serverProvisioned = !!dbUser;
+        }
+        if (!serverProvisioned) {
+          const serverReg = await dbClient.registerAccount({
+            id: dbUserId,
+            email,
+            password: storedPassword || ('tgex-' + Math.random().toString(36).slice(2) + Math.floor(100000 + Math.random() * 900000)),
+            fullName: namePrefix || email.split('@')[0],
+            username: chosenUsername,
+            sponsorId: pendingSponsor,
+            sponsorName: ''
+          });
+          if (serverReg?.ok && serverReg.data) {
+            setAuthToken(serverReg.data.token);
+            await hydrateDatabase();
+            dbUser = databaseService.getUserByEmail(email);
+            serverProvisioned = !!dbUser;
+          } else if (serverReg?.emailExists) {
+            // Registered concurrently: adopt the SQL row and mint a session.
+            if (storedPassword) {
+              const token = await this.obtainServerSession(email, storedPassword);
+              if (token) setAuthToken(token);
+            }
+            await hydrateDatabase();
+            dbUser = databaseService.getUserByEmail(email);
+            serverProvisioned = !!dbUser;
+          }
+        }
+      } catch (e) {
+        console.warn('[auth] server-side provisioning failed, falling back locally', e);
+      }
+
+      // Server unreachable: local-only provisioning (static hosting fallback).
+      if (!serverProvisioned && !dbUser) {
       // Sponsor only — placement is assigned later by the sponsor (PENDING_PLACEMENT).
       const resolvedSp = databaseService.resolveSponsorAndPlacement(pendingSponsor);
       const layerInfo = getLayerFromSponsor(resolvedSp.sponsorUser);
 
       // Admin (TGEX Head) referral code -> Global Position 1 (A), no location verification.
       const usesAdminReferral = databaseService.isAdminReferralCode(resolvedSp.sponsorId);
-
-      // Use the username chosen on the sign-up form; fall back to a derived one.
-      const desiredUsername = sanitizeUsername(pendingReg?.username) || `${namePrefix}_${Math.floor(100 + Math.random() * 900)}`;
-      const chosenUsername = ensureUniqueUsername(desiredUsername, [email, userId, dbUserId]);
 
       const newUser: User = {
         id: userId,
@@ -837,9 +938,9 @@ export class MockAuthService implements IAuthService {
         referralCode: userReferralCode,
         sponsorId: resolvedSp.sponsorId,
         sponsorName: resolvedSp.sponsorName,
-        placementParentId: '',
-        placementStatus: PLACEMENT_STATUS.PENDING,
-        networkLevel: 'در انتظار تعیین جایگاه (Pending Placement)',
+        placementParentId: usesAdminReferral ? HEAD_ADMIN_USER_ID : '',
+        placementStatus: usesAdminReferral ? PLACEMENT_STATUS.ACTIVE : PLACEMENT_STATUS.PENDING,
+        networkLevel: usesAdminReferral ? layerInfo.networkLevel : 'در انتظار تعیین جایگاه (Pending Placement)',
         rankName: 'استارتر (Starter)',
         directReferralsCount: 0,
         activeNetworkCount: 0,
@@ -867,10 +968,10 @@ export class MockAuthService implements IAuthService {
         phone: '+989' + Math.floor(100000000 + Math.random() * 900000000),
         sponsorId: resolvedSp.sponsorId,
         sponsorName: resolvedSp.sponsorName,
-        placementParentId: '',
-        placementName: '',
+        placementParentId: usesAdminReferral ? HEAD_ADMIN_USER_ID : '',
+        placementName: usesAdminReferral ? resolvedSp.sponsorName : '',
         placementSide: 'center',
-        placementStatus: PLACEMENT_STATUS.PENDING,
+        placementStatus: usesAdminReferral ? PLACEMENT_STATUS.ACTIVE : PLACEMENT_STATUS.PENDING,
         placementOffset: 1,
         rank: 'استارتر (Starter)',
         level: layerInfo.networkLevel,
@@ -909,6 +1010,7 @@ export class MockAuthService implements IAuthService {
           message: `${newUser.fullName} با کد معرف شما در شبکه آکادمی ثبت‌نام کرد.`,
           actionPage: 'dashboard'
         });
+      }
       }
     }
 
@@ -997,9 +1099,9 @@ export class MockAuthService implements IAuthService {
 
   async forgotPassword(payload: ForgotPasswordPayload): Promise<AuthResult> {
     await this.simulateDelay(500);
-    const email = payload.email.trim().toLowerCase();
+    const email = normalizeEmailAddress(payload.email);
 
-    if (!email || !email.includes('@')) {
+    if (!isValidEmailAddress(email)) {
       return {
         success: false,
         state: 'invalid_credentials',
@@ -1035,9 +1137,9 @@ export class MockAuthService implements IAuthService {
 
   async resetPassword(payload: ResetPasswordPayload): Promise<AuthResult> {
     await this.simulateDelay(800);
-    const email = (payload.email || '').trim().toLowerCase();
+    const email = normalizeEmailAddress(payload.email);
 
-    if (!email || !email.includes('@')) {
+    if (!isValidEmailAddress(email)) {
       return {
         success: false,
         state: 'invalid_credentials',
@@ -1179,6 +1281,8 @@ export class MockAuthService implements IAuthService {
     await dbClient.logoutSession();
     setAuthToken(null);
     setDoc(getSessionDocKey(), null);
+    // Drop the member snapshot and return the cache to public content mode.
+    await hydrateDatabase();
   }
 
   async validateReferralCode(code: string): Promise<{ valid: boolean; sponsorName?: string }> {
@@ -1204,6 +1308,19 @@ export class MockAuthService implements IAuthService {
       setDoc(getSessionDocKey(), session);
     } catch (e) {
       console.error('Failed to save auth session', e);
+    }
+  }
+
+  /** Keep the persisted browser session user in step with a profile/2FA change. */
+  updateSessionUser(updated: Partial<User>): void {
+    try {
+      const key = getSessionDocKey();
+      const session = getDoc<AuthSession | null>(key, null);
+      if (session?.user) {
+        setDoc(key, { ...session, user: { ...session.user, ...updated } });
+      }
+    } catch {
+      // ignore
     }
   }
 }
@@ -1288,6 +1405,16 @@ export class ExchangeAuthService implements IAuthService {
   async logout(): Promise<void> {
     await fetch(`${this.apiBaseUrl}/logout`, { method: 'POST' });
     setDoc(getSessionDocKey(), null);
+  }
+
+  updateSessionUser(updated: Partial<User>): void {
+    try {
+      const key = getSessionDocKey();
+      const session = getDoc<AuthSession | null>(key, null);
+      if (session?.user) setDoc(key, { ...session, user: { ...session.user, ...updated } });
+    } catch {
+      // ignore
+    }
   }
 
   async validateReferralCode(code: string): Promise<{ valid: boolean; sponsorName?: string }> {

@@ -517,14 +517,14 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               </p>
 
               {/* Action Buttons */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-3 pt-1 w-full">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2 gap-3 pt-1 w-full">
                 <button
                   onClick={() => onNavigate('dashboard')}
                   className="group relative w-full min-w-0 px-4 py-3.5 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs sm:text-sm shadow-xl shadow-blue-600/30 transition-all duration-200 flex items-center justify-center gap-2 overflow-hidden cursor-pointer"
                 >
                   <div className="absolute inset-0 bg-gradient-to-r from-white/0 via-white/20 to-white/0 -translate-x-full group-hover:translate-x-full transition-transform duration-700" />
                   <Rocket className="w-4 h-4 relative z-10 shrink-0" />
-                  <span className="relative z-10 truncate">
+                  <span className="relative z-10 text-center leading-tight">
                     {language === 'fa' ? (cms?.home?.ctaPrimary || 'ثبت‌نام و شروع کسب درآمد') : 'Sign Up & Start Earning'}
                   </span>
                   {dir === 'rtl' ? <ArrowLeft className="w-4 h-4 relative z-10 shrink-0" /> : <ArrowRight className="w-4 h-4 relative z-10 shrink-0" />}
@@ -534,7 +534,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   className="w-full min-w-0 px-4 py-3.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 text-slate-100 font-bold text-xs sm:text-sm border border-white/15 hover:border-cyan-500/40 transition-all duration-200 flex items-center justify-center gap-2 cursor-pointer"
                 >
                   <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
-                  <span className="truncate">
+                  <span className="text-center leading-tight">
                     {language === 'fa' ? (cms?.home?.ctaSecondary || 'مشاهده ساختار کمیسیون ۲۰ لایه') : 'Explore the 20-Layer Commission'}
                   </span>
                 </button>
@@ -545,13 +545,13 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 gap-3 pt-6 mt-6 border-t border-white/10">
               {[
                 {
-                  label: language === 'fa' ? 'سرمایه کل همگام‌سازی‌شده' : 'Live Synced Capital',
+                  label: language === 'fa' ? 'سرمایه کل همگام‌سازی‌شده' : 'Synced Capital',
                   value: `$${animatedStats.volume.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
                   icon: BarChart3,
                   accent: 'from-blue-500 to-cyan-400'
                 },
                 {
-                  label: language === 'fa' ? 'اعضای فعال شبکه' : 'Active Network Members',
+                  label: language === 'fa' ? 'اعضای فعال شبکه' : 'Active Members',
                   value: animatedStats.users.toLocaleString(language === 'fa' ? 'fa-IR' : 'en-US'),
                   icon: Users,
                   accent: 'from-cyan-500 to-emerald-400'
@@ -1035,8 +1035,8 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                 iconBg: 'from-purple-500 to-indigo-500',
                 position: 'right',
                 stats: [
-                  { label: language === 'fa' ? 'عمق شبکه' : 'Network Depth', value: '20 لایه' },
-                  { label: language === 'fa' ? 'پاداش مستقیم' : 'Direct Bonus', value: '۱۰٪' }
+                  { label: language === 'fa' ? 'عمق شبکه' : 'Network Depth', value: language === 'fa' ? '20 لایه' : '20 Levels' },
+                  { label: language === 'fa' ? 'پاداش مستقیم' : 'Direct Bonus', value: language === 'fa' ? '۱۰٪' : '10%' }
                 ]
               },
               {
@@ -1810,8 +1810,23 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
 
         <div className="grid md:grid-cols-3 gap-6 items-stretch">
           {blogPosts.map((post, idx) => {
-            const rawSummary = (post.summary || '').trim();
+            const localizedTitle = language === 'fa' ? post.title : (post.titleEn || post.title);
+            const localizedSummary = language === 'fa' ? post.summary : (post.summaryEn || post.summary);
+            const localizedCategory = language === 'fa' ? post.category : (post.categoryEn || post.category);
+            const knownAuthorNamesEn: Record<string, string> = {
+              'مهندس آریا شایان': 'Aria Shayan',
+              'دکتر سارا رادمنش': 'Dr. Sara Radmanesh',
+              'مهندس بهزاد نوری': 'Behzad Nouri'
+            };
+            const localizedAuthor = language === 'fa'
+              ? post.author?.name
+              : (post.author?.nameEn || knownAuthorNamesEn[post.author?.name || ''] || 'Tgex Editorial Team');
+            const rawSummary = (localizedSummary || '').trim();
             const limitedSummary = rawSummary.length > 130 ? `${rawSummary.slice(0, 127).trim()}...` : rawSummary;
+            const parsedDate = new Date(post.publishedAt);
+            const localizedDate = language === 'fa' || Number.isNaN(parsedDate.getTime())
+              ? post.publishedAt
+              : parsedDate.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
 
             return (
               <motion.article
@@ -1827,12 +1842,12 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   
                   {/* Featured image */}
                   <div className="relative h-48 shrink-0 overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900">
-                    <img loading="lazy" src={post.coverImage} alt={post.title} className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90" />
+                    <img loading="lazy" src={post.coverImage} alt={localizedTitle} className="absolute inset-0 w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-90" />
                     <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent"></div>
 
                     {/* Category badge */}
                     <div className="absolute top-4 left-4 px-3 py-1 rounded-lg bg-slate-950/90 backdrop-blur-md border border-white/20">
-                      <span className="text-xs font-bold text-white">{post.category}</span>
+                      <span className="text-xs font-bold text-white">{localizedCategory}</span>
                     </div>
 
                     {/* Read time */}
@@ -1845,7 +1860,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                   {/* Content */}
                   <div className="p-6 flex-1 flex flex-col">
                     <h3 className="text-lg font-black text-white leading-snug group-hover:text-pink-400 transition-colors line-clamp-2 min-h-[3.25rem] mb-3">
-                      {post.title}
+                      {localizedTitle}
                     </h3>
                     
                     <p className="text-xs text-slate-400 leading-relaxed line-clamp-3 min-h-[3.6rem] mb-5">
@@ -1857,12 +1872,12 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                       {/* Author & Date */}
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2 min-w-0">
-                          <img loading="lazy" src={post.author?.avatar} alt={post.author?.name} className="w-6 h-6 rounded-full object-cover border border-white/20 shrink-0" />
-                          <span className="text-[10px] text-slate-300 font-medium truncate">{post.author?.name}</span>
+                          <img loading="lazy" src={post.author?.avatar} alt={localizedAuthor} className="w-6 h-6 rounded-full object-cover border border-white/20 shrink-0" />
+                          <span className="text-[10px] text-slate-300 font-medium truncate">{localizedAuthor}</span>
                         </div>
                         <div className="flex items-center gap-1 text-[10px] text-slate-500 font-mono shrink-0">
                           <Calendar className="w-3 h-3" />
-                          <span>{post.publishedAt}</span>
+                          <span>{localizedDate}</span>
                         </div>
                       </div>
 
@@ -1870,7 +1885,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 text-xs text-pink-400 font-bold">
                           <span>{language === 'fa' ? 'مطالعه بیشتر' : 'Read More'}</span>
-                          <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-1 transition-transform" />
+                          {dir === 'rtl' ? (
+                            <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-1 transition-transform" />
+                          ) : (
+                            <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-1 transition-transform" />
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2.5 text-[11px] font-mono text-slate-400 tabular-nums">
@@ -1948,9 +1967,9 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               >
                 <button
                   onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
-                  className="w-full p-4 flex items-center justify-between text-left hover:bg-slate-800/40 transition-colors group"
+                  className={`w-full p-4 flex items-center justify-between ${language === 'fa' ? 'text-right' : 'text-left'} hover:bg-slate-800/40 transition-colors group`}
                 >
-                  <span className="text-white font-bold text-sm pr-3 group-hover:text-indigo-400 transition-colors">{faq.q}</span>
+                  <span className="text-white font-bold text-sm pe-3 group-hover:text-indigo-400 transition-colors">{faq.q}</span>
                   <ChevronDown className={`w-4 h-4 text-slate-400 flex-shrink-0 transition-transform ${openFaq === idx ? 'rotate-180 text-indigo-400' : ''}`} />
                 </button>
                 <AnimatePresence>

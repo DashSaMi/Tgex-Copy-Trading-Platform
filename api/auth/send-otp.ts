@@ -48,7 +48,10 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ success: false, message: 'آدرس ایمیل الزامی است.' });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = String(email).trim().toLowerCase();
+    if (cleanEmail.length > 254 || /\s/.test(cleanEmail) || !/^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: 'آدرس ایمیل وارد شده معتبر نیست. لطفاً ایمیل کامل خود را وارد نمایید.' });
+    }
     // Generate a 6-digit numeric OTP
     const code = Math.floor(100000 + Math.random() * 900000).toString();
     const expiresAt = Date.now() + OTP_TTL_MS;

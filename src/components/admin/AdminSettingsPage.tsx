@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { PageId } from '../../types';
 import { databaseService } from '../../services/db/databaseService';
+import { dbClient } from '../../services/db/dbClient';
 import { 
   Settings as SettingsIcon, 
   ShieldCheck, 
@@ -30,6 +31,22 @@ export const AdminSettingsPage: React.FC<{ onNavigate?: (page: PageId) => void }
   const [adminReferralUsageCount, setAdminReferralUsageCount] = useState<number>(() => databaseService.getAdminReferralUsageCount());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    let cancelled = false;
+    void dbClient.getSettings().then((res) => {
+      if (cancelled || !res.ok || !res.body?.data) return;
+      const s = res.body.data as Record<string, string>;
+      if (s.PLATFORM_NAME) setPlatformName(s.PLATFORM_NAME);
+      if (s.MAINTENANCE_MODE !== undefined) setMaintenanceMode(s.MAINTENANCE_MODE === '1' || s.MAINTENANCE_MODE === 'true');
+      if (s.SESSION_TIMEOUT_HOURS) setSessionTimeoutHours(Number(s.SESSION_TIMEOUT_HOURS) || 8);
+      if (s.REQUIRE_ADMIN_2FA !== undefined) setRequireAdmin2FA(s.REQUIRE_ADMIN_2FA === '1' || s.REQUIRE_ADMIN_2FA === 'true');
+      if (s.ORACLE_SYNC_INTERVAL_SEC) setOracleSyncIntervalSec(Number(s.ORACLE_SYNC_INTERVAL_SEC) || 15);
+      if (s.KYC_AUTO_APPROVAL !== undefined) setKycAutoApproval(s.KYC_AUTO_APPROVAL === '1' || s.KYC_AUTO_APPROVAL === 'true');
+      if (s.MAX_MATRIX_DEPTH) setMaxMatrixDepth(Number(s.MAX_MATRIX_DEPTH) || 20);
+    });
+    return () => { cancelled = true; };
+  }, []);
+
   const showToast = (msg: string) => {
     setToastMsg(msg);
     setTimeout(() => setToastMsg(null), 3000);
@@ -43,9 +60,20 @@ export const AdminSettingsPage: React.FC<{ onNavigate?: (page: PageId) => void }
     showToast(next ? 'کد معرف مدیر (TGEX Head) فعال شد.' : 'کد معرف مدیر (TGEX Head) غیرفعال شد.');
   };
 
-  const handleSaveSettings = (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    showToast('تنظیمات امنیتی و زیرساختی سیستم با موفقیت در سرور ذخیره شدند.');
+    const res = await dbClient.saveSettings({
+      PLATFORM_NAME: platformName,
+      MAINTENANCE_MODE: maintenanceMode ? '1' : '0',
+      SESSION_TIMEOUT_HOURS: String(sessionTimeoutHours),
+      REQUIRE_ADMIN_2FA: requireAdmin2FA ? '1' : '0',
+      ORACLE_SYNC_INTERVAL_SEC: String(oracleSyncIntervalSec),
+      KYC_AUTO_APPROVAL: kycAutoApproval ? '1' : '0',
+      MAX_MATRIX_DEPTH: String(maxMatrixDepth)
+    });
+    showToast(res.ok
+      ? 'تنظیمات امنیتی و زیرساختی سیستم با موفقیت در سرور ذخیره شدند.'
+      : 'ذخیره تنظیمات در سرور ناموفق بود. لطفاً دوباره تلاش کنید.');
   };
 
   return (

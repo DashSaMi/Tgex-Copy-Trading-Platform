@@ -4,6 +4,7 @@ import adSticker2 from '../../assets/images/ad_sticker_2.jpg';
 import adSticker3 from '../../assets/images/ad_sticker_3.jpg';
 import adSticker4 from '../../assets/images/ad_sticker_4_1795338480255.jpg';
 import { getDoc, setDoc } from '../../services/db/docStore';
+import { useLanguage } from '../../context/LanguageContext';
 
 const REMOTE_STICKER_MAP: Array<[string, string]> = [
   ['photo-1618005182384-a83a8bd57fbe', adSticker1],
@@ -66,6 +67,9 @@ const DEFAULT_TEXT_BOX_WIDTH = 440;
 const clamp = (val: number, min: number, max: number) => Math.max(min, Math.min(max, val));
 
 export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShared = false }) => {
+  const { language, dir } = useLanguage();
+  const isFa = language === 'fa';
+  const L = (fa: string, en: string) => (isFa ? fa : en);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const boardWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -112,7 +116,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [boardNotFound, setBoardNotFound] = useState(false);
   const [isLoadingBoard, setIsLoadingBoard] = useState(false);
-  const [boardTitle, setBoardTitle] = useState('آکادمی تیجکس: آموزش کپی تریدینگ و کمیسیون ۲۰ لایه');
+  const [boardTitle, setBoardTitle] = useState(() => L('آکادمی تیجکس: آموزش کپی تریدینگ و کمیسیون ۲۰ لایه', 'Tgex Academy: Copy Trading Education & 20-Layer Commission'));
 
   // Keep stage scale strictly proportional to container width across mobile/tablet/desktop/fullscreen
   useLayoutEffect(() => {
@@ -215,9 +219,23 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
       setBoardNotFound(false);
       clearCanvasSurface();
       setTexts([
-        { id: 't1', text: '📊 بازدهی میانگین ماهانه کپی تریدینگ: ۴۲٪', x: 80, y: 80, width: 640, color: '#10b981', fontSize: 32 },
-        { id: 't2', text: '🚀 به آکادمی تیجکس بپیوندید؛ آموزش کپی تریدینگ و کمیسیون ۲۰ لایه', x: 80, y: 175, width: 640, color: '#3b82f6', fontSize: 26 },
-        { id: 't3', text: boardKey ? `شناسه بورد اختصاصی من: ${boardKey}` : 'بورد اختصاصی کپی تریدینگ Tgex Academy', x: 80, y: 265, width: 560, color: '#f59e0b', fontSize: 24 }
+        {
+          id: 't1',
+          text: L('📊 بازدهی میانگین ماهانه کپی تریدینگ: ۴۲٪', '📊 Average monthly copy-trading return: 42%'),
+          x: 80, y: 80, width: 640, color: '#10b981', fontSize: 32
+        },
+        {
+          id: 't2',
+          text: L('🚀 به آکادمی تیجکس بپیوندید؛ آموزش کپی تریدینگ و کمیسیون ۲۰ لایه', '🚀 Join Tgex Academy — copy trading education & 20-layer commission'),
+          x: 80, y: 175, width: 640, color: '#3b82f6', fontSize: 26
+        },
+        {
+          id: 't3',
+          text: boardKey
+            ? L(`شناسه بورد اختصاصی من: ${boardKey}`, `My exclusive board ID: ${boardKey}`)
+            : L('بورد اختصاصی کپی تریدینگ Tgex Academy', 'Tgex Academy Exclusive Copy Trading Board'),
+          x: 80, y: 265, width: 560, color: '#f59e0b', fontSize: 24
+        }
       ]);
       setImages([
         { id: 'img1', url: adSticker3, x: 860, y: 80, width: 320, height: 320 }
@@ -690,7 +708,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
   };
 
   return (
-    <div className="w-full space-y-6 text-slate-100 min-w-0" dir="rtl">
+    <div className="w-full space-y-6 text-slate-100 min-w-0" dir={dir}>
       
       {/* Top Header & Actions Bar */}
       {!isPublicShared && (
@@ -698,10 +716,13 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
           <div className="space-y-1">
             <h2 className="text-xl font-black text-white flex items-center gap-2.5">
               <Megaphone className="text-blue-500 w-5 h-5 animate-pulse" />
-              <span>سازنده بورد و کمپین‌های تبلیغاتی (Ad Creator 16:9)</span>
+              <span>{L('سازنده بورد و کمپین‌های تبلیغاتی (Ad Creator 16:9)', 'Ad Board & Campaign Creator (16:9)')}</span>
             </h2>
             <p className="text-xs text-slate-400">
-              بورد تمام‌عرض اختصاصی خود را در نسبت استاندارد ۱۶:۹ با ابزارهای نقاشی، استیکرها و داده‌های گوگل‌شیت طراحی کرده و لینک اختصاصی آن را منتشر کنید.
+              {L(
+                'بورد تمام‌عرض اختصاصی خود را در نسبت استاندارد ۱۶:۹ با ابزارهای نقاشی، استیکرها و داده‌های گوگل‌شیت طراحی کرده و لینک اختصاصی آن را منتشر کنید.',
+                'Design your full-width 16:9 board with drawing tools, stickers, and spreadsheet-style text, then share its exclusive link.'
+              )}
             </p>
           </div>
 
@@ -709,10 +730,10 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
             <button
               onClick={toggleFullscreen}
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-2 border border-white/10 transition cursor-pointer"
-              title="تمام‌صفحه بورد"
+              title={L('تمام‌صفحه بورد', 'Fullscreen board')}
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4 text-cyan-400" /> : <Maximize2 className="w-4 h-4 text-cyan-400" />}
-              <span>{isFullscreen ? 'خروج از تمام‌صفحه' : 'حالت تمام‌صفحه (16:9)'}</span>
+              <span>{isFullscreen ? L('خروج از تمام‌صفحه', 'Exit fullscreen') : L('حالت تمام‌صفحه (16:9)', 'Fullscreen mode (16:9)')}</span>
             </button>
 
             <button
@@ -724,7 +745,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
               }`}
             >
               {savedSuccess ? <Check className="w-4 h-4 text-white" /> : <Save className="w-4 h-4" />}
-              <span>{savedSuccess ? 'با موفقیت ذخیره شد!' : 'ذخیره طرح بورد'}</span>
+              <span>{savedSuccess ? L('با موفقیت ذخیره شد!', 'Saved successfully!') : L('ذخیره طرح بورد', 'Save board')}</span>
             </button>
 
             <button
@@ -734,7 +755,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
               }`}
             >
               {copied ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
-              <span>{copied ? 'لینک کپی شد!' : 'کپی لینک بدون لاگین'}</span>
+              <span>{copied ? L('لینک کپی شد!', 'Link copied!') : L('کپی لینک بدون لاگین', 'Copy public link')}</span>
             </button>
           </div>
         </div>
@@ -749,17 +770,17 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
             <div>
               <h3 className="text-xs font-bold text-slate-300 flex items-center gap-1.5 mb-2">
                 <FileSpreadsheet className="w-3.5 h-3.5 text-blue-400" />
-                <span>عنوان عمومی بورد</span>
+                <span>{L('عنوان عمومی بورد', 'Public board title')}</span>
               </h3>
               <input
                 type="text"
                 value={boardTitle}
                 onChange={(e) => setBoardTitle(e.target.value)}
                 className="w-full p-2.5 bg-slate-950 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500"
-                placeholder="عنوان صفحه تبلیغاتی..."
+                placeholder={L('عنوان صفحه تبلیغاتی...', 'Promotional board title...')}
               />
             </div>
-            <span className="text-[10px] text-slate-500 font-mono">فرمت خروجی: 16:9 Full HD</span>
+            <span className="text-[10px] text-slate-500 font-mono">{L('فرمت خروجی: 16:9 Full HD', 'Output format: 16:9 Full HD')}</span>
           </div>
 
           {/* Card 2: Paint Tools */}
@@ -767,7 +788,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
                 <Paintbrush className="w-3.5 h-3.5 text-blue-400" />
-                <span>قلم‌مو و نقاشی</span>
+                <span>{L('قلم‌مو و نقاشی', 'Brush & Drawing')}</span>
               </h3>
               <span className="text-[10px] text-slate-400 font-mono">{brushSize}px</span>
             </div>
@@ -806,7 +827,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                     : 'bg-slate-950 text-slate-300 border-white/5 hover:bg-slate-800'
                 }`}
               >
-                {isEraser ? 'قلم‌مو فعال' : 'پاک‌کن'}
+                {isEraser ? L('قلم‌مو فعال', 'Brush active') : L('پاک‌کن', 'Eraser')}
               </button>
 
               <button
@@ -818,7 +839,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                     : 'bg-rose-950/40 text-rose-300 border-rose-500/20 hover:bg-rose-900/30'
                 }`}
               >
-                {confirmClear ? 'تایید پاک‌سازی؟' : 'پاک کردن بورد'}
+                {confirmClear ? L('تایید پاک‌سازی؟', 'Confirm clear?') : L('پاک کردن بورد', 'Clear board')}
               </button>
             </div>
           </div>
@@ -827,7 +848,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
           <div className="p-4 rounded-2xl bg-slate-900/80 border border-white/10 space-y-2.5">
             <h3 className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
               <Type className="w-3.5 h-3.5 text-emerald-400" />
-              <span>درج متغیرها و متن (Google Sheets)</span>
+              <span>{L('درج متغیرها و متن (Google Sheets)', 'Add text & variables (Google Sheets)')}</span>
             </h3>
 
             <form onSubmit={addTextElement} className="space-y-2">
@@ -836,7 +857,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                 required
                 value={newText}
                 onChange={(e) => setNewText(e.target.value)}
-                placeholder="متن دلخواه خود را بنویسید..."
+                placeholder={L('متن دلخواه خود را بنویسید...', 'Type your custom text...')}
                 className="w-full p-2 bg-slate-950 border border-white/10 rounded-xl text-xs text-white focus:outline-none focus:border-emerald-500"
               />
 
@@ -846,24 +867,24 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                   value={newTextColor}
                   onChange={(e) => setNewTextColor(e.target.value)}
                   className="w-7 h-7 rounded-lg bg-transparent border-0 cursor-pointer p-0 shrink-0"
-                  title="رنگ متن"
+                  title={L('رنگ متن', 'Text color')}
                 />
                 <select
                   value={newTextSize}
                   onChange={(e) => setNewTextSize(parseInt(e.target.value))}
                   className="flex-1 p-1.5 bg-slate-950 border border-white/10 rounded-lg text-[10px] text-white focus:outline-none"
                 >
-                  <option value="18">کوچک (18px)</option>
-                  <option value="24">متوسط (24px)</option>
-                  <option value="32">بزرگ (32px)</option>
-                  <option value="42">تیتر اصلی (42px)</option>
+                  <option value="18">{L('کوچک (18px)', 'Small (18px)')}</option>
+                  <option value="24">{L('متوسط (24px)', 'Medium (24px)')}</option>
+                  <option value="32">{L('بزرگ (32px)', 'Large (32px)')}</option>
+                  <option value="42">{L('تیتر اصلی (42px)', 'Headline (42px)')}</option>
                 </select>
                 <button
                   type="submit"
                   className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1 shrink-0 transition cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>افزودن</span>
+                  <span>{L('افزودن', 'Add')}</span>
                 </button>
               </div>
             </form>
@@ -873,7 +894,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
           <div className="p-4 rounded-2xl bg-slate-900/80 border border-white/10 space-y-2.5">
             <h3 className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
               <ImageIcon className="w-3.5 h-3.5 text-purple-400" />
-              <span>تصاویر و استیکرها</span>
+              <span>{L('تصاویر و استیکرها', 'Images & Stickers')}</span>
             </h3>
 
             <div className="flex items-center gap-1.5">
@@ -883,7 +904,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                   type="button"
                   onClick={() => handleAddSticker(st)}
                   className="rounded-lg overflow-hidden border border-white/10 bg-slate-950 w-8 h-8 hover:scale-110 transition shrink-0"
-                  title="افزودن استیکر به صفحه"
+                  title={L('افزودن استیکر به صفحه', 'Add sticker to board')}
                 >
                   <img loading="lazy" src={st} className="w-full h-full object-cover" alt="sticker" />
                 </button>
@@ -895,14 +916,14 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                 type="url"
                 value={imageUrlInput}
                 onChange={(e) => setImageUrlInput(e.target.value)}
-                placeholder="آدرس URL عکس..."
+                placeholder={L('آدرس URL عکس...', 'Image URL...')}
                 className="w-full p-1.5 bg-slate-950 border border-white/10 rounded-lg text-[10px] text-white focus:outline-none focus:border-purple-500"
               />
               <button
                 type="submit"
                 className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shrink-0 transition"
               >
-                + عکس
+                {L('+ عکس', '+ Image')}
               </button>
             </form>
           </div>
@@ -919,7 +940,12 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
             </div>
             <div>
               <h1 className="text-lg font-black text-white">{boardTitle}</h1>
-              <p className="text-xs text-slate-400 mt-0.5">صفحه رسمی تبلیغات و بورد اختصاصی Tgex Academy Live (شناسه ناشر: {boardKey})</p>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {L(
+                  `صفحه رسمی تبلیغات و بورد اختصاصی Tgex Academy Live (شناسه ناشر: ${boardKey})`,
+                  `Official Tgex Academy Live ads & personal board page (publisher ID: ${boardKey})`
+                )}
+              </p>
             </div>
           </div>
 
@@ -929,7 +955,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
               className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold flex items-center gap-2 border border-white/10 transition cursor-pointer"
             >
               <Maximize2 className="w-4 h-4 text-cyan-400" />
-              <span>نمایش تمام‌صفحه ۱۶:۹</span>
+              <span>{L('نمایش تمام‌صفحه ۱۶:۹', 'View 16:9 fullscreen')}</span>
             </button>
             <div className="text-[10px] text-emerald-400 bg-emerald-950/40 border border-emerald-500/20 px-3 py-1.5 rounded-xl font-mono">
               Live Verified • No Login Required
@@ -940,7 +966,10 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
 
       {isPublicShared && !isLoadingBoard && boardNotFound && (
         <div className="p-4 rounded-2xl bg-amber-950/30 border border-amber-500/30 text-amber-200 text-xs text-center font-bold">
-          این بورد تبلیغاتی برای شناسه ({boardKey}) هنوز توسط کاربر ذخیره یا منتشر نشده است.
+          {L(
+            `این بورد تبلیغاتی برای شناسه (${boardKey}) هنوز توسط کاربر ذخیره یا منتشر نشده است.`,
+            `This promotional board (${boardKey}) has not been saved or published by the user yet.`
+          )}
         </div>
       )}
 
@@ -977,7 +1006,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                   }`}
                 >
                   {savedSuccess ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
-                  <span>{savedSuccess ? 'ذخیره شد' : 'ذخیره'}</span>
+                  <span>{savedSuccess ? L('ذخیره شد', 'Saved') : L('ذخیره', 'Save')}</span>
                 </button>
               )}
 
@@ -986,7 +1015,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                 className="px-4 py-1.5 rounded-xl bg-rose-600/30 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/30 text-xs font-bold flex items-center gap-2 transition cursor-pointer"
               >
                 <X className="w-4 h-4" />
-                <span>خروج از تمام‌صفحه (ESC)</span>
+                <span>{L('خروج از تمام‌صفحه (ESC)', 'Exit fullscreen (ESC)')}</span>
               </button>
             </div>
           </div>
@@ -1044,7 +1073,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                 <div
                   key={t.id}
                   onPointerDown={(e) => startElementInteraction(e, t.id, 'text', 'drag')}
-                  dir="rtl"
+                  dir={isFa ? 'rtl' : 'ltr'}
                   style={{
                     left: `${t.x}px`,
                     top: `${t.y}px`,
@@ -1052,7 +1081,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                     color: t.color,
                     fontSize: `${t.fontSize}px`
                   }}
-                  className={`absolute z-20 px-4 py-2 rounded-2xl select-none font-black leading-snug text-right whitespace-pre-wrap break-words ${
+                  className={`absolute z-20 px-4 py-2 rounded-2xl select-none font-black leading-snug ${isFa ? 'text-right' : 'text-left'} whitespace-pre-wrap break-words ${
                     isPublicShared
                       ? 'border border-transparent bg-slate-950/45 backdrop-blur-sm'
                       : isSelected
@@ -1070,14 +1099,14 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                         className={`absolute -top-3 -right-3 w-7 h-7 rounded-full bg-rose-600 text-white hover:bg-rose-500 flex items-center justify-center shadow-lg transition cursor-pointer ${
                           isSelected ? 'opacity-100' : 'opacity-0 hover:opacity-100 focus:opacity-100'
                         }`}
-                        title="حذف متن"
+                        title={L('حذف متن', 'Delete text')}
                       >
                         <X className="w-4 h-4" />
                       </button>
                       {isSelected && (
                         <div
                           onPointerDown={(e) => startElementInteraction(e, t.id, 'text', 'resize')}
-                          title="تغییر عرض کادر"
+                          title={L('تغییر عرض کادر', 'Resize text box')}
                           className="absolute -bottom-2 -right-2 w-5 h-5 rounded-md bg-blue-500 border-2 border-white cursor-ew-resize shadow-md"
                         />
                       )}
@@ -1123,13 +1152,13 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
                         className={`absolute -top-3 -right-3 w-7 h-7 rounded-full bg-rose-600 text-white hover:bg-rose-500 flex items-center justify-center shadow-lg transition z-30 cursor-pointer ${
                           isSelected ? 'opacity-100' : 'opacity-80 hover:opacity-100'
                         }`}
-                        title="حذف تصویر"
+                        title={L('حذف تصویر', 'Delete image')}
                       >
                         <X className="w-4 h-4" />
                       </button>
                       <div
                         onPointerDown={(e) => startElementInteraction(e, img.id, 'image', 'resize')}
-                        title="تغییر اندازه تصویر"
+                        title={L('تغییر اندازه تصویر', 'Resize image')}
                         className={`absolute -bottom-2 -right-2 w-5 h-5 rounded-md bg-purple-500 border-2 border-white cursor-nwse-resize shadow-md z-30 transition ${
                           isSelected ? 'opacity-100 scale-110' : 'opacity-75 hover:opacity-100'
                         }`}
@@ -1147,7 +1176,7 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
               type="button"
               onClick={toggleFullscreen}
               className="p-2 sm:p-2.5 rounded-xl bg-slate-950/80 hover:bg-slate-800 text-white border border-white/10 backdrop-blur-md shadow-lg transition cursor-pointer"
-              title="تمام‌صفحه"
+              title={L('تمام‌صفحه', 'Fullscreen')}
             >
               {isFullscreen ? <Minimize2 className="w-4 h-4 text-cyan-400" /> : <Maximize2 className="w-4 h-4 text-cyan-400" />}
             </button>
@@ -1165,13 +1194,18 @@ export const AdCanvasPage: React.FC<AdCanvasPageProps> = ({ userId, isPublicShar
         <div className="p-4 rounded-2xl bg-blue-950/30 border border-blue-500/20 text-xs text-blue-300 flex flex-col sm:flex-row items-center gap-3 justify-between">
           <span className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-blue-400 shrink-0" />
-            <span>بورد در تمام دستگاه‌ها (تبلت، لپ‌تاپ و موبایل) نسبت ابعاد ۱۶:۹ و جایگاه دقیق تمام کادرها را به صورت یکپارچه حفظ می‌کند.</span>
+            <span>
+              {L(
+                'بورد در تمام دستگاه‌ها (تبلت، لپ‌تاپ و موبایل) نسبت ابعاد ۱۶:۹ و جایگاه دقیق تمام کادرها را به صورت یکپارچه حفظ می‌کند.',
+                'The board preserves its 16:9 aspect ratio and exact element positions consistently across tablets, laptops, and mobile devices.'
+              )}
+            </span>
           </span>
 
           <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
-            <span>نسبت تصویر: ۱۶ به ۹</span>
+            <span>{L('نسبت تصویر: ۱۶ به ۹', 'Aspect ratio: 16:9')}</span>
             <span>•</span>
-            <span className="text-emerald-400 font-bold">سازگار با تمامی مرورگرها</span>
+            <span className="text-emerald-400 font-bold">{L('سازگار با تمامی مرورگرها', 'Works in all browsers')}</span>
           </div>
         </div>
       )}

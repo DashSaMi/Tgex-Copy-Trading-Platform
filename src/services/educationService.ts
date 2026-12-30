@@ -4,16 +4,21 @@
 // this module only transports requests and the admin CRUD calls.
 // ============================================================
 import { getClientId } from './db/docStore';
+import { getAuthToken } from './db/dbClient';
 import { adminAuthService } from './adminAuthService';
 import { RANK_DISPLAY_NAMES, RANK_TIER_ORDER } from './db/commissionEngine';
 
 export type EducationType = 'video' | 'pdf';
 export type EducationSource = 'upload' | 'link';
+export type EducationUploadKind = EducationType | 'image';
 
 export interface EducationItem {
   id: string;
   title: string;
   description: string;
+  titleEn: string;
+  descriptionEn: string;
+  coverImage: string;
   type: EducationType;
   source: EducationSource;
   url: string;
@@ -47,8 +52,12 @@ export interface EducationFetchResult {
 /** Rank-filtered fetch — the server returns only what the viewer may see. */
 export async function fetchEducationForCurrentUser(): Promise<EducationFetchResult> {
   try {
+    const token = getAuthToken();
     const res = await fetch('/api/education/content', {
-      headers: { 'x-tgex-client-id': getClientId() }
+      headers: {
+        'x-tgex-client-id': getClientId(),
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      }
     });
     const data = await res.json().catch(() => null);
     if (!res.ok || !data?.success) {
@@ -94,6 +103,9 @@ export interface EducationPayload {
   id?: string;
   title: string;
   description?: string;
+  titleEn?: string;
+  descriptionEn?: string;
+  coverImage?: string;
   type: EducationType;
   source: EducationSource;
   url: string;
@@ -147,7 +159,7 @@ export function readFileAsDataUrl(file: File): Promise<string> {
 export async function adminUploadEducationFile(
   dataUrl: string,
   filename: string,
-  kind: EducationType
+  kind: EducationUploadKind
 ): Promise<{ success: boolean; url?: string; message?: string }> {
   try {
     const res = await fetch('/api/admin/education/upload', {

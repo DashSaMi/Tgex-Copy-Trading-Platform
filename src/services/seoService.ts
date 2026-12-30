@@ -2,90 +2,62 @@ import { PageId } from '../types';
 import { blogService } from './blogService';
 import { adminAuthService } from './adminAuthService';
 import { getDoc, setDoc } from './db/docStore';
+import {
+  DEFAULT_PUBLIC_PAGES,
+  DEFAULT_BLOG_SEO_PAGES,
+  DEFAULT_NON_INDEX_PAGES,
+  DEFAULT_SEO_BASE_URL,
+  buildHreflangAlternates,
+  buildLocalizedSeoUrl,
+  collectRobotsDisallowPaths,
+  createPrivateSeoFallback,
+  findSeoEntry,
+  generateLocalizedSitemapXml,
+  isIndexableSeoEntry,
+  isPrivateRouteKey,
+  normalizeSeoLanguage,
+  resolveLocalizedSeo,
+  sanitizeCanonicalPath,
+  sanitizeSafeUrl,
+  type HreflangAlternate,
+  type LocalizedSeoContent,
+  type RobotsConfig,
+  type SeoChangeFreq,
+  type SeoLanguage,
+  type SeoPageCategory,
+  type SeoPageEntry,
+  type SeoSchemaType,
+  type SeoStoreState
+} from './seoCore';
 
-export type SeoPageCategory = 'public' | 'blog' | 'non_index';
-export type SeoChangeFreq = 'always' | 'hourly' | 'daily' | 'weekly' | 'monthly' | 'yearly' | 'never';
-export type SeoSchemaType = 'WebPage' | 'WebApplication' | 'Article' | 'FAQPage' | 'Organization';
-
-export interface SeoPageEntry {
-  id: string;
-  routeKey: string;
-  path: string;
-  labelFa: string;
-  labelEn: string;
-  category: SeoPageCategory;
-  noindex: boolean;
-  title: string;
-  description: string;
-  keywords: string;
-  ogTitle: string;
-  ogDescription: string;
-  ogImage: string;
-  ogImageAlt: string;
-  ogType: 'website' | 'article';
-  twitterCard: 'summary' | 'summary_large_image';
-  twitterTitle: string;
-  twitterDescription: string;
-  twitterImage: string;
-  canonicalPath: string;
-  schemaType: SeoSchemaType;
-  changefreq: SeoChangeFreq;
-  priority: string;
-  lastmod: string;
-  blogPostId?: string;
-  blogStatus?: 'published' | 'draft' | 'archived';
-}
-
-export interface RobotsConfig {
-  userAgent: string;
-  allowAllPublic: boolean;
-  crawlDelay?: number;
-  customRules: string;
-  includeSitemap: boolean;
-}
-
-export interface SeoStoreState {
-  siteName: string;
-  baseUrl: string;
-  defaultOgImage: string;
-  pages: SeoPageEntry[];
-  robots: RobotsConfig;
-  updatedAt: string;
-}
+export type {
+  RobotsConfig,
+  SeoChangeFreq,
+  SeoLanguage,
+  SeoPageCategory,
+  SeoPageEntry,
+  SeoSchemaType,
+  SeoStoreState
+};
+export {
+  DEFAULT_PUBLIC_PAGES,
+  DEFAULT_BLOG_SEO_PAGES,
+  DEFAULT_NON_INDEX_PAGES,
+  buildHreflangAlternates,
+  buildLocalizedSeoUrl,
+  createPrivateSeoFallback,
+  findSeoEntry,
+  generateLocalizedSitemapXml,
+  isIndexableSeoEntry,
+  isPrivateRouteKey,
+  normalizeSeoLanguage,
+  resolveLocalizedSeo,
+  sanitizeCanonicalPath,
+  sanitizeSafeUrl
+};
 
 const SEO_STORAGE_KEY = 'tgex_seo_manager_v1';
 const TODAY_ISO = new Date().toISOString().split('T')[0];
-
-export function sanitizeSafeUrl(value: string, fallback = ''): string {
-  const trimmed = (value || '').trim();
-  if (!trimmed) return fallback;
-  if (trimmed.startsWith('/')) {
-    return trimmed.startsWith('//') ? fallback : trimmed;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.toString();
-    }
-  } catch {
-    return fallback;
-  }
-  return fallback;
-}
-
-export function sanitizeCanonicalPath(pathValue: string): string {
-  const raw = (pathValue || '/').trim();
-  if (!raw) return '/';
-  if (raw.startsWith('http://') || raw.startsWith('https://')) {
-    try {
-      const parsed = new URL(raw);
-      return parsed.pathname || '/';
-    } catch {
-      return '/';
-    }
-  }
-  return raw.startsWith('/') ? raw : `/${raw}`;
-}
 
 /**
  * Normalizes legacy "تیجکس / TGEX / Tgex" branding in previously persisted SEO
@@ -102,572 +74,11 @@ export function rebrandSeoText(value: string): string {
     .replace(/Tgex Academy Academy/g, 'Tgex Academy');
 }
 
-export const DEFAULT_PUBLIC_PAGES: SeoPageEntry[] = [
-  {
-    id: 'seo-home',
-    routeKey: 'home',
-    path: '/',
-    labelFa: 'صفحه اصلی آکادمی تیجکس',
-    labelEn: 'Tgex Academy Home',
-    category: 'public',
-    noindex: false,
-    title: 'آکادمی تیجکس (Tgex Academy) | آموزش، کپی تریدینگ و اکوسیستم Web3',
-    description: 'آکادمی تیجکس (Tgex Academy): اکوسیستم آموزش رتبه‌محور، کپی تریدینگ غیرحضانتی، تحلیل بازار، پنل کاربری یکپارچه و چشم‌انداز Web3 و هوش مصنوعی.',
-    keywords: 'آکادمی تیجکس, Tgex Academy, آموزش کپی تریدینگ, کپی تریدینگ غیرحضانتی, کمیسیون ۲۰ لایه, پنل کاربری, اکوسیستم Web3, هوش مصنوعی, تحلیل اخبار بازار, مدیریت ریسک',
-    ogTitle: 'آکادمی تیجکس (Tgex Academy) — اکوسیستم آموزش، فناوری مالی و Web3',
-    ogDescription: 'از آکادمی و کپی تریدینگ غیرحضانتی تا پنل کاربری یکپارچه؛ با شفافیت کامل درباره وضعیت خدمات و نقشه راه Web3 و هوش مصنوعی.',
-    ogImage: '',
-    ogImageAlt: 'آکادمی تیجکس (Tgex Academy)',
-    ogType: 'website',
-    twitterCard: 'summary_large_image',
-    twitterTitle: 'آکادمی تیجکس (Tgex Academy)',
-    twitterDescription: 'اکوسیستم آموزش، کپی تریدینگ غیرحضانتی و فناوری مالی؛ خدمات «به‌زودی» به‌صورت شفاف مشخص شده‌اند.',
-    twitterImage: '',
-    canonicalPath: '/',
-    schemaType: 'WebApplication',
-    changefreq: 'daily',
-    priority: '1.0',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-about',
-    routeKey: 'about',
-    path: '/about',
-    labelFa: 'درباره آکادمی و اهداف',
-    labelEn: 'About Academy & Vision',
-    category: 'public',
-    noindex: false,
-    title: 'درباره آکادمی تیجکس | چشم‌انداز آموزش و تکنولوژی فین‌تک',
-    description: 'با ماموریت آکادمی تیجکس آشنا شوید: دموکراتیزه کردن سود بازارهای مالی از طریق آموزش صحیح، کپی تریدینگ امن و شفافیت بلاک‌چین.',
-    keywords: 'درباره آکادمی تیجکس, اهداف Tgex Academy, آموزش تریدینگ, امنیت کپی تریدینگ',
-    ogTitle: 'درباره آکادمی تیجکس (Tgex Academy)',
-    ogDescription: 'مرکز نوآوری در آموزش مالی و تجارت اجتماعی غیرحضانتی.',
-    ogImage: '',
-    ogImageAlt: 'اهداف و چشم‌انداز آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary_large_image',
-    twitterTitle: 'درباره آکادمی تیجکس',
-    twitterDescription: 'ماموریت ما در توانمندسازی دانش‌جویان و تریدرها.',
-    twitterImage: '',
-    canonicalPath: '/about',
-    schemaType: 'Organization',
-    changefreq: 'weekly',
-    priority: '0.8',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-levels',
-    routeKey: 'levels',
-    path: '/levels',
-    labelFa: 'طرح درآمدی ۲۰ لایه آکادمی',
-    labelEn: '20-Layer Affiliate Program',
-    category: 'public',
-    noindex: false,
-    title: 'سیستم درآمدزایی ۲۰ سطحی | همکاری در فروش آکادمی تیجکس',
-    description: 'کسب درآمد دلاری پایدار از طریق معرفی آکادمی تیجکس. بررسی پورسانت‌های کپی تریدینگ در ۲۰ لایه عمقی و سیستم پاداش هوشمند.',
-    keywords: 'همکاری در فروش ترید, پورسانت کپی تریدینگ, درآمد شبکه‌ای ۲۰ لایه, Tgex Academy Affiliate, کسب درآمد از آموزش ترید',
-    ogTitle: 'طرح همکاری در فروش ۲۰ سطحی آکادمی تیجکس',
-    ogDescription: 'درآمد پسیو از ۲۰ لایه زیرمجموعه در سیستم آموزشی و تریدینگ آکادمی تیجکس.',
-    ogImage: '',
-    ogImageAlt: 'طرح درآمدزایی آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary_large_image',
-    twitterTitle: 'سیستم درآمدزایی ۲۰ لایه Tgex Academy',
-    twitterDescription: 'کسب پاداش از آموزش و ترید شبکه در ۲۰ سطح عمقی.',
-    twitterImage: '',
-    canonicalPath: '/levels',
-    schemaType: 'WebPage',
-    changefreq: 'weekly',
-    priority: '0.9',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-ranks',
-    routeKey: 'ranks',
-    path: '/ranks',
-    labelFa: 'رتبه‌های آکادمی و استخر رهبری',
-    labelEn: 'Academy Ranks & Rewards',
-    category: 'public',
-    noindex: false,
-    title: 'رتبه‌های راهبری و پاداش‌های ویژه آکادمی تیجکس',
-    description: 'مسیر ارتقای رتبه در آکادمی تیجکس و بهره‌مندی از استخر پاداش ۳ درصدی رهبری برای حامیان آموزشی فعال.',
-    keywords: 'رتبه‌های آکادمی تیجکس, استخر رهبری ترید, پاداش Ambassador, مسیر موفقیت در آکادمی تیجکس',
-    ogTitle: 'رتبه‌بندی راهبران در آکادمی تیجکس',
-    ogDescription: 'مزایای رتبه‌های راهبری و سهم از سود کل اکوسیستم آکادمی.',
-    ogImage: '',
-    ogImageAlt: 'سیستم رتبه‌بندی آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary_large_image',
-    twitterTitle: 'رتبه‌های راهبری Tgex Academy',
-    twitterDescription: 'شرایط احراز رتبه‌ها و جوایز استخر پاداش رهبری.',
-    twitterImage: '',
-    canonicalPath: '/ranks',
-    schemaType: 'WebPage',
-    changefreq: 'weekly',
-    priority: '0.9',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-blog',
-    routeKey: 'blog',
-    path: '/blog',
-    labelFa: 'مرکز آموزش و تحلیل اخبار (بلاگ)',
-    labelEn: 'Academy Learning Center',
-    category: 'public',
-    noindex: false,
-    title: 'آموزش ترید، تحلیل اخبار و مقالات تخصصی | آکادمی تیجکس',
-    description: 'جدیدترین اخبار بازارهای مالی، آموزش‌های ویدئویی ترید، استراتژی‌های کپی تریدینگ و تحلیل‌های روزانه در بلاگ آکادمی تیجکس.',
-    keywords: 'آموزش ترید رایگان, تحلیل اخبار فارکس, اخبار کریپتو, مقالات آکادمی تیجکس, ولاگ آموزشی ترید',
-    ogTitle: 'مرکز دانش و آموزش آکادمی تیجکس',
-    ogDescription: 'مرجع کامل مقالات آموزشی و تحلیل‌های ویدئویی بازارهای مالی.',
-    ogImage: '',
-    ogImageAlt: 'بلاگ آموزشی آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary_large_image',
-    twitterTitle: 'بلاگ آکادمی تیجکس (Tgex Academy)',
-    twitterDescription: 'آموزش‌های تخصصی و اخبار فوری بازارهای مالی.',
-    twitterImage: '',
-    canonicalPath: '/blog',
-    schemaType: 'WebPage',
-    changefreq: 'daily',
-    priority: '0.9',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-faq',
-    routeKey: 'faq',
-    path: '/faq',
-    labelFa: 'سوالات متداول آکادمی',
-    labelEn: 'Academy FAQ',
-    category: 'public',
-    noindex: false,
-    title: 'پاسخ به سوالات شما درباره آکادمی، کپی تریدینگ و شبکه',
-    description: 'راهنمای جامع کاربران آکادمی تیجکس: سوالات درباره ثبت‌نام، امنیت API، نحوه کپی تریدینگ و طرح ۲۰ لایه.',
-    keywords: 'راهنمای آکادمی تیجکس, سوالات کپی تریدینگ, امنیت آکادمی تیجکس, برداشت سود شبکه',
-    ogTitle: 'پرسش‌های متداول آکادمی تیجکس',
-    ogDescription: 'هر آنچه باید درباره فعالیت در آکادمی تیجکس بدانید.',
-    ogImage: '',
-    ogImageAlt: 'سوالات متداول آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'سوالات متداول آکادمی تیجکس',
-    twitterDescription: 'پاسخ به ابهامات کاربران و دانشجویان.',
-    twitterImage: '',
-    canonicalPath: '/faq',
-    schemaType: 'FAQPage',
-    changefreq: 'weekly',
-    priority: '0.8',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-affiliate',
-    routeKey: 'affiliate',
-    path: '/affiliate',
-    labelFa: 'بازار همکاری در فروش کپی تریدینگ و کمیسیون ۲۰ لایه',
-    labelEn: 'Affiliate Market — Copy Trading & 20-Layer Commission',
-    category: 'public',
-    noindex: false,
-    title: 'همکاری در فروش کپی تریدینگ با کمیسیون ۲۰ لایه | آکادمی تیجکس (Tgex Academy)',
-    description: 'در بازار همکاری در فروش آکادمی تیجکس، کپی تریدینگ حرفه‌ای را معرفی کنید و از کمیسیون ۲۰ لایه (پورسانت ۲۰ سطحی) بر پایه سود واقعی معاملات بهره‌مند شوید؛ آموزش، تحلیل اخبار و ابزارهای بازاریابی در کنار شماست.',
-    keywords: 'کمیسیون ۲۰ لایه, کمیسیون 20 لایه, همکاری در فروش کپی تریدینگ, پورسانت ۲۰ سطحی, بازار همکاری در فروش, کپی تریدینگ, آکادمی تیجکس, Tgex Academy, درآمد دلاری از کپی تریدینگ, افیلیت مارکتینگ ترید',
-    ogTitle: 'بازار همکاری در فروش آکادمی تیجکس — کپی تریدینگ با کمیسیون ۲۰ لایه',
-    ogDescription: 'معرفی کپی تریدینگ به علاقه‌مندان و دریافت کمیسیون ۲۰ لایه بر اساس سود واقعی معاملات؛ همراه با آموزش، اخبار و تحلیل بازار.',
-    ogImage: '',
-    ogImageAlt: 'بازار همکاری در فروش کپی تریدینگ و کمیسیون ۲۰ لایه آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary_large_image',
-    twitterTitle: 'کپی تریدینگ + کمیسیون ۲۰ لایه | آکادمی تیجکس',
-    twitterDescription: 'کمیسیون ۲۰ لایه از کپی تریدینگ با شفافیت کامل و پرداخت بر پایه سود واقعی.',
-    twitterImage: '',
-    canonicalPath: '/affiliate',
-    schemaType: 'WebPage',
-    changefreq: 'weekly',
-    priority: '0.9',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-education',
-    routeKey: 'education',
-    path: '/education',
-    labelFa: 'آموزش‌ها و مرکز یادگیری کپی تریدینگ',
-    labelEn: 'Academy Education Center',
-    category: 'public',
-    noindex: false,
-    title: 'آموزش کپی تریدینگ، تحلیل اخبار و مدیریت ریسک | آموزش‌های آکادمی تیجکس',
-    description: 'ویدیوها و راهنماهای آموزشی آکادمی تیجکس درباره کپی تریدینگ، مدیریت ریسک، تحلیل تکنیکال، بررسی اخبار بازار و ساختار کمیسیون ۲۰ لایه؛ دسترسی بر اساس رتبه اعضای آکادمی.',
-    keywords: 'آموزش کپی تریدینگ, دوره آموزش ترید, تحلیل اخبار بازار, مدیریت ریسک, آموزش آکادمی تیجکس, Tgex Academy Education, پورسانت ۲۰ لایه',
-    ogTitle: 'مرکز آموزش آکادمی تیجکس — آموزش کپی تریدینگ و تحلیل اخبار',
-    ogDescription: 'محتوای ویدیویی و PDF آموزشی برای یادگیری کپی تریدینگ، مدیریت ریسک و تحلیل اخبار مالی.',
-    ogImage: '',
-    ogImageAlt: 'آموزش‌ها و مرکز یادگیری آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary_large_image',
-    twitterTitle: 'آموزش‌های آکادمی تیجکس (Tgex Academy)',
-    twitterDescription: 'آموزش کپی تریدینگ، تحلیل اخبار و مدیریت ریسک.',
-    twitterImage: '',
-    canonicalPath: '/education',
-    schemaType: 'WebPage',
-    changefreq: 'weekly',
-    priority: '0.8',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-web3',
-    routeKey: 'web3',
-    path: '/web3',
-    labelFa: 'وب ۳ (Web3) — به‌زودی',
-    labelEn: 'Web3 — Coming Soon',
-    category: 'public',
-    noindex: false,
-    title: 'وب ۳ (Web3) | به‌زودی — آکادمی تیجکس (Tgex Academy)',
-    description: 'بخش وب ۳ (Web3) آکادمی تیجکس به‌زودی راه‌اندازی می‌شود؛ اکوسیستم غیرمتمرکز، کیف‌پول‌های خودحضانتی و ابزارهای زنجیره‌ای در نقشه راه آکادمی.',
-    keywords: 'وب ۳, Web3, آکادمی تیجکس, Tgex Academy, اکوسیستم غیرمتمرکز, به‌زودی',
-    ogTitle: 'وب ۳ (Web3) — به‌زودی | آکادمی تیجکس',
-    ogDescription: 'بخش وب ۳ آکادمی تیجکس به‌زودی راه‌اندازی می‌شود.',
-    ogImage: '',
-    ogImageAlt: 'وب ۳ (Web3) آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'وب ۳ (Web3) — به‌زودی | آکادمی تیجکس',
-    twitterDescription: 'اکوسیستم غیرمتمرکز وب ۳ به‌زودی در آکادمی تیجکس.',
-    twitterImage: '',
-    canonicalPath: '/web3',
-    schemaType: 'WebPage',
-    changefreq: 'monthly',
-    priority: '0.5',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-terms',
-    routeKey: 'terms',
-    path: '/terms',
-    labelFa: 'قوانین و شرایط استفاده',
-    labelEn: 'Terms of Service',
-    category: 'public',
-    noindex: false,
-    title: 'قوانین و شرایط استفاده از خدمات | آکادمی تیجکس (Tgex Academy)',
-    description: 'متن کامل ضوابط قانونی، قوانین انطباق حساب‌های کاربری و آیین‌نامه استفاده از خدمات کپی تریدینگ آکادمی تیجکس.',
-    keywords: 'قوانین آکادمی تیجکس, شرایط استفاده, آیین‌نامه Tgex Academy',
-    ogTitle: 'شرایط و قوانین استفاده — آکادمی تیجکس',
-    ogDescription: 'آیین‌نامه قانونی و مقررات فعالیت در پلتفرم آکادمی تیجکس.',
-    ogImage: '',
-    ogImageAlt: 'قوانین و مقررات آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'قوانین و شرایط استفاده — آکادمی تیجکس',
-    twitterDescription: 'ضوابط فعالیت و حقوق کاربران در آکادمی تیجکس.',
-    twitterImage: '',
-    canonicalPath: '/terms',
-    schemaType: 'WebPage',
-    changefreq: 'monthly',
-    priority: '0.5',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-privacy',
-    routeKey: 'privacy',
-    path: '/privacy',
-    labelFa: 'سیاست حفظ حریم خصوصی',
-    labelEn: 'Privacy Policy',
-    category: 'public',
-    noindex: false,
-    title: 'سیاست حفظ حریم خصوصی و حفاظت از داده‌ها | آکادمی تیجکس',
-    description: 'نحوه رمزنگاری اطلاعات کاربران، حفاظت از کلیدهای API صرافی و سیاست‌های محرمانگی داده‌ها در آکادمی تیجکس.',
-    keywords: 'حریم خصوصی آکادمی تیجکس, امنیت اطلاعات, رمزنگاری داده',
-    ogTitle: 'حریم خصوصی — آکادمی تیجکس',
-    ogDescription: 'سیاست‌های حفاظت از داده و استانداردهای امنیتی آکادمی تیجکس.',
-    ogImage: '',
-    ogImageAlt: 'حریم خصوصی و امنیت داده‌ها در آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'حریم خصوصی — آکادمی تیجکس',
-    twitterDescription: 'حفاظت از داده‌ها و حریم شخصی کاربران.',
-    twitterImage: '',
-    canonicalPath: '/privacy',
-    schemaType: 'WebPage',
-    changefreq: 'monthly',
-    priority: '0.5',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-risk',
-    routeKey: 'risk',
-    path: '/risk',
-    labelFa: 'افشای ریسک معاملات (Risk Disclosure)',
-    labelEn: 'Risk Disclosure',
-    category: 'public',
-    noindex: false,
-    title: 'بیانیه افشای ریسک بازارهای مالی و کپی تریدینگ | آکادمی تیجکس',
-    description: 'اطلاع‌رسانی شفاف درباره ریسک نوسانات بازار ارزهای دیجیتال، اهرم معاملاتی و مسئولیت مدیریت سرمایه در کپی تریدینگ.',
-    keywords: 'افشای ریسک, مدیریت ریسک رمزارز, کپی تریدینگ',
-    ogTitle: 'افشای ریسک — آکادمی تیجکس',
-    ogDescription: 'شناخت ریسک‌های ذاتی بازارهای مالی پیش از شروع کپی تریدینگ.',
-    ogImage: '',
-    ogImageAlt: 'بیانیه افشای ریسک آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'بیانیه افشای ریسک — آکادمی تیجکس',
-    twitterDescription: 'شفافیت کامل در مورد ریسک‌های معاملاتی.',
-    twitterImage: '',
-    canonicalPath: '/risk',
-    schemaType: 'WebPage',
-    changefreq: 'monthly',
-    priority: '0.5',
-    lastmod: TODAY_ISO
-  }
-];
-
-export const DEFAULT_NON_INDEX_PAGES: SeoPageEntry[] = [
-  {
-    id: 'seo-login',
-    routeKey: 'login',
-    path: '/login',
-    labelFa: 'صفحه ورود کاربران',
-    labelEn: 'User Login',
-    category: 'non_index',
-    noindex: true,
-    title: 'ورود به حساب کاربری | آکادمی تیجکس (Tgex Academy)',
-    description: 'ورود امن با ایمیل و رمز عبور به داشبورد اختصاصی آکادمی تیجکس.',
-    keywords: 'ورود آکادمی تیجکس, login',
-    ogTitle: 'ورود به آکادمی تیجکس',
-    ogDescription: 'دسترسی امن به حساب کاربری آکادمی تیجکس.',
-    ogImage: '',
-    ogImageAlt: 'ورود به آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'ورود به آکادمی تیجکس',
-    twitterDescription: 'ورود به پنل کاربری آکادمی تیجکس.',
-    twitterImage: '',
-    canonicalPath: '/login',
-    schemaType: 'WebPage',
-    changefreq: 'monthly',
-    priority: '0.3',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-signup',
-    routeKey: 'signup',
-    path: '/signup',
-    labelFa: 'صفحه ثبت‌نام کاربران',
-    labelEn: 'User Sign Up',
-    category: 'non_index',
-    noindex: true,
-    title: 'ثبت‌نام و ایجاد حساب جدید | آکادمی تیجکس (Tgex Academy)',
-    description: 'ثبت‌نام سریع با کد معرف و فعال‌سازی حساب کپی تریدینگ آکادمی تیجکس.',
-    keywords: 'ثبت نام آکادمی تیجکس, signup',
-    ogTitle: 'ثبت‌نام در آکادمی تیجکس',
-    ogDescription: 'ساخت حساب کاربری جدید در پلتفرم آکادمی تیجکس.',
-    ogImage: '',
-    ogImageAlt: 'ثبت‌نام در آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'ثبت‌نام در آکادمی تیجکس',
-    twitterDescription: 'عضویت در اکوسیستم کپی تریدینگ آکادمی تیجکس.',
-    twitterImage: '',
-    canonicalPath: '/signup',
-    schemaType: 'WebPage',
-    changefreq: 'monthly',
-    priority: '0.3',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-forgot-password',
-    routeKey: 'forgot-password',
-    path: '/forgot-password',
-    labelFa: 'بازیابی رمز عبور',
-    labelEn: 'Forgot Password',
-    category: 'non_index',
-    noindex: true,
-    title: 'بازیابی رمز عبور | آکادمی تیجکس',
-    description: 'درخواست کد یا لینک بازیابی رمز عبور حساب کاربری آکادمی تیجکس.',
-    keywords: 'بازیابی رمز عبور, forgot password',
-    ogTitle: 'بازیابی رمز عبور — آکادمی تیجکس',
-    ogDescription: 'بازیابی امن دسترسی به حساب کاربری.',
-    ogImage: '',
-    ogImageAlt: 'بازیابی رمز عبور',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'بازیابی رمز عبور — آکادمی تیجکس',
-    twitterDescription: 'بازیابی رمز عبور حساب آکادمی تیجکس.',
-    twitterImage: '',
-    canonicalPath: '/forgot-password',
-    schemaType: 'WebPage',
-    changefreq: 'yearly',
-    priority: '0.2',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-reset-password',
-    routeKey: 'reset-password',
-    path: '/reset-password',
-    labelFa: 'تغییر رمز عبور جدید',
-    labelEn: 'Reset Password',
-    category: 'non_index',
-    noindex: true,
-    title: 'تنظیم رمز عبور جدید | آکادمی تیجکس',
-    description: 'ثبت رمز عبور جدید برای حساب کاربری آکادمی تیجکس.',
-    keywords: 'تغییر رمز, reset password',
-    ogTitle: 'تنظیم رمز جدید — آکادمی تیجکس',
-    ogDescription: 'ثبت رمز عبور جدید.',
-    ogImage: '',
-    ogImageAlt: 'تنظیم رمز جدید',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'تنظیم رمز جدید — آکادمی تیجکس',
-    twitterDescription: 'به‌روزرسانی رمز عبور.',
-    twitterImage: '',
-    canonicalPath: '/reset-password',
-    schemaType: 'WebPage',
-    changefreq: 'yearly',
-    priority: '0.2',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-verify-email',
-    routeKey: 'verify-email',
-    path: '/verify-email',
-    labelFa: 'تایید ایمیل (OTP)',
-    labelEn: 'Verify Email OTP',
-    category: 'non_index',
-    noindex: true,
-    title: 'تایید کد یک‌بار مصرف ایمیل | آکادمی تیجکس',
-    description: 'وارد کردن کد ۶ رقمی ارسال‌شده به ایمیل جهت فعال‌سازی حساب.',
-    keywords: 'تایید ایمیل, OTP',
-    ogTitle: 'تایید ایمیل — آکادمی تیجکس',
-    ogDescription: 'تکمیل احراز هویت ایمیل.',
-    ogImage: '',
-    ogImageAlt: 'تایید ایمیل',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'تایید ایمیل — آکادمی تیجکس',
-    twitterDescription: 'تایید ایمیل کاربری.',
-    twitterImage: '',
-    canonicalPath: '/verify-email',
-    schemaType: 'WebPage',
-    changefreq: 'yearly',
-    priority: '0.2',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-auth-arch',
-    routeKey: 'auth-architecture',
-    path: '/auth-architecture',
-    labelFa: 'نمودار معماری احراز هویت',
-    labelEn: 'Auth Flow Architecture',
-    category: 'non_index',
-    noindex: true,
-    title: 'معماری جریان احراز هویت | آکادمی تیجکس',
-    description: 'مستندات فنی جریان ورود، ثبت‌نام و امنیت توکن‌ها.',
-    keywords: 'auth architecture',
-    ogTitle: 'معماری احراز هویت — آکادمی تیجکس',
-    ogDescription: 'ساختار فنی امنیت حساب‌ها.',
-    ogImage: '',
-    ogImageAlt: 'معماری احراز هویت',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'معماری احراز هویت — آکادمی تیجکس',
-    twitterDescription: 'فلوچارت امنیتی آکادمی تیجکس.',
-    twitterImage: '',
-    canonicalPath: '/auth-architecture',
-    schemaType: 'WebPage',
-    changefreq: 'yearly',
-    priority: '0.2',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-dashboard',
-    routeKey: 'dashboard',
-    path: '/dashboard',
-    labelFa: 'داشبورد کاربری (پنل کاربران)',
-    labelEn: 'User Dashboard',
-    category: 'non_index',
-    noindex: true,
-    title: 'داشبورد کاربری و مدیریت شبکه | آکادمی تیجکس',
-    description: 'پنل اختصاصی کاربر جهت مشاهده سود کپی تریدینگ، درآمد شبکه ۲۰ سطحی و برداشت تتر.',
-    keywords: 'داشبورد آکادمی تیجکس, پنل کاربری',
-    ogTitle: 'داشبورد کاربری — آکادمی تیجکس',
-    ogDescription: 'مدیریت حساب، درآمدها و ساختار شبکه.',
-    ogImage: '',
-    ogImageAlt: 'داشبورد کاربری آکادمی تیجکس',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'داشبورد کاربری — آکادمی تیجکس',
-    twitterDescription: 'پنل مدیریت کاربران آکادمی تیجکس.',
-    twitterImage: '',
-    canonicalPath: '/dashboard',
-    schemaType: 'WebPage',
-    changefreq: 'never',
-    priority: '0.1',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-admin',
-    routeKey: 'admin',
-    path: '/admin',
-    labelFa: 'کنسول مدیریت کل (Admin)',
-    labelEn: 'Admin Management Console',
-    category: 'non_index',
-    noindex: true,
-    title: 'کنسول مدیریت مرکزی | آکادمی تیجکس',
-    description: 'بخش محرمانه مدیریت کاربران، تسویه‌ها، سطوح و تنظیمات سامانه.',
-    keywords: 'admin console',
-    ogTitle: 'Admin Console — Tgex Academy',
-    ogDescription: 'Restricted administrative interface.',
-    ogImage: '',
-    ogImageAlt: 'Admin Console',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'Admin Console — Tgex Academy',
-    twitterDescription: 'Restricted administrative interface.',
-    twitterImage: '',
-    canonicalPath: '/admin',
-    schemaType: 'WebPage',
-    changefreq: 'never',
-    priority: '0.0',
-    lastmod: TODAY_ISO
-  },
-  {
-    id: 'seo-admin-login',
-    routeKey: 'cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login',
-    path: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login',
-    labelFa: 'درگاه اختصاصی ورود ادمین',
-    labelEn: 'Restricted Admin Login',
-    category: 'non_index',
-    noindex: true,
-    title: 'درگاه امنیتی مدیریت | Tgex Academy',
-    description: 'ورود اختصاصی مدیران سیستم آکادمی تیجکس.',
-    keywords: 'admin login',
-    ogTitle: 'Restricted Admin Access',
-    ogDescription: 'Authorized administrators only.',
-    ogImage: '',
-    ogImageAlt: 'Admin Access',
-    ogType: 'website',
-    twitterCard: 'summary',
-    twitterTitle: 'Restricted Admin Access',
-    twitterDescription: 'Authorized administrators only.',
-    twitterImage: '',
-    canonicalPath: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login',
-    schemaType: 'WebPage',
-    changefreq: 'never',
-    priority: '0.0',
-    lastmod: TODAY_ISO
-  }
-];
-
-function escapeXml(value: string): string {
-  return String(value || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
 function getDefaultBaseUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin.replace(/\/+$/, '');
   }
-  return 'https://tgex.online';
+  return DEFAULT_SEO_BASE_URL;
 }
 
 class SeoService {
@@ -696,7 +107,7 @@ class SeoService {
       siteName: 'آکادمی تیجکس (Tgex Academy)',
       baseUrl: getDefaultBaseUrl(),
       defaultOgImage: '',
-      pages: [...DEFAULT_PUBLIC_PAGES, ...DEFAULT_NON_INDEX_PAGES],
+      pages: [...DEFAULT_PUBLIC_PAGES, ...DEFAULT_BLOG_SEO_PAGES, ...DEFAULT_NON_INDEX_PAGES],
       robots: {
         userAgent: '*',
         allowAllPublic: true,
@@ -711,31 +122,52 @@ class SeoService {
       const parsed = getDoc<Partial<SeoStoreState> | null>(SEO_STORAGE_KEY, null);
       if (!parsed) return baseDefaults;
       const storedPages = Array.isArray(parsed.pages) ? parsed.pages : [];
+      const defaults = [...DEFAULT_PUBLIC_PAGES, ...DEFAULT_BLOG_SEO_PAGES, ...DEFAULT_NON_INDEX_PAGES];
+      const defaultById = new Map(defaults.map((def) => [def.id, def]));
       const mergedMap = new Map<string, SeoPageEntry>();
 
-      [...DEFAULT_PUBLIC_PAGES, ...DEFAULT_NON_INDEX_PAGES].forEach((def) => {
+      defaults.forEach((def) => {
         mergedMap.set(def.id, def);
       });
+
       storedPages.forEach((p) => {
-        if (p && p.id && p.path) {
-          mergedMap.set(p.id, {
-            ...p,
-            labelFa: rebrandSeoText(p.labelFa || ''),
-            labelEn: rebrandSeoText(p.labelEn || ''),
-            title: rebrandSeoText(p.title || ''),
-            description: rebrandSeoText(p.description || ''),
-            keywords: rebrandSeoText(p.keywords || ''),
-            ogTitle: rebrandSeoText(p.ogTitle || ''),
-            ogDescription: rebrandSeoText(p.ogDescription || ''),
-            ogImageAlt: rebrandSeoText(p.ogImageAlt || ''),
-            twitterTitle: rebrandSeoText(p.twitterTitle || ''),
-            twitterDescription: rebrandSeoText(p.twitterDescription || ''),
-            path: sanitizeCanonicalPath(p.path),
-            canonicalPath: sanitizeCanonicalPath(p.canonicalPath || p.path),
-            ogImage: sanitizeSafeUrl(p.ogImage, ''),
-            twitterImage: sanitizeSafeUrl(p.twitterImage || p.ogImage, '')
-          });
-        }
+        if (!p || !p.id || !p.path) return;
+        const def = defaultById.get(p.id);
+        const pick = (key: keyof SeoPageEntry, rebrand = true): string => {
+          const storedVal = (p as unknown as Record<string, unknown>)[key as string];
+          const defVal = def ? (def as unknown as Record<string, unknown>)[key as string] : '';
+          const value = storedVal !== undefined && storedVal !== null ? storedVal : defVal;
+          const text = typeof value === 'string' ? value : '';
+          return rebrand ? rebrandSeoText(text) : text;
+        };
+        const merged: SeoPageEntry = {
+          ...(def || {}),
+          ...p,
+          labelFa: pick('labelFa'),
+          labelEn: pick('labelEn'),
+          title: pick('title'),
+          description: pick('description'),
+          keywords: pick('keywords'),
+          titleEn: pick('titleEn'),
+          descriptionEn: pick('descriptionEn'),
+          keywordsEn: pick('keywordsEn'),
+          ogTitle: pick('ogTitle'),
+          ogDescription: pick('ogDescription'),
+          ogTitleEn: pick('ogTitleEn'),
+          ogDescriptionEn: pick('ogDescriptionEn'),
+          ogImageAlt: pick('ogImageAlt'),
+          ogImageAltEn: pick('ogImageAltEn'),
+          twitterTitle: pick('twitterTitle'),
+          twitterDescription: pick('twitterDescription'),
+          twitterTitleEn: pick('twitterTitleEn'),
+          twitterDescriptionEn: pick('twitterDescriptionEn'),
+          path: sanitizeCanonicalPath(pick('path', false) || '/'),
+          canonicalPath: sanitizeCanonicalPath(pick('canonicalPath', false) || pick('path', false) || '/'),
+          ogImage: sanitizeSafeUrl(pick('ogImage', false), ''),
+          twitterImage: sanitizeSafeUrl(pick('twitterImage', false) || pick('ogImage', false), ''),
+          lastmod: /^\d{4}-\d{2}-\d{2}$/.test(String(p.lastmod || '')) ? String(p.lastmod) : (def?.lastmod || TODAY_ISO)
+        };
+        mergedMap.set(p.id, merged);
       });
 
       return {
@@ -770,6 +202,9 @@ class SeoService {
       const title = post.seo?.metaTitle || existing?.title || post.title;
       const description = post.seo?.metaDescription || existing?.description || post.summary;
       const keywords = post.seo?.keywords || post.seo?.focusKeyword || existing?.keywords || (post.tags || []).join(', ');
+      const titleEn = post.seo?.metaTitleEn || existing?.titleEn || post.titleEn || title;
+      const descriptionEn = post.seo?.metaDescriptionEn || existing?.descriptionEn || post.summaryEn || description;
+      const keywordsEn = post.seo?.keywordsEn || existing?.keywordsEn || (post.tagsEn || []).join(', ') || keywords;
       const noindex = typeof post.seo?.noIndex === 'boolean'
         ? post.seo.noIndex
         : existing?.noindex ?? (post.status !== 'published');
@@ -785,14 +220,22 @@ class SeoService {
         title,
         description,
         keywords,
+        titleEn,
+        descriptionEn,
+        keywordsEn,
         ogTitle: post.seo?.ogTitle || existing?.ogTitle || title,
         ogDescription: post.seo?.ogDescription || existing?.ogDescription || description,
+        ogTitleEn: post.seo?.ogTitleEn || existing?.ogTitleEn || titleEn,
+        ogDescriptionEn: post.seo?.ogDescriptionEn || existing?.ogDescriptionEn || descriptionEn,
         ogImage,
         ogImageAlt: post.seo?.ogImageAlt || existing?.ogImageAlt || post.title,
+        ogImageAltEn: post.seo?.ogImageAltEn || existing?.ogImageAltEn || post.titleEn || post.title,
         ogType: 'article',
         twitterCard: post.seo?.twitterCard || existing?.twitterCard || 'summary_large_image',
         twitterTitle: existing?.twitterTitle || post.seo?.ogTitle || title,
         twitterDescription: existing?.twitterDescription || post.seo?.ogDescription || description,
+        twitterTitleEn: existing?.twitterTitleEn || post.seo?.ogTitleEn || titleEn,
+        twitterDescriptionEn: existing?.twitterDescriptionEn || post.seo?.ogDescriptionEn || descriptionEn,
         twitterImage: existing?.twitterImage || ogImage,
         canonicalPath: sanitizeCanonicalPath(post.seo?.canonicalUrl || existing?.canonicalPath || slugPath),
         schemaType: 'Article',
@@ -820,7 +263,9 @@ class SeoService {
     this.persisting = true;
     try {
       setDoc(SEO_STORAGE_KEY, this.state);
-      window.dispatchEvent(new CustomEvent('tgex_seo_updated', { detail: this.state }));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tgex_seo_updated', { detail: this.state }));
+      }
     } catch {
       // Ignore storage errors
     } finally {
@@ -850,6 +295,18 @@ class SeoService {
       const merged: SeoPageEntry = {
         ...entry,
         ...patch,
+        title: rebrandSeoText(patch.title ?? entry.title),
+        description: rebrandSeoText(patch.description ?? entry.description),
+        keywords: rebrandSeoText(patch.keywords ?? entry.keywords),
+        titleEn: patch.titleEn !== undefined ? rebrandSeoText(patch.titleEn) : entry.titleEn,
+        descriptionEn: patch.descriptionEn !== undefined ? rebrandSeoText(patch.descriptionEn) : entry.descriptionEn,
+        keywordsEn: patch.keywordsEn !== undefined ? rebrandSeoText(patch.keywordsEn) : entry.keywordsEn,
+        ogTitle: rebrandSeoText(patch.ogTitle ?? entry.ogTitle),
+        ogDescription: rebrandSeoText(patch.ogDescription ?? entry.ogDescription),
+        ogTitleEn: patch.ogTitleEn !== undefined ? rebrandSeoText(patch.ogTitleEn) : entry.ogTitleEn,
+        ogDescriptionEn: patch.ogDescriptionEn !== undefined ? rebrandSeoText(patch.ogDescriptionEn) : entry.ogDescriptionEn,
+        ogImageAlt: rebrandSeoText(patch.ogImageAlt ?? entry.ogImageAlt),
+        ogImageAltEn: patch.ogImageAltEn !== undefined ? rebrandSeoText(patch.ogImageAltEn) : entry.ogImageAltEn,
         path: sanitizeCanonicalPath(patch.path ?? entry.path),
         canonicalPath: sanitizeCanonicalPath(patch.canonicalPath ?? entry.canonicalPath),
         ogImage: sanitizeSafeUrl(patch.ogImage ?? entry.ogImage, entry.ogImage || ''),
@@ -866,13 +323,19 @@ class SeoService {
               ...currentPost.seo,
               metaTitle: merged.title,
               metaDescription: merged.description,
+              metaTitleEn: merged.titleEn,
+              metaDescriptionEn: merged.descriptionEn,
               focusKeyword: merged.keywords.split(',')[0]?.trim() || currentPost.seo.focusKeyword,
               keywords: merged.keywords,
+              keywordsEn: merged.keywordsEn,
               canonicalUrl: merged.canonicalPath,
               ogTitle: merged.ogTitle,
               ogDescription: merged.ogDescription,
+              ogTitleEn: merged.ogTitleEn,
+              ogDescriptionEn: merged.ogDescriptionEn,
               ogImage: merged.ogImage,
               ogImageAlt: merged.ogImageAlt,
+              ogImageAltEn: merged.ogImageAltEn,
               twitterCard: merged.twitterCard,
               noIndex: merged.noindex
             }
@@ -932,30 +395,7 @@ class SeoService {
 
   public generateSitemapXml(originOverride?: string): string {
     const base = sanitizeSafeUrl(originOverride || this.state.baseUrl, getDefaultBaseUrl()).replace(/\/+$/, '');
-    const indexable = this.state.pages.filter((p) => {
-      if (p.noindex) return false;
-      if (p.category === 'blog' && p.blogStatus && p.blogStatus !== 'published') return false;
-      return true;
-    });
-
-    const urlNodes = indexable.map((entry) => {
-      const fullLoc = `${base}${entry.canonicalPath === '/' ? '/' : entry.canonicalPath}`;
-      const imageBlock = entry.ogImage
-        ? `\n    <image:image>\n      <image:loc>${escapeXml(entry.ogImage.startsWith('http') ? entry.ogImage : `${base}${entry.ogImage}`)}</image:loc>\n      <image:title>${escapeXml(entry.ogImageAlt || entry.title)}</image:title>\n    </image:image>`
-        : '';
-      return `  <url>
-    <loc>${escapeXml(fullLoc)}</loc>
-    <lastmod>${escapeXml(entry.lastmod || TODAY_ISO)}</lastmod>
-    <changefreq>${escapeXml(entry.changefreq || 'weekly')}</changefreq>
-    <priority>${escapeXml(entry.priority || '0.7')}</priority>${imageBlock}
-  </url>`;
-    });
-
-    return `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
-${urlNodes.join('\n')}
-</urlset>`;
+    return generateLocalizedSitemapXml(this.state.pages, base, { defaultLastmod: TODAY_ISO });
   }
 
   public generateRobotsTxt(originOverride?: string): string {
@@ -971,12 +411,7 @@ ${urlNodes.join('\n')}
       lines.push(`Crawl-delay: ${Math.min(60, Math.max(1, Math.floor(robots.crawlDelay)))}`);
     }
 
-    lines.push('Disallow: /api/');
-
-    const noindexPaths = Array.from(
-      new Set(pages.filter((p) => p.noindex).map((p) => p.path))
-    );
-    noindexPaths.forEach((p) => {
+    collectRobotsDisallowPaths(pages).forEach((p) => {
       lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`);
     });
 
@@ -1017,22 +452,42 @@ ${urlNodes.join('\n')}
         body: JSON.stringify({
           siteName: this.state.siteName,
           baseUrl: this.state.baseUrl,
+          defaultOgImage: this.state.defaultOgImage,
           robots: this.state.robots,
           pages: this.state.pages.map((p) => ({
             id: p.id,
             routeKey: p.routeKey,
             path: p.path,
+            labelFa: p.labelFa,
+            labelEn: p.labelEn,
             category: p.category,
             noindex: p.noindex,
             title: p.title,
             description: p.description,
             keywords: p.keywords,
+            titleEn: p.titleEn,
+            descriptionEn: p.descriptionEn,
+            keywordsEn: p.keywordsEn,
+            ogTitle: p.ogTitle,
+            ogDescription: p.ogDescription,
+            ogTitleEn: p.ogTitleEn,
+            ogDescriptionEn: p.ogDescriptionEn,
             ogImage: p.ogImage,
             ogImageAlt: p.ogImageAlt,
+            ogImageAltEn: p.ogImageAltEn,
+            ogType: p.ogType,
+            twitterCard: p.twitterCard,
+            twitterTitle: p.twitterTitle,
+            twitterDescription: p.twitterDescription,
+            twitterTitleEn: p.twitterTitleEn,
+            twitterDescriptionEn: p.twitterDescriptionEn,
+            twitterImage: p.twitterImage,
             canonicalPath: p.canonicalPath,
+            schemaType: p.schemaType,
             changefreq: p.changefreq,
             priority: p.priority,
             lastmod: p.lastmod,
+            blogPostId: p.blogPostId,
             blogStatus: p.blogStatus
           }))
         })
@@ -1056,42 +511,47 @@ ${urlNodes.join('\n')}
     }
   }
 
-  public applyPageSeoToDocument(currentPage: PageId, blogSlug?: string, language: 'fa' | 'en' = 'fa') {
+  public applyPageSeoToDocument(currentPage: PageId, blogSlug?: string, language: SeoLanguage = 'fa') {
     if (typeof document === 'undefined') return;
 
     // Read-only sync into in-memory state for accurate meta tags; do NOT persist
     // here, otherwise it re-dispatches `tgex_seo_updated` and recurses.
     this.syncBlogEntries(false);
 
-    let entry: SeoPageEntry | undefined;
-    if (currentPage === 'blog-detail' && blogSlug) {
-      entry = this.state.pages.find((p) => p.path === `/blog/${blogSlug}` || p.routeKey === `blog:${blogSlug}`);
-    }
-    if (!entry) {
-      const normalizedKey = currentPage === 'register' ? 'signup' : currentPage;
-      entry = this.state.pages.find((p) => p.routeKey === normalizedKey || p.path === `/${normalizedKey}`);
-    }
-    if (!entry) {
-      entry = this.state.pages.find((p) => p.routeKey === 'home');
-    }
+    const entry = findSeoEntry(this.state.pages, currentPage, blogSlug);
     if (!entry) return;
 
+    const lang = normalizeSeoLanguage(language);
+    const content: LocalizedSeoContent = resolveLocalizedSeo(entry, lang);
     const base = sanitizeSafeUrl(this.state.baseUrl, getDefaultBaseUrl()).replace(/\/+$/, '');
-    const canonicalHref = `${base}${entry.canonicalPath === '/' ? '/' : entry.canonicalPath}`;
-    const absoluteOgImage = entry.ogImage
-      ? (entry.ogImage.startsWith('http') ? entry.ogImage : `${base}${entry.ogImage.startsWith('/') ? entry.ogImage : `/${entry.ogImage}`}`)
+    const canonicalPath = sanitizeCanonicalPath(entry.canonicalPath || entry.path);
+    const indexable = isIndexableSeoEntry(entry);
+    const cleanCanonical = `${base}${canonicalPath === '/' ? '/' : canonicalPath}`;
+    const canonicalHref = indexable
+      ? buildLocalizedSeoUrl(base, canonicalPath, lang)
+      : cleanCanonical;
+    const hreflangAlternates: HreflangAlternate[] = indexable
+      ? buildHreflangAlternates(base, canonicalPath)
+      : [];
+    const ogImagePath = entry.ogImage || this.state.defaultOgImage || '';
+    const absoluteOgImage = ogImagePath
+      ? (ogImagePath.startsWith('http') ? ogImagePath : `${base}${ogImagePath.startsWith('/') ? ogImagePath : `/${ogImagePath}`}`)
       : '';
 
-    document.title = entry.title;
+    document.title = content.title;
+    if (document.documentElement) {
+      document.documentElement.lang = content.htmlLang;
+      document.documentElement.dir = content.dir;
+    }
 
-    const upsertMeta = (attrName: 'name' | 'property', attrVal: string, content: string) => {
+    const upsertMeta = (attrName: 'name' | 'property', attrVal: string, contentValue: string) => {
       let el = document.querySelector(`meta[${attrName}="${attrVal}"]`);
       if (!el) {
         el = document.createElement('meta');
         el.setAttribute(attrName, attrVal);
         document.head.appendChild(el);
       }
-      el.setAttribute('content', content);
+      el.setAttribute('content', contentValue);
     };
 
     // Removes a meta tag entirely (used when no image is configured so we never
@@ -1100,27 +560,28 @@ ${urlNodes.join('\n')}
       document.querySelectorAll(`meta[${attrName}="${attrVal}"]`).forEach((el) => el.remove());
     };
 
-    upsertMeta('name', 'description', entry.description);
-    upsertMeta('name', 'keywords', entry.keywords);
-    upsertMeta('name', 'robots', entry.noindex ? 'noindex, nofollow' : 'index, follow, max-image-preview:large');
+    upsertMeta('name', 'description', content.description);
+    upsertMeta('name', 'keywords', content.keywords);
+    upsertMeta('name', 'robots', indexable ? 'index, follow, max-image-preview:large' : 'noindex, nofollow');
 
     upsertMeta('property', 'og:site_name', this.state.siteName);
-    upsertMeta('property', 'og:title', entry.ogTitle || entry.title);
-    upsertMeta('property', 'og:description', entry.ogDescription || entry.description);
+    upsertMeta('property', 'og:title', content.ogTitle);
+    upsertMeta('property', 'og:description', content.ogDescription);
     upsertMeta('property', 'og:type', entry.ogType || 'website');
     upsertMeta('property', 'og:url', canonicalHref);
     if (absoluteOgImage) {
       upsertMeta('property', 'og:image', absoluteOgImage);
-      upsertMeta('property', 'og:image:alt', entry.ogImageAlt || entry.title);
+      upsertMeta('property', 'og:image:alt', content.ogImageAlt);
     } else {
       removeMeta('property', 'og:image');
       removeMeta('property', 'og:image:alt');
     }
-    upsertMeta('property', 'og:locale', language === 'fa' ? 'fa_IR' : 'en_US');
+    upsertMeta('property', 'og:locale', content.locale);
+    upsertMeta('property', 'og:locale:alternate', content.alternateLocale);
 
     upsertMeta('name', 'twitter:card', absoluteOgImage ? (entry.twitterCard || 'summary_large_image') : 'summary');
-    upsertMeta('name', 'twitter:title', entry.twitterTitle || entry.ogTitle || entry.title);
-    upsertMeta('name', 'twitter:description', entry.twitterDescription || entry.ogDescription || entry.description);
+    upsertMeta('name', 'twitter:title', content.twitterTitle);
+    upsertMeta('name', 'twitter:description', content.twitterDescription);
     const absoluteTwitterImage = entry.twitterImage?.startsWith('http') ? entry.twitterImage : absoluteOgImage;
     if (absoluteTwitterImage) {
       upsertMeta('name', 'twitter:image', absoluteTwitterImage);
@@ -1128,7 +589,9 @@ ${urlNodes.join('\n')}
       removeMeta('name', 'twitter:image');
     }
 
-    let canonicalEl = document.querySelector('link[rel="canonical"]');
+    const canonicalEls = Array.from(document.querySelectorAll('link[rel="canonical"]')) as HTMLLinkElement[];
+    let canonicalEl = canonicalEls[0];
+    canonicalEls.slice(1).forEach((el) => el.remove());
     if (!canonicalEl) {
       canonicalEl = document.createElement('link');
       canonicalEl.setAttribute('rel', 'canonical');
@@ -1136,15 +599,30 @@ ${urlNodes.join('\n')}
     }
     canonicalEl.setAttribute('href', canonicalHref);
 
+    // Replace per-page language alternates. Private/noindex routes expose none.
+    document.querySelectorAll('link[rel="alternate"][hreflang]').forEach((el) => el.remove());
+    hreflangAlternates.forEach((alt) => {
+      const link = document.createElement('link');
+      link.setAttribute('rel', 'alternate');
+      link.setAttribute('hreflang', alt.hreflang);
+      link.setAttribute('href', alt.href);
+      document.head.appendChild(link);
+    });
+
     // Structured Data (Schema.org JSON-LD via textContent — never innerHTML)
     const ldObj: Record<string, unknown> = {
       '@context': 'https://schema.org',
       '@type': entry.schemaType || 'WebPage',
-      name: entry.title,
-      description: entry.description,
+      name: content.title,
+      description: content.description,
       url: canonicalHref,
-      inLanguage: language === 'fa' ? 'fa-IR' : 'en-US',
+      inLanguage: content.inLanguage,
       ...(absoluteOgImage ? { image: absoluteOgImage } : {}),
+      isPartOf: {
+        '@type': 'WebSite',
+        name: this.state.siteName,
+        url: base
+      },
       publisher: {
         '@type': 'Organization',
         name: this.state.siteName,
@@ -1164,7 +642,7 @@ ${urlNodes.join('\n')}
       ldObj.applicationCategory = 'FinanceApplication';
       ldObj.operatingSystem = 'Web';
     } else if (entry.schemaType === 'Article') {
-      ldObj.headline = entry.title;
+      ldObj.headline = content.title;
       ldObj.dateModified = entry.lastmod;
       ldObj.mainEntityOfPage = canonicalHref;
     }

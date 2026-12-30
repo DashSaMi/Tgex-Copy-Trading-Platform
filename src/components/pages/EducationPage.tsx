@@ -11,7 +11,8 @@ import {
   ExternalLink,
   Lock,
   Download,
-  GraduationCap
+  GraduationCap,
+  Play
 } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -27,7 +28,7 @@ interface EducationPageProps {
 
 /** True for files we can play inline; other links are opened in a new tab. */
 function isPlayableVideo(url: string): boolean {
-  return /^\/uploads\//.test(url) || /\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i.test(url);
+  return /^\/uploads\/.*\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i.test(url) || /\.(mp4|webm|ogg|ogv|mov|m4v)(\?.*)?$/i.test(url);
 }
 
 /**
@@ -65,6 +66,24 @@ export const EducationPage: React.FC<EducationPageProps> = ({ currentUser, onNav
     void load();
   }, [load, currentUser?.id]);
 
+  const localizedTitle = useCallback(
+    (item: EducationItem) => {
+      if (isFa) return item.title;
+      const englishTitle = (item.titleEn || '').trim();
+      if (englishTitle) return englishTitle;
+      return item.type === 'video' ? 'Video Lesson' : 'PDF Guide';
+    },
+    [isFa]
+  );
+
+  const localizedDescription = useCallback(
+    (item: EducationItem) => {
+      if (isFa) return item.description || '';
+      return (item.descriptionEn || '').trim();
+    },
+    [isFa]
+  );
+
   const videoCount = useMemo(() => items.filter(i => i.type === 'video').length, [items]);
   const pdfCount = useMemo(() => items.filter(i => i.type === 'pdf').length, [items]);
 
@@ -74,11 +93,13 @@ export const EducationPage: React.FC<EducationPageProps> = ({ currentUser, onNav
       if (item.type !== tab) return false;
       if (!q) return true;
       return (
+        localizedTitle(item).toLowerCase().includes(q) ||
+        localizedDescription(item).toLowerCase().includes(q) ||
         item.title.toLowerCase().includes(q) ||
         (item.description || '').toLowerCase().includes(q)
       );
     });
-  }, [items, tab, search]);
+  }, [items, tab, search, localizedTitle, localizedDescription]);
 
   const tabs = [
     { id: 'video' as const, label: isFa ? 'ویدیوها' : 'Videos', icon: Video, count: videoCount },
@@ -100,7 +121,7 @@ export const EducationPage: React.FC<EducationPageProps> = ({ currentUser, onNav
             <Lock className="w-7 h-7 text-amber-400" />
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-white leading-relaxed">
-            {LOGIN_REQUIRED_MESSAGE}
+            {isFa ? LOGIN_REQUIRED_MESSAGE : 'Sign in to view this page'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 max-w-lg mx-auto leading-relaxed">
             {isFa
@@ -151,9 +172,11 @@ export const EducationPage: React.FC<EducationPageProps> = ({ currentUser, onNav
             placeholder={isFa ? 'جستجو بر اساس عنوان یا توضیحات...' : 'Search by title or description...'}
             value={search}
             onChange={e => setSearch(e.target.value)}
-            className="w-full bg-slate-950 border border-white/15 rounded-2xl py-3.5 pl-11 pr-4 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 shadow-lg transition"
+            className={`w-full bg-slate-950 border border-white/15 rounded-2xl py-3.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 shadow-lg transition ${
+              isFa ? 'pr-11 pl-4' : 'pl-11 pr-4'
+            }`}
           />
-          <Search className="w-4 h-4 text-slate-500 absolute left-4 top-1/2 -translate-y-1/2 mt-1" />
+          <Search className={`w-4 h-4 text-slate-500 absolute top-1/2 -translate-y-1/2 mt-1 ${isFa ? 'right-4' : 'left-4'}`} />
         </div>
 
         {/* Category switcher */}
@@ -198,7 +221,7 @@ export const EducationPage: React.FC<EducationPageProps> = ({ currentUser, onNav
       ) : error ? (
         <div className="p-10 rounded-3xl bg-slate-900/50 border border-white/10 text-center space-y-2">
           <BookOpen className="w-7 h-7 text-slate-500 mx-auto" />
-          <div className="text-sm font-bold text-white">{error}</div>
+          <div className="text-sm font-bold text-white">{isFa ? error : 'Unable to load educational content.'}</div>
         </div>
       ) : filtered.length === 0 ? (
         <div className="p-10 rounded-3xl bg-slate-900/50 border border-white/10 text-center space-y-2">
@@ -222,74 +245,143 @@ export const EducationPage: React.FC<EducationPageProps> = ({ currentUser, onNav
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filtered.map((item, idx) => (
-            <motion.article
-              key={item.id}
-              initial={{ opacity: 0, y: 12 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: Math.min(idx * 0.05, 0.25) }}
-              className="rounded-2xl bg-slate-900/60 border border-white/10 hover:border-white/20 transition-colors overflow-hidden flex flex-col"
-            >
-              {item.type === 'video' ? (
-                isPlayableVideo(item.url) ? (
-                  <video
-                    controls
-                    preload="metadata"
-                    src={item.url}
-                    className="w-full aspect-video bg-black"
-                  />
-                ) : (
+          {filtered.map((item, idx) => {
+            const title = localizedTitle(item);
+            const description = localizedDescription(item);
+            const cover = (item.coverImage || '').trim();
+            const playable = item.type === 'video' && isPlayableVideo(item.url);
+            const typeLabel = item.type === 'video' ? (isFa ? 'ویدیو' : 'Video') : 'PDF';
+
+            return (
+              <motion.article
+                key={item.id}
+                initial={{ opacity: 0, y: 12 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true }}
+                transition={{ delay: Math.min(idx * 0.05, 0.25) }}
+                className="rounded-2xl bg-slate-900/60 border border-white/10 hover:border-white/20 transition-colors overflow-hidden flex flex-col"
+              >
+                {/* 16:9 card thumbnail */}
+                <div className="relative w-full aspect-video bg-slate-950 border-b border-white/10 overflow-hidden group">
+                  {item.type === 'video' ? (
+                    playable ? (
+                      <video
+                        controls
+                        preload="metadata"
+                        poster={cover || undefined}
+                        src={item.url}
+                        className="w-full h-full object-contain bg-black"
+                      />
+                    ) : cover ? (
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="block w-full h-full"
+                        aria-label={title}
+                      >
+                        <img
+                          src={cover}
+                          alt={title}
+                          loading="lazy"
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                        />
+                        <span className="absolute inset-0 bg-slate-950/35 group-hover:bg-slate-950/20 transition-colors flex items-center justify-center">
+                          <span className="w-14 h-14 rounded-full bg-blue-600/90 text-white flex items-center justify-center shadow-xl shadow-blue-600/30">
+                            <Play className="w-6 h-6 fill-current ms-0.5" />
+                          </span>
+                        </span>
+                      </a>
+                    ) : (
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noreferrer noopener"
+                        className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-950 to-blue-950/40 flex flex-col items-center justify-center gap-2 text-cyan-400 hover:text-cyan-300 transition"
+                      >
+                        <span className="w-14 h-14 rounded-full bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center">
+                          <Video className="w-7 h-7" />
+                        </span>
+                        <span className="text-xs font-bold">
+                          {isFa ? 'مشاهده ویدیو' : 'Watch video'}
+                        </span>
+                      </a>
+                    )
+                  ) : cover ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="block w-full h-full"
+                      aria-label={title}
+                    >
+                      <img
+                        src={cover}
+                        alt={title}
+                        loading="lazy"
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                      />
+                      <span className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-transparent" />
+                    </a>
+                  ) : (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-950 to-rose-950/30 flex flex-col items-center justify-center gap-2 text-rose-300 hover:text-rose-200 transition"
+                    >
+                      <span className="w-14 h-14 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
+                        <FileText className="w-7 h-7" />
+                      </span>
+                      <span className="text-xs font-bold">
+                        {isFa ? 'مشاهده فایل PDF' : 'View PDF'}
+                      </span>
+                    </a>
+                  )}
+
+                  <span className="absolute top-3 start-3 px-2 py-0.5 rounded-lg bg-slate-950/85 backdrop-blur-md border border-white/15 text-[10px] font-bold text-slate-200 font-mono">
+                    {typeLabel}
+                  </span>
+                  {item.type === 'pdf' && cover && (
+                    <span className="absolute bottom-3 end-3 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950/85 backdrop-blur-md border border-white/15 text-[10px] font-bold text-rose-300">
+                      <FileText className="w-3 h-3" />
+                      PDF
+                    </span>
+                  )}
+                </div>
+
+                <div className="p-5 space-y-2 flex-1 flex flex-col text-start">
+                  <h3 className="text-sm font-bold text-white leading-snug">{title}</h3>
+                  {description && (
+                    <p className="text-xs text-slate-400 leading-relaxed flex-1">{description}</p>
+                  )}
                   <a
                     href={item.url}
                     target="_blank"
                     rel="noreferrer noopener"
-                    className="w-full aspect-video bg-slate-950 border-b border-white/10 flex flex-col items-center justify-center gap-2 text-cyan-400 hover:text-cyan-300 transition"
+                    className="inline-flex items-center gap-1.5 pt-2 text-xs font-bold text-cyan-400 hover:text-cyan-300 transition"
                   >
-                    <Video className="w-8 h-8" />
-                    <span className="text-xs font-bold">
-                      {isFa ? 'مشاهده ویدیو' : 'Watch video'}
-                    </span>
+                    {item.type === 'pdf' ? (
+                      <>
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'دانلود / مشاهده فایل' : 'Download / View PDF'}</span>
+                      </>
+                    ) : playable ? (
+                      <>
+                        <Play className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'پخش ویدیو' : 'Play video'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'بازکردن منبع' : 'Open source'}</span>
+                      </>
+                    )}
                   </a>
-                )
-              ) : (
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="w-full h-24 bg-slate-950 border-b border-white/10 flex items-center justify-center gap-2 text-rose-400 hover:text-rose-300 transition"
-                >
-                  <FileText className="w-7 h-7" />
-                  <span className="text-xs font-bold">PDF</span>
-                </a>
-              )}
-
-              <div className="p-5 space-y-2 flex-1 flex flex-col">
-                <h3 className="text-sm font-bold text-white leading-snug">{item.title}</h3>
-                {item.description && (
-                  <p className="text-xs text-slate-400 leading-relaxed flex-1">{item.description}</p>
-                )}
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="inline-flex items-center gap-1.5 pt-2 text-xs font-bold text-cyan-400 hover:text-cyan-300 transition"
-                >
-                  {item.type === 'pdf' ? (
-                    <>
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{isFa ? 'دانلود / مشاهده فایل' : 'Download / View file'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      <span>{isFa ? 'بازکردن منبع' : 'Open source'}</span>
-                    </>
-                  )}
-                </a>
-              </div>
-            </motion.article>
-          ))}
+                </div>
+              </motion.article>
+            );
+          })}
         </div>
       )}
     </div>

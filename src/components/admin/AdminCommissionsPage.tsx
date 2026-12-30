@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { PageId } from '../../types';
-import { databaseService, LEVEL_COMMISSION_RATES, hydrateDatabaseFromSnapshot } from '../../services/db/databaseService';
+import { databaseService, LEVEL_COMMISSION_RATES, hydrateDatabaseFromSnapshot, applyCommissionLevels } from '../../services/db/databaseService';
 import { dbClient } from '../../services/db/dbClient';
 import { 
   DollarSign, 
@@ -104,7 +104,15 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
     setNewRate(item.ratePercent);
   };
 
-  const handleSaveEdit = (letter: string) => {
+  const handleSaveEdit = async (letter: string) => {
+    const target = commissions.find(c => c.letter === letter);
+    if (!target) return;
+    const res = await dbClient.updateCommissionLevel(target.levelNumber, newRate);
+    if (!res.ok || !res.body?.data) {
+      showToast(res.body?.message || 'ذخیره نرخ پورسانت در پایگاه داده ناموفق بود.');
+      return;
+    }
+    applyCommissionLevels([res.body.data]);
     setCommissions(commissions.map(c => {
       if (c.letter === letter) {
         return {
@@ -117,7 +125,7 @@ export const AdminCommissionsPage: React.FC<{ onNavigate?: (page: PageId) => voi
       return c;
     }));
     setEditingLetter(null);
-    showToast(`نرخ پورسانت سطح ${letter} با موفقیت به ${newRate}% تغییر یافت.`);
+    showToast(`نرخ پورسانت سطح ${letter} با موفقیت به ${newRate}% تغییر یافت و در پایگاه داده ذخیره شد.`);
   };
 
   // Real settlement: recompute earnings with the shared engine, push users to

@@ -9,6 +9,13 @@ import {
   positionNumberFromLabel,
   computePlacementDepths,
   getPlacementAncestors,
+  resolveLocalPosition,
+  resolveReferralAttribution,
+  formatLocalOwnerLabel,
+  formatLocalPositionLabel,
+  formatGlobalPositionCode,
+  formatGlobalPositionLabel,
+  sanitizeGlobalPositionLetter,
   validatePlacementTree,
   normalizeMatrixPolicy,
   matrixPolicyFromSettings,
@@ -22,10 +29,16 @@ import {
   computeUserNetwork,
   evaluateAllDynamicRanks,
   evaluateArticle16UserStatus,
+  accessibleLayerCountForRank,
   type EngineConfig,
   type EngineUser
 } from './commissionEngine';
-import { LEVEL_COMMISSION_RATES } from './databaseService';
+import {
+  LEVEL_COMMISSION_RATES,
+  getAccessibleLocalLayerCount,
+  resolveGlobalPositionNumber,
+  resolveGlobalPositionNumberFromLevelString
+} from './databaseService';
 
 const LEVELS = LEVEL_COMMISSION_RATES.map(l => ({
   levelNumber: l.levelNumber,
@@ -127,6 +140,196 @@ test('placement ancestors: local level relative to each ancestor (15 + 1 = 16, 1
   assert.deepEqual(cAnc.map(a => [a.ancestor.id, a.level]), [['B', 1], ['A', 16]]);
   const dAnc = getPlacementAncestors(users, 'D', 20);
   assert.deepEqual(dAnc.map(a => [a.ancestor.id, a.level]), [['B', 6]], 'A at level 21 is outside the 20-level window');
+});
+
+test('local position: owner 0/20, weighted offset-2 child is local B/2 on ancestor dashboard, 0/20 on own, global unchanged', () => {
+  const users: PlacementRef[] = [
+    { id: 'APEX', placementParentId: '', placementOffset: 1 },
+    { id: 'WEB', placementParentId: 'APEX', placementOffset: 1 },
+    { id: 'SAMI', placementParentId: 'WEB', placementOffset: 2 }
+  ];
+  const onWeb = resolveLocalPosition('WEB', 'SAMI', users)!;
+  assert.equal(onWeb.isRoot, false);
+  assert.equal(onWeb.isInLocalNetwork, true);
+  assert.equal(onWeb.localLevel, 2);
+  assert.equal(onWeb.localPosition, 'B');
+  assert.equal(onWeb.commissionLevel, 2);
+  assert.equal(onWeb.globalLevel, 3);
+  assert.equal(onWeb.globalPosition, 'C');
+  assert.equal(onWeb.parentId, 'WEB');
+
+  const onOwn = resolveLocalPosition('SAMI', 'SAMI', users)!;
+  assert.equal(onOwn.isRoot, true);
+  assert.equal(onOwn.localLevel, 0);
+  assert.equal(onOwn.localPosition, '');
+  assert.equal(onOwn.commissionLevel, 0);
+  assert.equal(onOwn.globalLevel, 3, 'Global position is independent of the viewer');
+  assert.equal(onOwn.globalPosition, 'C');
+
+  const onApex = resolveLocalPosition('APEX', 'SAMI', users)!;
+  assert.equal(onApex.localLevel, 3);
+  assert.equal(onApex.localPosition, 'C');
+  assert.equal(onApex.globalPosition, 'C');
+
+  const webOnOwn = resolveLocalPosition('WEB', 'WEB', users)!;
+  assert.equal(webOnOwn.localLevel, 0);
+  assert.equal(webOnOwn.localPosition, '');
+  assert.equal(webOnOwn.globalPosition, 'A');
+
+  const unrelated = resolveLocalPosition('SAMI', 'WEB', users)!;
+  assert.equal(unrelated.isInLocalNetwork, false);
+  assert.equal(unrelated.localLevel, 0);
+  assert.equal(unrelated.localPosition, '');
+  assert.equal(unrelated.globalPosition, 'A');
+});
+
+test('local position: different viewers see the same global C member at different local levels (owner = 0)', () => {
+  const users: PlacementRef[] = [
+    { id: 'APEX', placementParentId: '', placementOffset: 1 },
+    { id: 'A', placementParentId: 'APEX', placementOffset: 1 },
+    { id: 'B', placementParentId: 'A', placementOffset: 1 },
+    { id: 'C', placementParentId: 'A', placementOffset: 2 },
+    { id: 'D', placementParentId: 'B', placementOffset: 1 }
+  ];
+  // C is global C: offset 2 -> local 2/20 (B) for A; owner C is 0/20.
+  assert.deepEqual(
+    [resolveLocalPosition('A', 'C', users)!.localLevel, resolveLocalPosition('A', 'C', users)!.localPosition],
+    [2, 'B']
+  );
+  assert.deepEqual(
+    [resolveLocalPosition('C', 'C', users)!.localLevel, resolveLocalPosition('C', 'C', users)!.localPosition],
+    [0, '']
+  );
+  // D is global C as well: local 1/20 (A) for B and local 2/20 (B) for A.
+  const dForB = resolveLocalPosition('B', 'D', users)!;
+  assert.equal(dForB.localLevel, 1);
+  assert.equal(dForB.localPosition, 'A');
+  assert.equal(dForB.globalPosition, 'C');
+  const dForA = resolveLocalPosition('A', 'D', users)!;
+  assert.equal(dForA.localLevel, 2);
+  assert.equal(dForA.localPosition, 'B');
+  assert.equal(dForA.globalPosition, 'C');
+});
+
+test('global position is viewer-independent and referral attribution is viewer-relative', () => {
+  const users: PlacementRef[] = [
+    { id: 'DX-482917', username: 'tgex_head', fullName: 'TGEX Head', placementParentId: 'TGEX-ROOT-01', placementOffset: 1, placementDepth: 0 },
+    { id: 'DX-764190', username: 'adcwecwc', fullName: 'samankarimianweb', sponsorId: 'DX-482917', placementParentId: 'DX-482917', placementOffset: 1, placementDepth: 1, globalPosition: 'A' },
+    { id: 'DX-792986', username: 'guess_YT', fullName: 'letsguesswhatyt', sponsorId: 'DX-764190', placementParentId: 'DX-764190', placementOffset: 1, placementDepth: 2, globalPosition: 'B' },
+    { id: 'DX-325552', username: 'sami_cro', fullName: 'samankarimian12', sponsorId: 'DX-764190', placementParentId: 'DX-764190', placementOffset: 2, placementDepth: 3, globalPosition: 'C' },
+    { id: 'DX-823322', username: 'ali_teamup', fullName: 'teamupaisupport', sponsorId: 'DX-792986', placementParentId: 'DX-792986', placementOffset: 3, placementDepth: 5, globalPosition: 'E' }
+  ];
+
+  // Same Global E5 for every viewer, different Local Position per viewer.
+  // WEB -> LET (offset 1) -> TEAM (offset 3) = local 4/20 (D).
+  const webView = resolveLocalPosition('DX-764190', 'DX-823322', users)!;
+  assert.equal(webView.globalLevel, 5);
+  assert.equal(webView.globalPosition, 'E');
+  assert.equal(webView.localLevel, 4);
+  assert.equal(webView.localPosition, 'D');
+
+  // LET -> TEAM (offset 3) = local 3/20 (C); LET is owner 0/20 on his own dashboard.
+  const guessView = resolveLocalPosition('DX-792986', 'DX-823322', users)!;
+  assert.equal(guessView.globalLevel, 5, 'Global Position must not depend on the viewer');
+  assert.equal(guessView.globalPosition, 'E');
+  assert.equal(guessView.localLevel, 3);
+  assert.equal(guessView.localPosition, 'C');
+
+  const guessOwner = resolveLocalPosition('DX-792986', 'DX-792986', users)!;
+  assert.equal(guessOwner.isRoot, true);
+  assert.equal(guessOwner.localLevel, 0);
+  assert.equal(guessOwner.localPosition, '');
+  assert.equal(guessOwner.globalPosition, 'B');
+
+  // Even a partial viewer slice (missing ancestors) must keep stored global depth.
+  const partial = users.filter(u => u.id === 'DX-792986' || u.id === 'DX-823322');
+  const partialView = resolveLocalPosition('DX-792986', 'DX-823322', partial)!;
+  assert.equal(partialView.globalLevel, 5);
+  assert.equal(partialView.globalPosition, 'E');
+  assert.equal(partialView.localLevel, 3);
+
+  // Direct/Indirect attribution follows sponsorId relative to the viewer.
+  assert.equal(resolveReferralAttribution('DX-764190', 'DX-325552', users)!.status, 'direct');
+  assert.equal(resolveReferralAttribution('DX-764190', 'DX-792986', users)!.status, 'direct');
+  assert.equal(resolveReferralAttribution('usr_764190', 'DX-325552', users)!.status, 'direct', 'usr_/DX- id variants are the same viewer');
+  const teamOnWeb = resolveReferralAttribution('DX-764190', 'DX-823322', users)!;
+  assert.equal(teamOnWeb.status, 'indirect');
+  assert.equal(teamOnWeb.referrerId, 'DX-792986');
+  assert.equal(teamOnWeb.referrerUsername, 'guess_YT');
+  const teamOnGuess = resolveReferralAttribution('DX-792986', 'DX-823322', users)!;
+  assert.equal(teamOnGuess.status, 'direct');
+  assert.equal(teamOnGuess.referrerId, 'DX-792986');
+  assert.equal(resolveReferralAttribution('DX-764190', 'DX-764190', users)!.status, 'owner');
+
+  // Missing referral attribution is Unknown, never silently Indirect.
+  const orphan: PlacementRef = { id: 'ORPHAN', sponsorId: '', placementParentId: 'DX-764190', placementOffset: 1, placementDepth: 2 };
+  assert.equal(resolveReferralAttribution('DX-764190', 'ORPHAN', [...users, orphan])!.status, 'unknown');
+});
+
+test('shared position labels: owner wording (no 0/20), local 1/20..20/20, canonical global C3', () => {
+  assert.equal(formatLocalPositionLabel(4, 'D', true), 'جایگاه 4/20');
+  assert.equal(formatLocalPositionLabel(4, 'D', false), 'Local Position 4/20');
+  assert.equal(formatLocalPositionLabel(1, 'A', true), 'جایگاه 1/20');
+  assert.equal(formatLocalPositionLabel(0, '', true), 'مالک شبکه محلی شخصی');
+  assert.equal(formatLocalPositionLabel(0, '', false), 'Owner of your personal local network');
+  assert.equal(formatLocalPositionLabel(0, '', true), formatLocalOwnerLabel(true));
+  assert.equal(formatLocalPositionLabel(0, '', false), formatLocalOwnerLabel(false));
+  assert.ok(!formatLocalPositionLabel(0, '', true).includes('0/20'));
+  assert.ok(!formatLocalPositionLabel(0, '', false).includes('0/20'));
+  assert.equal(formatLocalPositionLabel(21, '', true), 'جایگاه 20/20');
+
+  assert.equal(formatGlobalPositionLabel('E', 5, true), 'جایگاه سراسری: E5');
+  assert.equal(formatGlobalPositionLabel('E', 5, false), 'Global Position: E5');
+  assert.equal(formatGlobalPositionLabel('E', undefined, true), 'جایگاه سراسری: E5');
+  assert.equal(formatGlobalPositionLabel('AA', 27, false), 'Global Position: AA27');
+  assert.equal(formatGlobalPositionLabel('', 0, true), '');
+
+  // Raw CSS/markup strings must never leak as Global Position; numeric seat is authoritative.
+  assert.equal(formatGlobalPositionLabel('text-red-500 font-bold', 3, true), 'جایگاه سراسری: C3');
+  assert.equal(formatGlobalPositionLabel('text-red-500', 0, true), '');
+  assert.equal(formatGlobalPositionCode('bg-[#fff]', 0), '');
+  assert.equal(formatGlobalPositionCode('flex', 0), '');
+  assert.equal(formatGlobalPositionCode('', 5), 'E5');
+  assert.equal(sanitizeGlobalPositionLetter('text-red-500'), '');
+  assert.equal(sanitizeGlobalPositionLetter('flex'), '');
+  assert.equal(sanitizeGlobalPositionLetter('block'), '');
+  assert.equal(resolveGlobalPositionNumberFromLevelString('text-red-500 font-bold'), 0);
+  assert.equal(resolveGlobalPositionNumberFromLevelString('Level C'), 3);
+  // A CSS-like explicit field is ignored so the real backend level data resolves.
+  assert.equal(
+    resolveGlobalPositionNumber({ globalPosition: 'text-red-500', level: 'سطح ۳ (Level C)' } as any),
+    3
+  );
+  assert.equal(
+    resolveGlobalPositionNumber({ globalPosition: 'flex', level: 'سطح ۵ (Level E)' } as any),
+    5
+  );
+  assert.equal(formatGlobalPositionLabel('text-red-500', resolveGlobalPositionNumber({ globalPosition: 'text-red-500', level: 'Level C' } as any), true), 'جایگاه سراسری: C3');
+});
+
+test('rank visibility: accessible local layers follow rank access rules (Starter 3 … Guide+ 20)', () => {
+  assert.equal(accessibleLayerCountForRank('Starter'), 3);
+  assert.equal(accessibleLayerCountForRank('Stager'), 5);
+  assert.equal(accessibleLayerCountForRank('Trainer'), 10);
+  assert.equal(accessibleLayerCountForRank('Advisor'), 15);
+  assert.equal(accessibleLayerCountForRank('Guide'), 20);
+  assert.equal(accessibleLayerCountForRank('Manager'), 20);
+  assert.equal(accessibleLayerCountForRank('Senior Manager'), 20);
+  assert.equal(accessibleLayerCountForRank('Leader'), 20);
+  assert.equal(accessibleLayerCountForRank('Senior Leader'), 20);
+  assert.equal(accessibleLayerCountForRank('استارتر (Starter)'), 3);
+  assert.equal(accessibleLayerCountForRank('استیجر (Stager)'), 5);
+  assert.equal(accessibleLayerCountForRank('ترینر (Trainer)'), 10);
+  assert.equal(accessibleLayerCountForRank('مشاور (Advisor)'), 15);
+  assert.equal(accessibleLayerCountForRank('راهنما (Guide)'), 20);
+  assert.equal(accessibleLayerCountForRank(''), 3);
+  assert.equal(accessibleLayerCountForRank('unknown-rank'), 3);
+
+  // Stored/manual admin override wins over the base rank string.
+  assert.equal(accessibleLayerCountForRank('Starter', 'rank_advisor'), 15);
+  assert.equal(getAccessibleLocalLayerCount('Starter'), 3);
+  assert.equal(getAccessibleLocalLayerCount('Starter', undefined, undefined, 'rank_trainer'), 10);
+  assert.equal(getAccessibleLocalLayerCount('راهنما (Guide)'), 20);
 });
 
 test('placement validation: cycles and orphan parents are reported, not repaired', () => {

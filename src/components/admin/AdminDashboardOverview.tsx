@@ -10,7 +10,7 @@ import { adminService } from '../../services/adminService';
 import { callexService } from '../../services/callexService';
 import { adminAuthService } from '../../services/adminAuthService';
 import { useChartTheme } from '../../context/ThemeContext';
-import { databaseService } from '../../services/db/databaseService';
+import { databaseService, hydrateDatabase } from '../../services/db/databaseService';
 import { 
   Users, 
   UserCheck, 
@@ -102,7 +102,8 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
     try {
       const res = await callexService.syncUsersBatch(liveEmails, adminToken);
       if (res.success && Array.isArray(res.results)) {
-        const applied = databaseService.applyBatchCallexSummaries(res.results);
+        await hydrateDatabase();
+        const applied = Number((res as any).applied ?? res.results.filter(r => r.registered).length);
         const registeredCount = res.results.filter(r => r.registered).length;
         await loadDashboardData();
         setCallexToast(`همگام‌سازی هفتگی کلکس انجام شد: ${applied} کاربر به‌روزرسانی شد (${registeredCount} حساب فعال در کلکس).`);
@@ -419,6 +420,27 @@ export const AdminDashboardOverview: React.FC<AdminDashboardOverviewProps> = ({
             >
               {kpis.adminReferralActive ? 'فعال (Active)' : 'غیرفعال (Deactivated)'}
             </span>
+          </div>
+        </div>
+
+        {/* KPI 10: Members Pending a Placement Seat */}
+        <div
+          onClick={() => onSwitchTab('users')}
+          className="p-5 rounded-2xl bg-slate-900/60 hover:bg-slate-900 border border-white/10 hover:border-rose-500/40 transition cursor-pointer space-y-3 shadow-lg group"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-slate-400 font-medium">
+              کاربران در انتظار جایگاه (Pending Placement)
+            </span>
+            <div className="w-8 h-8 rounded-xl bg-rose-500/10 text-rose-400 flex items-center justify-center group-hover:scale-110 transition">
+              <Clock className="w-4 h-4" />
+            </div>
+          </div>
+          <div className="text-2xl sm:text-3xl font-black text-rose-300 font-mono" dir="ltr">
+            {(kpis.pendingPlacementCount ?? 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] text-slate-400 font-medium">
+            در انتظار تعیین جایگاه توسط ادمین
           </div>
         </div>
 

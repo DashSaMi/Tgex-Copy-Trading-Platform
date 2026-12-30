@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { PageId, AuthStateType } from '../../types';
 import { authService } from '../../services/authService';
-import { emailService } from '../../services/emailService';
+import { emailService, isValidEmailAddress, normalizeEmailAddress } from '../../services/emailService';
 import { 
   KeyRound, 
   Mail, 
@@ -152,15 +152,25 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
                 <div className="relative">
                   <input
                     type="email"
+                    maxLength={254}
+                    autoComplete="email"
+                    inputMode="email"
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    dir="ltr"
                     required
                     placeholder="name@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    dir="ltr"
                     className="w-full bg-slate-950/80 border border-white/10 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition pl-10"
                   />
                   <Mail className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 </div>
+                {email.trim().toLowerCase().endsWith('.co') && (
+                  <p className="text-[10px] text-amber-300 leading-relaxed pt-1">
+                    آیا منظور شما دامنه .com است؟ اگر بله، حرف m را کامل وارد کنید.
+                  </p>
+                )}
               </div>
             ) : (
               <>

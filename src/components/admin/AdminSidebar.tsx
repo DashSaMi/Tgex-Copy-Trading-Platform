@@ -56,6 +56,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   onCloseMobile
 }) => {
   const pendingWithdrawalsCount = databaseService.getWithdrawalRequests().filter(r => r.status === 'pending').length;
+  const pendingPlacementCount = databaseService.getPendingPlacementsCount();
 
   const menuItems: { id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string }[] = [
     { 
@@ -67,7 +68,7 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
       id: 'users', 
       label: 'مدیریت کاربران', 
       icon: Users, 
-      badge: 'Active' 
+      badge: pendingPlacementCount > 0 ? `${pendingPlacementCount} Pending` : 'Active' 
     },
     { 
       id: 'top-users', 

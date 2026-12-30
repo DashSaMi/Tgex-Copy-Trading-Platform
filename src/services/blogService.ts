@@ -7,6 +7,7 @@ import authorAria from '../assets/images/author_aria.jpg';
 import authorSara from '../assets/images/author_sara.jpg';
 import authorBehzad from '../assets/images/author_behzad.jpg';
 import { getDoc, setDoc } from './db/docStore';
+import { hasAdminToken } from './db/dbClient';
 
 const DOC_BLOG_POSTS = 'blog_posts';
 const DOC_BLOG_VISITOR = 'blog_visitor_id';
@@ -64,7 +65,9 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     tagsEn: ['20-Level Matrix', 'Copy Trading', 'Network Rewards', 'Realized Profit'],
     author: {
       name: 'مهندس آریا شایان',
+      nameEn: 'Aria Shayan',
       role: 'معمار ارشد سیستم‌های مالی آکادمی تیجکس',
+      roleEn: 'Chief Financial Systems Architect, Tgex Academy',
       avatar: authorAria,
       bio: 'تحلیل‌گر فناوری‌های فین‌تک و توسعه‌دهنده زیرساخت‌های محاسباتی صرافی.'
     },
@@ -278,7 +281,9 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     tagsEn: ['Risk Management', 'Master Trader', 'Drawdown', 'Portfolio Audit'],
     author: {
       name: 'دکتر سارا رادمنش',
+      nameEn: 'Dr. Sara Radmanesh',
       role: 'مدیر تحلیل ریسک و انطباق سرمایه',
+      roleEn: 'Head of Risk Analysis & Capital Compliance',
       avatar: authorSara,
       bio: 'متخصص مدیریت پرتفوی و استاد بازارهای مشتقه بین‌المللی.'
     },
@@ -340,7 +345,9 @@ export const INITIAL_BLOG_POSTS: BlogPost[] = [
     tagsEn: ['Security', 'API Integration', 'Encryption', 'Exchange'],
     author: {
       name: 'مهندس بهزاد نوری',
+      nameEn: 'Behzad Nouri',
       role: 'سرپرست امنیت سایبری و بلاک‌چین',
+      roleEn: 'Cybersecurity & Blockchain Lead',
       avatar: authorBehzad,
       bio: 'متخصص امنیت نرم‌افزار و زیرساخت‌های توزیع‌شده.'
     },
@@ -500,6 +507,9 @@ class BlogService {
 
   private savePosts() {
     try {
+      // Only administrators may write the shared blog_posts document. Members
+      // and visitors still update their in-memory view counts from the server.
+      if (!hasAdminToken()) return;
       setDoc(DOC_BLOG_POSTS, this.posts);
     } catch (err) {
       console.error('Failed to persist blog posts:', err);

@@ -6,11 +6,12 @@ import {
   resolveGlobalPositionNumber,
   globalPositionLetterFromNumber,
   MAX_LOCAL_NETWORK_LEVELS,
-  getUnlockedDownlineDepthForRank,
+  getAccessibleLocalLayerCount,
   getRequiredRankForRelativeTier
 } from '../../services/db/databaseService';
 import { adminAuthService } from '../../services/adminAuthService';
 import { authService } from '../../services/authService';
+import { positionLabelFromNumber, formatLocalPositionLabel, formatLocalOwnerLabel, formatGlobalPositionLabel } from '../../services/db/positioning';
 import { resolveUserDisplayName } from '../../services/db/commissionEngine';
 import { rankService } from '../../services/rankService';
 import { useLanguage } from '../../context/LanguageContext';
@@ -93,8 +94,9 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
 
   // GLOBAL Position (the member's seat in the whole TGEX Hybrid System, A..Z,
   // uncapped). Shown as its OWN concept. It is NEVER used to hide or shift the
-  // LOCAL 20-layer network below — that always starts at Local Level 1 (the
-  // direct downline) for every viewer, regardless of their Global Position.
+  // viewer-relative local network below — that is always resolved from the
+  // viewer (owner sits outside the matrix; first placed member = 1/20) regardless of anyone's
+  // Global Position.
   const globalPosNumber = isTargetRoot
     ? 0
     : resolveGlobalPositionNumber((targetDbUser || targetUserObj) as any);
@@ -111,9 +113,12 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
     [user, targetUserObj, targetDbUser, refreshTick]
   );
 
-  const unlockedSpan = isTargetRoot
-    ? 20
-    : getUnlockedDownlineDepthForRank(currentRank.id, targetUserObj?.id, targetUserObj?.email);
+  // Rank-accessible layer count is the visibility source of truth (Starter 3,
+  // Stager 5, Trainer 10, Advisor 15, Guide+ 20). The owner stays outside the
+  // matrix; only accessible local layers are rendered, never inaccessible ones.
+  const accessibleLayerCount = isTargetRoot
+    ? MAX_LOCAL_NETWORK_LEVELS
+    : getAccessibleLocalLayerCount(currentRank.id, targetUserObj?.id, targetUserObj?.email);
 
   const relativeData = useMemo(() => {
     return databaseService.getRelative20LevelsForUser(
@@ -123,14 +128,14 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
     );
   }, [selectedUserId, targetLevelStr, currentRank.id, refreshTick]);
 
-  // Local Network levels are ALWAYS relative to the network owner (the viewer):
-  // Local Level 1 = their direct downline, Local Level 2 = the next tier, ... up
-  // to Local Level 20. `computeUserNetwork` already returns exactly these
-  // relative levels, so we show ALL of them — never shifted or hidden by the
-  // owner's Global Position.
+  // Commission layers are ALWAYS relative to the network owner (the viewer):
+  // the owner sits OUTSIDE the 20-layer matrix. The first placed member below
+  // the owner is local layer 1/20 (A1) and commission layer 1; weighted offsets
+  // map directly (offset 2 -> local 2/20 B2, offset 3 -> local 3/20 C3).
+  // Only layers accessible to the current rank are shown across the page.
   const visibleLevels = useMemo(() => {
-    return relativeData.levels.slice(0, MAX_LOCAL_NETWORK_LEVELS);
-  }, [relativeData.levels]);
+    return relativeData.levels.slice(0, accessibleLayerCount);
+  }, [relativeData.levels, accessibleLayerCount]);
 
   useEffect(() => {
     const firstUnlocked = visibleLevels
@@ -213,7 +218,10 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
       { id: 'Leadership', label: isFa ? 'رهبری (۹ تا ۱۲)' : 'Leadership (9–12)', maxLevel: 12 },
       { id: 'Executive', label: isFa ? 'مدیریتی (۱۳ تا ۱۶)' : 'Executive (13–16)', maxLevel: 16 },
       { id: 'Sovereign', label: isFa ? 'اوج (۱۷ تا ۲۰)' : 'Apex (17–20)', maxLevel: 20 }
-    ];
+    ].filter((f) =>
+      f.id === 'all' ||
+      visibleLevels.some((lvl) => lvl.tierGroup.toLowerCase().includes(f.id.toLowerCase()))
+    );
 
     return defs.map((f) => {
       const matching = visibleLevels.filter((lvl) => {
@@ -284,8 +292,8 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                   <span aria-hidden="true" className="text-slate-600">·</span>
                   <span className="text-blue-300 font-semibold">
                     {isFa
-                      ? `جایگاه سراسری: ${globalPosLetter} (${globalPosNumber})`
-                      : `Global Position: ${globalPosLetter} (${globalPosNumber})`}
+                      ? formatGlobalPositionLabel(globalPosLetter, globalPosNumber, true)
+                      : formatGlobalPositionLabel(globalPosLetter, globalPosNumber, false)}
                   </span>
                 </>
               )}
@@ -298,8 +306,8 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
 
             <p className="text-xs sm:text-sm text-slate-400 max-w-2xl leading-relaxed">
               {isFa
-                ? `پورسانت ۲۰ لایه‌ای بر پایه شبکه شخصی این عضو محاسبه می‌شود: «سطح محلی ۱» زیرمجموعه مستقیم است و تا «سطح محلی ۲۰» ادامه دارد؛ این سطوح کاملاً مستقل از جایگاه سراسری افراد هستند. بر اساس رتبه فعلی (${currentRank.farsiName})، ${unlockedLevelsCount} لایه باز و مابقی تا زمان ارتقای رتبه قفل هستند.`
-                : `The 20-layer commission is computed from this member's OWN local network: Local Level 1 = direct downline, up to Local Level 20 — fully independent of anyone's Global Position. Your ${currentRank.name} rank unlocks ${unlockedLevelsCount} tiers; deeper profit layers remain locked until rank promotion.`}
+                ? `پورسانت ۲۰ لایه‌ای بر پایه شبکه شخصی این عضو محاسبه می‌شود. شما مالک شبکه محلی شخصی خود هستید و خارج از ماتریس ۲۰ لایه قرار دارید؛ اولین عضو قرارگرفته‌شده زیر شما با آفست ۱ در «جایگاه 1/20» (لایه A 1) و با آفست ۲ در «جایگاه 2/20» (لایه B 2) قرار می‌گیرد. لایه‌های پورسانت A 1 تا T 20 به ترتیب دقیقاً به جایگاه‌های محلی 1/20 تا 20/20 نگاشت می‌شوند و کاملاً مستقل از جایگاه سراسری افراد هستند. بر اساس رتبه فعلی (${currentRank.farsiName})، ${accessibleLayerCount} لایه برای مشاهده در دسترس است.`
+                : `The 20-layer commission is computed from this member's OWN local network. You own your personal local network and sit outside the 20-layer matrix; the first placed member below you with offset 1 sits at Local Position 1/20 (Layer A 1) and offset 2 sits at Local Position 2/20 (Layer B 2). Commission layers A 1 to T 20 map directly to local positions 1/20 to 20/20 and are fully independent of anyone's Global Position. Your ${currentRank.name} rank makes ${accessibleLayerCount} layers visible.`}
             </p>
           </div>
 
@@ -321,6 +329,9 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                   </option>
                 ))}
               </select>
+              <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-500/25 font-mono text-[10px] font-bold shrink-0">
+                {formatLocalOwnerLabel(isFa)}
+              </span>
             </div>
           ) : (
             <div className="flex items-center gap-3 bg-slate-950/90 border border-white/10 px-4 py-3 rounded-2xl shrink-0">
@@ -329,7 +340,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
               </div>
               <div>
                 <div className="text-[10px] text-slate-400 font-mono">
-                  {isFa ? 'مالک ساختار شبکه' : 'NETWORK OWNER'}
+                  {isFa ? 'شما مالک شبکه محلی خود هستید' : 'You own your local network'}
                 </div>
                 <div className="text-xs font-bold text-white font-mono flex items-center gap-1.5">
                   <span
@@ -363,8 +374,8 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
               <div className="text-[11px] text-slate-400">{isFa ? 'پورسانت شبکه — ۲۰ سطح' : 'Network Commission — 20 Levels'}</div>
               <div className="text-xs text-slate-300 mt-0.5">
                 {isFa
-                  ? 'سطح محلی ۱ (۳٪) تا سطح محلی ۲۰ (۰.۰۵٪)'
-                  : 'Local Level 1 (3.00%) to Local Level 20 (0.05%)'}
+                  ? 'لایه پورسانت A 1 (۳٪) تا لایه T 20 (۰.۰۵٪)'
+                  : 'Commission Layer A 1 (3.00%) to T 20 (0.05%)'}
               </div>
             </div>
             <div className="text-2xl font-black text-cyan-400 font-mono tabular-nums">14.00%</div>
@@ -433,15 +444,15 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                   : `Current rank: ${currentRank.name}`
                 : unlockedLevelsCount === visibleLevels.length
                   ? isFa
-                    ? `رتبه فعلی: ${currentRank.farsiName} · همه ${unlockedLevelsCount.toLocaleString('fa-IR')} لایه باز است`
-                    : `Rank: ${currentRank.name} · All ${unlockedLevelsCount} tiers unlocked`
+                    ? `رتبه فعلی: ${currentRank.farsiName} · همه ${unlockedLevelsCount.toLocaleString('fa-IR')} لایه فعال است`
+                    : `Rank: ${currentRank.name} · All ${unlockedLevelsCount} visible tiers active`
                   : unlockedLevelsCount > 0
                     ? isFa
                       ? `رتبه فعلی: ${currentRank.farsiName} · باز: لایه ${firstUnlockedLayer?.toLocaleString('fa-IR')} تا ${lastUnlockedLayer?.toLocaleString('fa-IR')} (${unlockedLevelsCount.toLocaleString('fa-IR')} لایه)`
-                      : `Rank: ${currentRank.name} · Unlocked: Layers ${firstUnlockedLayer}–${lastUnlockedLayer} (${unlockedLevelsCount} tiers)`
+                      : `Rank: ${currentRank.name} · Active: Layers ${firstUnlockedLayer}–${lastUnlockedLayer} (${unlockedLevelsCount} tiers)`
                     : isFa
-                      ? `رتبه فعلی: ${currentRank.farsiName} · برای باز شدن ارتقا دهید`
-                      : `Rank: ${currentRank.name} · Upgrade rank to unlock`;
+                      ? `رتبه فعلی: ${currentRank.farsiName} · نمایش ${visibleLevels.length.toLocaleString('fa-IR')} لایه مجاز (پورسانت پس از احراز شرایط فعال می‌شود)`
+                      : `Rank: ${currentRank.name} · ${visibleLevels.length} accessible layers shown (payout activates once eligibility is met)`;
 
             return {
               label: isFa ? 'لایه‌های زیرمجموعه و وضعیت رتبه' : 'Downline Range & Unlocked Tiers',
@@ -526,6 +537,9 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                 (statusFilter === 'all' || lvl.status === statusFilter);
               const layerUsers = lvl.users ?? 0;
               const layerActive = lvl.activeUsers ?? 0;
+              const localLevelNumber = Math.min(lvl.levelNumber, MAX_LOCAL_NETWORK_LEVELS);
+              const localLetter = lvl.letter || positionLabelFromNumber(localLevelNumber);
+              const localPositionLabel = formatLocalPositionLabel(localLevelNumber, localLetter, isFa);
               return (
                 <button
                   key={lvl.letter}
@@ -536,10 +550,10 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                   }`}
                   title={
                     isFa
-                      ? `لایه ${lvl.levelNumber} (${lvl.letter}): ${layerUsers} دعوت‌شده (${layerActive} فعال) · ${
+                      ? `لایه پورسانت ${lvl.letter} ${lvl.levelNumber} · ${localPositionLabel}: ${layerUsers} دعوت‌شده (${layerActive} فعال) · ${
                           isLocked ? 'قفل (نیازمند ارتقای رتبه)' : `${lvl.commissionRatePercent.toFixed(2)}% پورسانت`
                         }`
-                      : `Layer ${lvl.levelNumber} (${lvl.letter}): ${layerUsers} invited (${layerActive} active) · ${
+                      : `Commission Layer ${lvl.letter} ${lvl.levelNumber} · ${localPositionLabel}: ${layerUsers} invited (${layerActive} active) · ${
                           isLocked ? 'Locked — Upgrade rank to unlock' : `${lvl.commissionRatePercent.toFixed(2)}%`
                         }`
                   }
@@ -568,7 +582,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                     />
                   </div>
                   <span className={`text-[10px] font-mono font-bold ${isLocked ? 'text-slate-500' : 'text-slate-300 group-hover:text-white'}`}>
-                    L{lvl.levelNumber}
+                    {lvl.levelNumber}/20
                   </span>
                   <span
                     className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md border leading-none ${
@@ -606,8 +620,8 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
           <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-white/10">
             <div className="text-[11px] text-slate-400">
               {isFa
-                ? `دعوت مستقیم شما (لایه ${sectionSummary.firstLayerNumber.toLocaleString('fa-IR')})`
-                : `Your Direct Invites (Layer ${sectionSummary.firstLayerNumber})`}
+                ? `لایه اول جایگذاری (جایگاه ${sectionSummary.firstLayerNumber.toLocaleString('fa-IR')}/20)`
+                : `First Placement Layer (Local ${sectionSummary.firstLayerNumber}/20)`}
             </div>
             <div className="text-lg font-black text-cyan-300 font-mono tabular-nums mt-0.5">
               {sectionSummary.directInvitedCount.toLocaleString(isRtl ? 'fa-IR' : 'en-US')}{' '}
@@ -615,14 +629,14 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
             </div>
             <div className="text-[10px] text-slate-400 font-mono tabular-nums mt-0.5">
               {isFa
-                ? `${sectionSummary.directActiveCount.toLocaleString('fa-IR')} فعال در ردیف اول زیرمجموعه`
-                : `${sectionSummary.directActiveCount} active on frontline`}
+                ? `${sectionSummary.directActiveCount.toLocaleString('fa-IR')} فعال در لایه اول جایگذاری`
+                : `${sectionSummary.directActiveCount} active on the first placement layer`}
             </div>
           </div>
 
           <div className="p-3.5 rounded-2xl bg-slate-950/80 border border-white/10">
             <div className="text-[11px] text-slate-400">
-              {isFa ? 'دعوت غیرمستقیم (لایه‌های بعدی)' : 'Indirect Below Frontline'}
+              {isFa ? 'لایه‌های پایین‌تر جایگذاری (2/20 به بعد)' : 'Deeper Placement Layers (2/20+)'}
             </div>
             <div className="text-lg font-black text-blue-300 font-mono tabular-nums mt-0.5">
               {sectionSummary.indirectInvitedCount.toLocaleString(isRtl ? 'fa-IR' : 'en-US')}{' '}
@@ -717,10 +731,13 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
           filteredLevels.map((lvl) => {
             const isExpanded = expandedLevels.has(lvl.letter);
             const isLocked = lvl.status === 'locked';
-            // Local Network depth is already relative (L1 = direct downline), so
-            // the unlock requirement maps directly to the local level number.
+            // Commission layer N is relative to the owner (layer 1 = direct
+            // downline); rank unlock rules use that commission layer number.
             const relativeDepth = lvl.levelNumber;
             const reqRank = getRequiredRankForRelativeTier(relativeDepth);
+            const localLevelNumber = Math.min(lvl.levelNumber, MAX_LOCAL_NETWORK_LEVELS);
+            const localLetter = lvl.letter || positionLabelFromNumber(localLevelNumber);
+            const localPositionLabel = formatLocalPositionLabel(localLevelNumber, localLetter, isFa);
 
             return (
               <div
@@ -759,15 +776,18 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                     <div>
                       <div className="flex flex-wrap items-center gap-2.5">
                         <span className={`font-bold text-base ${isLocked ? 'text-slate-300' : 'text-white'}`}>
-                          {isFa ? `سطح ${lvl.letter} (لایه ${lvl.levelNumber})` : `Tier ${lvl.letter} (Layer ${lvl.levelNumber})`}
+                          {isFa ? `لایه پورسانت ${lvl.letter} ${lvl.levelNumber}` : `Commission Layer ${lvl.letter} ${lvl.levelNumber}`}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-lg bg-blue-500/20 text-blue-200 font-mono text-[10px] font-bold border border-blue-500/30">
+                          {localPositionLabel}
                         </span>
                         {isLocked ? (
                           <span className="inline-flex items-center gap-1 text-xs text-amber-400 font-bold">
                             <Lock className="w-3 h-3" />
                             <span>
                               {isFa
-                                ? `درصد سود قفل شده · نیازمند رتبه ${reqRank.fa}`
-                                : `Profit % Locked · Requires ${reqRank.en}`}
+                                ? 'درصد سود پس از احراز شرایط فعال می‌شود'
+                                : 'Profit % activates once eligibility is met'}
                             </span>
                           </span>
                         ) : (
@@ -840,8 +860,8 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                               <Lock className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                               <span>
                                 {isFa
-                                  ? `پورسانت و درصد سود لایه ${lvl.levelNumber} (${lvl.letter}) با رتبه فعلی شما (${currentRank.farsiName}) قفل است. با ارتقا به رتبه «${reqRank.fa}»، این لایه و درصد سود آن برای شما باز می‌شود.`
-                                  : `Profit percentage for Layer ${lvl.levelNumber} (${lvl.letter}) is locked at your current rank (${currentRank.name}). Upgrade to ${reqRank.en} to unlock commission payouts on this tier.`}
+                                  ? `پورسانت و درصد سود لایه پورسانت ${lvl.letter} ${lvl.levelNumber} · ${localPositionLabel} برای رتبه فعلی شما (${currentRank.farsiName}) در دسترس است و پس از احراز شرایط فعالیت و سرمایه فعال می‌شود.`
+                                  : `Profit percentage for Commission Layer ${lvl.letter} ${lvl.levelNumber} · ${localPositionLabel} is available at your current rank (${currentRank.name}) and activates once account eligibility requirements are met.`}
                               </span>
                             </div>
                             <button
@@ -849,7 +869,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                               onClick={() => onNavigate('ranks')}
                               className="px-3.5 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-xs font-bold transition shrink-0 cursor-pointer"
                             >
-                              {isFa ? `ارتقا به ${reqRank.fa}` : `Upgrade to ${reqRank.en}`}
+                              {isFa ? `مشاهده شرایط رتبه ${reqRank.fa}` : `View ${reqRank.en} rank requirements`}
                             </button>
                           </div>
                         )}
@@ -857,8 +877,8 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                         <div className="text-xs text-slate-400 flex items-center justify-between flex-wrap gap-2">
                           <span>
                             {isFa
-                              ? `اعضای اختصاصی زیرشاخه شما در لایه ${lvl.levelNumber} (${lvl.letter}):`
-                              : `Members under your downline hierarchy in Layer ${lvl.levelNumber} (${lvl.letter}):`}
+                              ? `اعضای اختصاصی زیرشاخه شما در لایه پورسانت ${lvl.letter} ${lvl.levelNumber} · ${localPositionLabel}:`
+                              : `Members under your downline hierarchy in Commission Layer ${lvl.letter} ${lvl.levelNumber} · ${localPositionLabel}:`}
                           </span>
                           <div className="flex items-center gap-3">
                             {!isAdmin && (
@@ -896,6 +916,7 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                                 <tr className="border-b border-white/10 text-slate-400">
                                   <th className={`p-2.5 ${dir === 'rtl' ? 'text-right' : 'text-left'}`}>{isFa ? 'عضو شبکه' : 'Member'}</th>
                                   <th className="p-2.5 text-center">{isFa ? 'شناسه' : 'User ID'}</th>
+                                  <th className="p-2.5 text-center">{isFa ? 'جایگاه محلی' : 'Local Position'}</th>
                                   <th className="p-2.5 text-center">{isFa ? 'رتبه' : 'Rank'}</th>
                                   <th className="p-2.5 text-center">{isFa ? 'سود زیرمجموعه' : 'Member Profit'}</th>
                                   <th className="p-2.5 text-center">{isFa ? 'پورسانت شما' : 'Your Commission'}</th>
@@ -926,6 +947,11 @@ export const TwentyLevelsPage: React.FC<TwentyLevelsPageProps> = ({
                                         </span>
                                       </td>
                                       <td className="p-2.5 text-center font-mono text-slate-400">{m.id}</td>
+                                      <td className="p-2.5 text-center">
+                                        <span className="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-200 font-mono text-[10px] font-bold">
+                                          {localPositionLabel}
+                                        </span>
+                                      </td>
                                       <td className="p-2.5 text-center font-medium text-blue-300">{m.rank}</td>
                                       <td className="p-2.5 text-center font-mono text-slate-200">{(m.volumeUsdt || 0).toFixed(2)} USDT</td>
                                       <td className={`p-2.5 text-center font-mono font-bold ${isLocked ? 'text-amber-400' : 'text-emerald-400'}`}>

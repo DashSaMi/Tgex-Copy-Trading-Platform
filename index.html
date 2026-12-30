@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="fa" dir="rtl" class="dark">
+<html lang="fa" dir="rtl" class="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -10,13 +10,17 @@
     <meta name="description" content="آکادمی تیجکس (Tgex Academy): اکوسیستم آموزش رتبه‌محور، کپی تریدینگ غیرحضانتی، تحلیل بازار، پنل کاربری یکپارچه و چشم‌انداز Web3 و هوش مصنوعی." />
     <meta name="keywords" content="آکادمی تیجکس, Tgex Academy, آموزش کپی تریدینگ, کپی تریدینگ غیرحضانتی, کمیسیون ۲۰ لایه, کمیسیون 20 لایه, پنل کاربری, اکوسیستم Web3, هوش مصنوعی, تحلیل اخبار بازار, مدیریت ریسک, آموزش ترید, اخبار ارز دیجیتال" />
     <meta name="robots" content="index, follow, max-image-preview:large" />
-    <link rel="canonical" href="https://tgex.online/" />
+    <link rel="canonical" href="https://tgex.online/?lang=fa" />
+    <link rel="alternate" hreflang="fa" href="https://tgex.online/?lang=fa" />
+    <link rel="alternate" hreflang="en" href="https://tgex.online/?lang=en" />
+    <link rel="alternate" hreflang="x-default" href="https://tgex.online/?lang=en" />
     <meta property="og:site_name" content="آکادمی تیجکس (Tgex Academy)" />
     <meta property="og:title" content="آکادمی تیجکس (Tgex Academy) — اکوسیستم آموزش، فناوری مالی و Web3" />
     <meta property="og:description" content="از آکادمی و کپی تریدینگ غیرحضانتی تا پنل کاربری یکپارچه؛ با شفافیت کامل درباره وضعیت خدمات و نقشه راه Web3 و هوش مصنوعی." />
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://tgex.online/" />
+    <meta property="og:url" content="https://tgex.online/?lang=fa" />
     <meta property="og:locale" content="fa_IR" />
+    <meta property="og:locale:alternate" content="en_US" />
     <meta property="og:image" content="https://tgex.online/og-default.png" />
     <meta property="og:image:alt" content="آکادمی تیجکس Tgex Academy" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -34,31 +38,59 @@
       (function () {
         var root = document.documentElement;
 
-        // ---- Theme: dark by default for every first-time visitor --------------
-        // Only an explicit user choice of "light" switches to light mode.
+        // ---- Theme: light by default for every first-time visitor -------------
+        // Only an explicit user choice of "dark" switches to dark mode.
         try {
           var savedTheme = localStorage.getItem('tgex_theme');
-          var theme = savedTheme === 'light' ? 'light' : 'dark';
+          var theme = savedTheme === 'dark' ? 'dark' : 'light';
           root.classList.toggle('dark', theme === 'dark');
           root.classList.toggle('light', theme === 'light');
           root.style.colorScheme = theme;
           root.setAttribute('data-theme', theme);
         } catch (e) {}
 
-        // ---- Language: geo-based (Iran -> Persian, otherwise English) --------
-        // Uses the IANA timezone (offline, no network) plus the browser locale as
-        // a fallback signal. A previously chosen language always wins.
+        // ---- Language priority: saved > ?lang= > browser > timezone > en ----
+        // This must stay identical to src/context/languageDetection.ts so the
+        // first paint never flashes a different language before React mounts.
         try {
-          var savedLang = localStorage.getItem('tgex_preferred_language');
-          var lang = savedLang === 'en' || savedLang === 'fa' ? savedLang : null;
+          var normalizeLang = function (value) {
+            var v = String(value || '').trim().toLowerCase();
+            if (!v) return null;
+            if (v === 'fa' || v.indexOf('fa-') === 0 || v.indexOf('fa_') === 0 || v === 'persian' || v === 'farsi') return 'fa';
+            if (v === 'en' || v.indexOf('en-') === 0 || v.indexOf('en_') === 0 || v === 'english') return 'en';
+            return null;
+          };
+          var savedLang = null;
+          try {
+            savedLang = localStorage.getItem('tgex_preferred_language');
+          } catch (e) {}
+          var lang = normalizeLang(savedLang);
+          if (!lang) {
+            try {
+              var params = new URLSearchParams(window.location.search || '');
+              lang = normalizeLang(params.get('lang'));
+            } catch (e) {}
+          }
+          if (!lang) {
+            var browserLangs = [];
+            try {
+              if (navigator.languages && navigator.languages.length) {
+                browserLangs = Array.prototype.slice.call(navigator.languages);
+              } else if (navigator.language) {
+                browserLangs = [navigator.language];
+              }
+            } catch (e) {}
+            for (var i = 0; i < browserLangs.length; i++) {
+              var candidate = normalizeLang(browserLangs[i]);
+              if (candidate) { lang = candidate; break; }
+            }
+          }
           if (!lang) {
             var tz = '';
             try {
               tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || '').toLowerCase();
             } catch (e) {}
-            var nav = (navigator.language || '').toLowerCase();
-            var isIran = tz.indexOf('tehran') !== -1 || nav.indexOf('fa') === 0 || nav.indexOf('-ir') !== -1;
-            lang = isIran ? 'fa' : 'en';
+            lang = tz.indexOf('tehran') !== -1 ? 'fa' : 'en';
           }
           root.setAttribute('lang', lang);
           root.setAttribute('dir', lang === 'fa' ? 'rtl' : 'ltr');
@@ -119,12 +151,17 @@
       @keyframes tgex-spin { to { transform: rotate(360deg); } }
       html.light #tgex-boot { background: #f4f7fb !important; color: #475569 !important; }
       html.light #tgex-boot > div:first-child { border-color: rgba(37, 99, 235, 0.2) !important; border-top-color: #2563eb !important; }
+      html.lang-en .boot-fa { display: none !important; }
+      html.lang-fa .boot-en { display: none !important; }
     </style>
     <div id="root">
       <!-- Simple loading indicator shown until React mounts and replaces this node. -->
       <div id="tgex-boot" style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1rem;background:#05070A;color:#94a3b8;font-family:Vazirmatn,'Plus Jakarta Sans',system-ui,sans-serif">
         <div style="width:40px;height:40px;border-radius:9999px;border:3px solid rgba(59,130,246,0.3);border-top-color:#22d3ee;animation:tgex-spin 0.8s linear infinite"></div>
-        <div style="font-size:0.9rem">در حال بارگذاری آکادمی تیجکس…</div>
+        <div style="font-size:0.9rem">
+          <span class="boot-fa">در حال بارگذاری آکادمی تیجکس…</span>
+          <span class="boot-en">Loading Tgex Academy…</span>
+        </div>
       </div>
     </div>
     <noscript>

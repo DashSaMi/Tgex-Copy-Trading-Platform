@@ -30,8 +30,24 @@ const KEY_PREFIX = 'user_notifications_v1_';
 const EVENT = 'tgex_notifications_updated';
 const MAX_PER_USER = 100;
 
+function cleanUserKey(userId: string): string {
+  return String(userId || '').trim().toLowerCase().replace(/^usr_/, '').replace(/^dx-/, '').replace(/^tgex-/, '');
+}
+
 function storageKey(userId: string): string {
-  return KEY_PREFIX + String(userId || '').trim();
+  const clean = cleanUserKey(userId);
+  return KEY_PREFIX + (clean || String(userId || '').trim());
+}
+
+function legacyStorageKeys(userId: string): string[] {
+  const raw = String(userId || '').trim();
+  const clean = cleanUserKey(userId);
+  if (!raw) return [];
+  return Array.from(new Set([
+    KEY_PREFIX + raw,
+    clean ? KEY_PREFIX + `usr_${clean}` : '',
+    clean ? KEY_PREFIX + `dx-${clean}` : ''
+  ].filter(Boolean)));
 }
 
 function emit(): void {
@@ -41,6 +57,11 @@ function emit(): void {
 function readAll(userId: string): UserNotification[] {
   if (!userId) return [];
   const raw = getDoc<UserNotification[]>(storageKey(userId), []);
+  if (Array.isArray(raw) && raw.length > 0) return raw;
+  for (const key of legacyStorageKeys(userId)) {
+    const legacy = getDoc<UserNotification[]>(key, []);
+    if (Array.isArray(legacy) && legacy.length > 0) return legacy;
+  }
   return Array.isArray(raw) ? raw : [];
 }
 

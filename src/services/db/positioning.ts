@@ -162,6 +162,12 @@ export interface PlacementRef {
   placementParentId?: string | null;
   placementOffset?: number | null;
   placementStatus?: string | null;
+  placementDepth?: number | null;
+  globalPosition?: string | null;
+  sponsorId?: string | null;
+  sponsorName?: string | null;
+  email?: string | null;
+  referralCode?: string | null;
   fullName?: string;
   username?: string;
   rank?: string;
@@ -170,6 +176,45 @@ export interface PlacementRef {
 
 function refKey(ref?: string | null): string {
   return String(ref || '').trim().toLowerCase();
+}
+
+/** Canonical identity: case-insensitive, strips legacy `usr_` / `dx-` / `tgex-` prefixes. */
+export function canonicalUserId(ref?: string | null): string {
+  const v = refKey(ref);
+  if (!v || v.includes('@')) return v;
+  return v.replace(/^(?:usr_|dx-|tgex-|tgex academy-)/, '');
+}
+
+/** True when two references point to the same member (handles `DX-` vs `usr_` ids). */
+export function sameUserIdentity(a?: string | null, b?: string | null): boolean {
+  const ka = refKey(a);
+  const kb = refKey(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  return canonicalUserId(ka) === canonicalUserId(kb);
+}
+
+/** Resolve any stored member reference (id / email / username / referral code). */
+export function findUserByRef<T extends PlacementRef>(
+  users: T[],
+  ref?: string | null
+): T | undefined {
+  const query = refKey(ref);
+  if (!query) return undefined;
+  const canon = canonicalUserId(query);
+  for (const u of users || []) {
+    if (!u || !u.id) continue;
+    const id = refKey(u.id);
+    if (id === query) return u;
+    const email = refKey((u as any).email);
+    if (email && email === query) return u;
+    const username = refKey(u.username);
+    if (username && username === query) return u;
+    const referralCode = refKey((u as any).referralCode);
+    if (referralCode && referralCode === query) return u;
+    if (canon && canonicalUserId(id) === canon) return u;
+  }
+  return undefined;
 }
 
 function isVirtualRef(ref?: string | null): boolean {
@@ -189,7 +234,10 @@ function indexUsers<T extends PlacementRef>(users: T[]): Map<string, T> {
 export function findPlacementParent<T extends PlacementRef>(byId: Map<string, T>, child: PlacementRef): T | undefined {
   const ref = child.placementParentId;
   if (!ref || isVirtualRef(ref)) return undefined;
-  const parent = byId.get(refKey(ref));
+  let parent = byId.get(refKey(ref));
+  if (!parent) {
+    parent = findUserByRef(Array.from(byId.values()), ref);
+  }
   if (!parent || refKey(parent.id) === refKey(child.id)) return undefined;
   return parent;
 }
@@ -289,6 +337,253 @@ export function getPlacementChildrenOf<T extends PlacementRef>(
     if (!includePending && !isPlacementActive(u)) return false;
     return refKey(u.placementParentId) === target;
   });
+}
+
+export interface LocalPositionResolution {
+  viewerId: string;
+  targetUserId: string;
+  isRoot: boolean;
+  isInLocalNetwork: boolean;
+  /** Viewer-relative local layer (owner = 0, weighted placement offsets added downline: first placed = 1, offset 2 = 2, ...). */
+  localLevel: number;
+  /** Letter label for the local layer (A = 1, B = 2 ...). Empty for the owner (0) and outside the viewer's network. */
+  localPosition: string;
+  /** Commission matrix level (owner = 0/outside matrix; first placed offset-1 member = 1, offset-2 = 2). */
+  commissionLevel: number;
+  /** Global seat in the whole TGEX Hybrid System (weighted depth from the apex). */
+  globalLevel: number;
+  globalPosition: string;
+  parentId: string;
+}
+
+/**
+ * Single source of truth for viewer-relative positioning.
+ *
+ * Global position is the weighted placement depth from the network apex.
+ * Local position is resolved fresh for every viewer by walking the target's
+ * placement ancestry up to that viewer and summing placement offsets. The
+ * dashboard owner is always 0/20 and sits outside the 20-layer matrix; the
+ * first placed member below the owner is 1/20 (Layer A). It is never persisted
+ * on the target user, so the same member resolves differently on every
+ * viewer's dashboard while their Global position stays unchanged.
+ */
+function hasCompletePlacementAncestry<T extends PlacementRef>(
+  target: T,
+  byId: Map<string, T>
+): boolean {
+  let cur: T | undefined = target;
+  const seen = new Set<string>([refKey(target.id)]);
+  let guard = 0;
+  while (cur && guard < byId.size + 4) {
+    guard++;
+    const ref = cur.placementParentId;
+    if (!ref || isVirtualRef(ref)) return true;
+    const parent = byId.get(refKey(ref)) || findUserByRef(Array.from(byId.values()), ref);
+    if (!parent) return false;
+    const pk = refKey(parent.id);
+    if (seen.has(pk)) return false;
+    seen.add(pk);
+    cur = parent;
+  }
+  return false;
+}
+
+export function resolveLocalPosition<T extends PlacementRef>(
+  viewerId: string,
+  targetId: string,
+  users: T[]
+): LocalPositionResolution | null {
+  const byId = indexUsers(users);
+  const viewer = findUserByRef(users, viewerId) || byId.get(refKey(viewerId));
+  const target = findUserByRef(users, targetId) || byId.get(refKey(targetId));
+  if (!viewer || !target) return null;
+
+  const depths = computePlacementDepths(users);
+  const globalLevel = (() => {
+    const status = String(target.placementStatus || 'ACTIVE').toUpperCase();
+    const rawStored = (target as any).placementDepth;
+    const hasStored = status !== 'PENDING_PLACEMENT'
+      && rawStored !== null
+      && rawStored !== undefined
+      && Number.isFinite(Number(rawStored))
+      && Number(rawStored) >= 0;
+    const stored = hasStored ? Math.floor(Number(rawStored)) : null;
+    const computed = depths.get(target.id) ?? 0;
+    const storedLetter = positionNumberFromLabel((target as any).globalPosition);
+    const completeAncestry = hasCompletePlacementAncestry(target, byId);
+    // Canonical website-wide seat first (never viewer-relative). When the
+    // complete placement chain is available, compute it from the tree itself;
+    // otherwise fall back to the canonical stored depth / global letter.
+    if (completeAncestry && computed > 0) return computed;
+    if (stored !== null && stored > 0) return stored;
+    if (storedLetter > 0) return storedLetter;
+    if (computed > 0) return computed;
+    return stored ?? 0;
+  })();
+  const globalPosition = positionLabelFromNumber(globalLevel);
+
+  let commissionLevel = 0;
+  let isInLocalNetwork = false;
+  let cursor: T | undefined = target;
+  const seen = new Set<string>([refKey(target.id)]);
+  let guard = 0;
+  while (cursor && guard < byId.size + 4) {
+    guard++;
+    if (sameUserIdentity(cursor.id, viewer.id)) {
+      isInLocalNetwork = true;
+      break;
+    }
+    const parent = findPlacementParent(byId, cursor);
+    if (!parent) break;
+    const pk = refKey(parent.id);
+    if (seen.has(pk)) break;
+    seen.add(pk);
+    commissionLevel += placementOffsetOf(cursor);
+    cursor = parent;
+  }
+
+  const isRoot = sameUserIdentity(viewer.id, target.id);
+  if (isRoot) {
+    isInLocalNetwork = true;
+    commissionLevel = 0;
+  }
+  // The network owner sits OUTSIDE the 20-layer matrix at 0/20. The first
+  // placed member below the owner is 1/20 (Layer A); weighted offsets below
+  // the owner map directly to local levels (offset 2 -> 2/20 Layer B, etc.).
+  const localLevel = isInLocalNetwork ? commissionLevel : 0;
+  return {
+    viewerId: viewer.id,
+    targetUserId: target.id,
+    isRoot,
+    isInLocalNetwork,
+    localLevel,
+    localPosition: isInLocalNetwork && localLevel > 0 ? positionLabelFromNumber(localLevel) : '',
+    commissionLevel: isInLocalNetwork ? commissionLevel : 0,
+    globalLevel,
+    globalPosition,
+    parentId: target.placementParentId || ''
+  };
+}
+
+/** Shared owner wording: the owner is outside the matrix, never a 0/20 tier. */
+export function formatLocalOwnerLabel(isFa: boolean = true): string {
+  return isFa ? 'مالک شبکه محلی شخصی' : 'Owner of your personal local network';
+}
+
+/**
+ * Shared UI label: Local Position is always viewer-relative and capped at 20.
+ * Level 0 is the network owner, which sits OUTSIDE the 20-layer matrix; it is
+ * rendered with explicit owner wording instead of a confusing "0/20" label.
+ */
+export function formatLocalPositionLabel(levelNumber: number, _letter?: string | null, isFa: boolean = true): string {
+  const raw = Number(levelNumber);
+  if (!Number.isFinite(raw) || raw < 0) return '';
+  const n = Math.min(Math.floor(raw), 20);
+  if (n === 0) return formatLocalOwnerLabel(isFa);
+  return isFa ? `جایگاه ${n}/20` : `Local Position ${n}/20`;
+}
+
+/** CSS utility tokens that look like letters but must never be parsed as a Global Position. */
+const CSS_TOKEN_LIKE_LETTERS = new Set([
+  'FLEX', 'GRID', 'BLOCK', 'INLINE', 'HIDDEN', 'CONTENTS', 'TABLE', 'NONE',
+  'STATIC', 'FIXED', 'ABSOLUTE', 'RELATIVE', 'VISIBLE', 'INVISIBLE', 'TRUNCATE'
+]);
+
+/** Keeps only a real Excel-style Global Position letter (A..Z, AA..). */
+export function sanitizeGlobalPositionLetter(letter?: string | null): string {
+  const raw = String(letter ?? '').trim().toUpperCase();
+  if (!/^[A-Z]{1,4}$/.test(raw)) return '';
+  if (CSS_TOKEN_LIKE_LETTERS.has(raw)) return '';
+  return raw;
+}
+
+/**
+ * Canonical Global Position code (letter + number, e.g. "C3"). The letter is
+ * always derived from the authoritative numeric seat when present, so raw CSS
+ * class strings or malformed values can never leak into the UI.
+ */
+export function formatGlobalPositionCode(letter?: string | null, number?: number | null): string {
+  const rawNumber = Number(number);
+  const n = Number.isFinite(rawNumber) && rawNumber > 0
+    ? Math.floor(rawNumber)
+    : positionNumberFromLabel(sanitizeGlobalPositionLetter(letter));
+  if (n <= 0) return '';
+  return `${positionLabelFromNumber(n)}${n}`;
+}
+
+/** Shared UI label: Global Position is website-wide, uncapped, e.g. جایگاه سراسری: C3. */
+export function formatGlobalPositionLabel(letter?: string | null, number?: number | null, isFa: boolean = true): string {
+  const code = formatGlobalPositionCode(letter, number);
+  if (!code) return '';
+  return isFa ? `جایگاه سراسری: ${code}` : `Global Position: ${code}`;
+}
+
+export type ReferralStatus = 'owner' | 'direct' | 'indirect' | 'unknown';
+
+export interface ReferralAttribution {
+  viewerId: string;
+  targetUserId: string;
+  status: ReferralStatus;
+  /** Actual recorded referrer resolved from the target's sponsorId. */
+  referrerId: string;
+  referrerUsername: string;
+  referrerName: string;
+  sponsorId: string;
+}
+
+/**
+ * Viewer-relative referral attribution, kept strictly separate from both
+ * Global and Local positioning. Direct means the viewer IS the target's
+ * recorded sponsor/referrer; Indirect means the target is in the viewer's
+ * placement network but was referred by someone else; missing attribution is
+ * Unknown (never silently downgraded to Indirect).
+ */
+export function resolveReferralAttribution<T extends PlacementRef>(
+  viewerId: string,
+  targetId: string,
+  users: T[]
+): ReferralAttribution | null {
+  const viewer = findUserByRef(users, viewerId);
+  const target = findUserByRef(users, targetId);
+  if (!viewer || !target) return null;
+  const sponsorId = String((target as any).sponsorId || '').trim();
+  const referrer = sponsorId ? findUserByRef(users, sponsorId) : undefined;
+  const base = {
+    viewerId: viewer.id,
+    targetUserId: target.id,
+    referrerId: referrer?.id || '',
+    referrerUsername: referrer?.username || '',
+    referrerName: referrer?.fullName || '',
+    sponsorId
+  };
+  if (sameUserIdentity(viewer.id, target.id)) {
+    return { ...base, status: 'owner' };
+  }
+  if (!sponsorId || !referrer) {
+    return { ...base, status: 'unknown' };
+  }
+  if (sameUserIdentity(viewer.id, referrer.id)) {
+    return { ...base, status: 'direct' };
+  }
+  const byId = indexUsers(users);
+  let cursor: T | undefined = target;
+  const seen = new Set<string>([refKey(target.id)]);
+  let belongsToNetwork = false;
+  let guard = 0;
+  while (cursor && guard < byId.size + 4) {
+    guard++;
+    if (sameUserIdentity(cursor.id, viewer.id)) {
+      belongsToNetwork = true;
+      break;
+    }
+    const parent = findPlacementParent(byId, cursor);
+    if (!parent) break;
+    const pk = refKey(parent.id);
+    if (seen.has(pk)) break;
+    seen.add(pk);
+    cursor = parent;
+  }
+  return { ...base, status: belongsToNetwork ? 'indirect' : 'unknown' };
 }
 
 export interface PlacementTreeValidation {

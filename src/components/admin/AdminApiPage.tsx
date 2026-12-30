@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { PageId } from '../../types';
 import { callexService, CallexStatusResponse } from '../../services/callexService';
-import { databaseService } from '../../services/db/databaseService';
+import { databaseService, hydrateDatabase } from '../../services/db/databaseService';
 import { adminAuthService } from '../../services/adminAuthService';
 import {
   Terminal,
@@ -115,7 +115,8 @@ export const AdminApiPage: React.FC<{ onNavigate?: (page: PageId) => void }> = (
     try {
       const res = await callexService.syncUsersBatch(liveEmails, adminToken);
       if (res.success && Array.isArray(res.results)) {
-        const applied = databaseService.applyBatchCallexSummaries(res.results);
+        await hydrateDatabase();
+        const applied = Number((res as any).applied ?? res.results.filter(r => r.registered).length);
         const registeredCount = res.results.filter(r => r.registered).length;
         await loadGatewayStatus();
         showToast(`بروزرسانی سود ماهانه انجام شد: ${applied} کاربر به‌روزرسانی شد و کمیسیون‌ها بازمحاسبه گردید (${registeredCount} حساب فعال در کلکس).`);

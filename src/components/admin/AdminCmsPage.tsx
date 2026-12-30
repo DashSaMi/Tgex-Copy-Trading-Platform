@@ -292,7 +292,10 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
         entry.labelFa.toLowerCase().includes(q) ||
         entry.labelEn.toLowerCase().includes(q) ||
         entry.title.toLowerCase().includes(q) ||
-        entry.keywords.toLowerCase().includes(q)
+        entry.keywords.toLowerCase().includes(q) ||
+        (entry.titleEn || '').toLowerCase().includes(q) ||
+        (entry.descriptionEn || '').toLowerCase().includes(q) ||
+        (entry.keywordsEn || '').toLowerCase().includes(q)
       );
     });
   }, [seoState.pages, seoFilter, seoSearch]);
@@ -989,6 +992,61 @@ export const AdminCmsPage: React.FC<AdminCmsPageProps> = ({ onNavigate }) => {
                           ))}
                       </div>
                     )}
+                  </div>
+
+                  <div className="pt-4 border-t border-white/10 space-y-4">
+                    <div className="text-xs font-black text-emerald-400 flex items-center gap-2">
+                      <Tag className="w-4 h-4" />
+                      <span>English SEO Metadata (English title, description &amp; keywords)</span>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-xs font-bold text-slate-300">English Meta Title</label>
+                        <span className={`text-[11px] font-mono ${(draftPage.titleEn || '').length > 65 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                          {(draftPage.titleEn || '').length} characters (ideal 30-60)
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={draftPage.titleEn || ''}
+                        onChange={(e) => setDraftPage({ ...draftPage, titleEn: e.target.value })}
+                        placeholder="Tgex Academy | Rank-Based Copy Trading and Education"
+                        className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-bold focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-xs font-bold text-slate-300">English Meta Description</label>
+                        <span className={`text-[11px] font-mono ${(draftPage.descriptionEn || '').length > 165 ? 'text-amber-400' : 'text-emerald-400'}`}>
+                          {(draftPage.descriptionEn || '').length} characters (ideal 120-160)
+                        </span>
+                      </div>
+                      <textarea
+                        rows={3}
+                        dir="ltr"
+                        value={draftPage.descriptionEn || ''}
+                        onChange={(e) => setDraftPage({ ...draftPage, descriptionEn: e.target.value })}
+                        placeholder="Discover Tgex Academy's rank-based local network, transparent 20-level copy-trading structure, market education and risk-aware tools."
+                        className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs leading-relaxed focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                        English Keywords (comma separated)
+                      </label>
+                      <input
+                        type="text"
+                        dir="ltr"
+                        value={draftPage.keywordsEn || ''}
+                        onChange={(e) => setDraftPage({ ...draftPage, keywordsEn: e.target.value })}
+                        placeholder="Tgex Academy, rank-based copy trading, trading education, 20-level network, market analysis"
+                        className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs focus:outline-none focus:border-emerald-500"
+                      />
+                    </div>
                   </div>
                 </div>
 

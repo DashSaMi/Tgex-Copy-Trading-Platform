@@ -60,6 +60,7 @@ export type DashboardTab =
   | 'earnings'
   | 'withdrawals'
   | 'rank'
+  | 'education'
   | 'copy-trading'
   | 'profile'
   | 'security'
@@ -323,9 +324,15 @@ export interface NetworkTreeNode {
   networkProfitUsdt: number;
   sponsorName: string;
   sponsorId: string;
+  sponsorUsername?: string;
+  referralStatus?: 'owner' | 'direct' | 'indirect' | 'unknown';
+  referrerId?: string;
+  referrerUsername?: string;
+  referrerName?: string;
   placementId: string;
   placementSide?: 'left' | 'right' | 'center';
   joinedDate: string;
+  earningsUsdt?: number;
   children?: NetworkTreeNode[];
 }
 
@@ -503,21 +510,30 @@ export type AdminTab =
 
 export interface BlogAuthor {
   name: string;
+  nameEn?: string;
   role: string;
+  roleEn?: string;
   avatar: string;
   bio?: string;
+  bioEn?: string;
 }
 
 export interface BlogSeo {
   metaTitle: string;
   metaDescription: string;
+  metaTitleEn?: string;
+  metaDescriptionEn?: string;
   focusKeyword: string;
   keywords?: string;
+  keywordsEn?: string;
   canonicalUrl?: string;
   ogTitle?: string;
   ogDescription?: string;
+  ogTitleEn?: string;
+  ogDescriptionEn?: string;
   ogImage?: string;
   ogImageAlt?: string;
+  ogImageAltEn?: string;
   twitterCard?: 'summary' | 'summary_large_image';
   noIndex?: boolean;
 }
@@ -573,6 +589,8 @@ export interface AdminKPISummary {
   adminReferralUsageCount: number;
   /** Whether the admin referral code is currently active (default: true). */
   adminReferralActive: boolean;
+  /** Members pending a placement seat (PENDING_PLACEMENT). */
+  pendingPlacementCount: number;
 }
 
 export interface LevelBreakdownItem {
@@ -597,6 +615,11 @@ export interface AdminUserItem {
   sponsorId: string;
   placementName: string;
   placementId: string;
+  placementStatus?: 'PENDING_PLACEMENT' | 'ACTIVE';
+  placementDepth?: number | null;
+  globalPosition?: string;
+  placedBy?: string;
+  placedAt?: string;
   rank: string;
   level: string;
   accountStatus: 'active' | 'suspended' | 'inactive' | 'pending_verification';

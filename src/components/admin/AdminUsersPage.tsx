@@ -7,7 +7,8 @@ import {
   AdminTab
 } from '../../types';
 import { adminService } from '../../services/adminService';
-import { databaseService, formatReferralCode } from '../../services/db/databaseService';
+import { databaseService, formatReferralCode, hydrateDatabase, globalPositionLetterFromNumber, globalPositionNumberFromLetter } from '../../services/db/databaseService';
+import { dbClient } from '../../services/db/dbClient';
 import { callexService } from '../../services/callexService';
 import { adminAuthService } from '../../services/adminAuthService';
 import { rankService } from '../../services/rankService';
@@ -70,6 +71,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
   // Search and Filters
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState<string>('all');
+  const [filterPlacement, setFilterPlacement] = useState<string>('all');
   const [filterRank, setFilterRank] = useState<string>('all');
   const [filterLevel, setFilterLevel] = useState<string>('all');
   const [currentPage, setCurrentPage] = useState<number>(1);
@@ -88,6 +90,8 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
   const [syncingUserId, setSyncingUserId] = useState<string | null>(null);
   const [resolvingPendingId, setResolvingPendingId] = useState<string | null>(null);
   const [rankApprovalBusy, setRankApprovalBusy] = useState<string | null>(null);
+  const [placementDrafts, setPlacementDrafts] = useState<Record<string, { parentId: string; level: number; reason: string }>>({});
+  const [assigningPlacementId, setAssigningPlacementId] = useState<string | null>(null);
 
   useEffect(() => {
     loadUsers();
@@ -123,6 +127,85 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const refreshFromServer = async () => {
+    setIsLoading(true);
+    try {
+      if (adminAuthService.isAuthenticated()) await hydrateDatabase();
+      await loadUsers();
+    } catch (e) {
+      console.error('Failed to refresh users from server', e);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const placementDraftFor = (u: AdminUserItem) =>
+    placementDrafts[u.id] || { parentId: u.sponsorId || '', level: 1, reason: 'admin placement' };
+
+  const handleAssignPlacement = async (u: AdminUserItem) => {
+    const draft = placementDraftFor(u);
+    setAssigningPlacementId(u.id);
+    try {
+      const res = await dbClient.adminAssignPlacement({
+        targetUserId: u.id,
+        parentId: draft.parentId || undefined,
+        level: Number(draft.level) || 1,
+        requestId: `adm_${u.id}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        override: true,
+        reason: draft.reason || 'admin placement'
+      });
+      if (res.ok && res.body?.success) {
+        showToast(`جایگاه ${u.fullName} ثبت شد — عمق جهانی ${res.body.placement?.depth ?? '—'}`);
+        await hydrateDatabase();
+        await loadUsers();
+      } else {
+        showToast(res.body?.message || 'خطا در ثبت جایگاه کاربر.');
+      }
+    } catch {
+      showToast('خطا در ارتباط با سرور برای ثبت جایگاه.');
+    } finally {
+      setAssigningPlacementId(null);
+    }
+  };
+
+  const renderPlacementAssignForm = (u: AdminUserItem) => {
+    const draft = placementDraftFor(u);
+    return (
+      <div className="flex flex-col sm:flex-row sm:items-center gap-2" onClick={(e) => e.stopPropagation()}>
+        <input
+          value={draft.parentId}
+          onChange={(e) => setPlacementDrafts(prev => ({ ...prev, [u.id]: { ...draft, parentId: e.target.value } }))}
+          placeholder="شناسه والد جایگاه (Parent ID)"
+          className="w-full sm:w-44 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-[11px] font-mono text-white placeholder:text-slate-500"
+          dir="ltr"
+        />
+        <input
+          type="number"
+          min={1}
+          value={draft.level}
+          onChange={(e) => setPlacementDrafts(prev => ({ ...prev, [u.id]: { ...draft, level: Math.max(1, Number(e.target.value) || 1) } }))}
+          placeholder="سطح"
+          className="w-20 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-[11px] font-mono text-white"
+          dir="ltr"
+        />
+        <input
+          value={draft.reason}
+          onChange={(e) => setPlacementDrafts(prev => ({ ...prev, [u.id]: { ...draft, reason: e.target.value } }))}
+          placeholder="دلیل / توضیح"
+          className="w-full sm:w-40 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-[11px] text-white placeholder:text-slate-500"
+        />
+        <button
+          type="button"
+          onClick={() => handleAssignPlacement(u)}
+          disabled={assigningPlacementId === u.id}
+          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition disabled:opacity-50 whitespace-nowrap"
+        >
+          {assigningPlacementId === u.id ? 'در حال ثبت…' : 'ثبت جایگاه'}
+        </button>
+      </div>
+    );
   };
 
   const showToast = (msg: string) => {
@@ -189,6 +272,35 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     );
   };
 
+  // Global Position badge straight from the database row (placement_depth /
+  // global_position). A member registered with the admin code sits at depth 1
+  // -> "A · L1"; a pending member has no seat yet.
+  const getGlobalPositionBadge = (u: AdminUserItem) => {
+    const levelStr = (u.level || '').toUpperCase();
+    if (levelStr.includes('ROOT') || levelStr.includes('ریشه')) {
+      return getLevelBadge(u.level);
+    }
+    const isPending = (u.placementStatus || 'ACTIVE') === 'PENDING_PLACEMENT';
+    const depth =
+      u.placementDepth ??
+      (u.globalPosition ? globalPositionNumberFromLetter(u.globalPosition) : 0);
+    if (isPending || !Number.isFinite(depth) || depth < 1) {
+      return (
+        <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30 text-[10px] inline-flex items-center gap-1">
+          <Clock className="w-3 h-3" />
+          <span>در انتظار جایگاه</span>
+        </span>
+      );
+    }
+    const letter = globalPositionLetterFromNumber(depth);
+    return (
+      <span className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 font-bold border border-emerald-500/30 text-[10px] inline-flex items-center gap-1 font-mono" dir="ltr">
+        <Network className="w-3 h-3" />
+        <span>{letter} · L{depth}</span>
+      </span>
+    );
+  };
+
   // Filter and Search logic
   const filteredUsers = users.filter((u) => {
     const q = searchQuery.toLowerCase().trim();
@@ -202,15 +314,18 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     );
 
     const matchesStatus = filterStatus === 'all' || u.accountStatus === filterStatus;
+    const matchesPlacement = filterPlacement === 'all' || (u.placementStatus || 'ACTIVE') === filterPlacement;
     const matchesRank = filterRank === 'all' || u.rank.toLowerCase().includes(filterRank.toLowerCase());
     const matchesLevel = filterLevel === 'all' || u.level.toLowerCase().includes(filterLevel.toLowerCase());
 
-    return matchesSearch && matchesStatus && matchesRank && matchesLevel;
+    return matchesSearch && matchesStatus && matchesPlacement && matchesRank && matchesLevel;
   });
+
+  const pendingPlacementUsers = users.filter(u => (u.placementStatus || 'ACTIVE') === 'PENDING_PLACEMENT');
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [searchQuery, filterStatus, filterRank, filterLevel]);
+  }, [searchQuery, filterStatus, filterPlacement, filterRank, filterLevel]);
 
   const totalPages = Math.max(1, Math.ceil(filteredUsers.length / USERS_PER_PAGE));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -343,13 +458,9 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     try {
       const res = await callexService.fetchUserSummary(u.email);
       if (res.success && res.data) {
-        databaseService.applyCallexSummary(u.email, {
-          total_deposits: res.data.total_deposits,
-          total_copytrade_profit: res.data.total_copytrade_profit,
-          total_balance: res.data.total_balance,
-          registered: res.registered,
-          syncedAt: res.syncedAt
-        });
+        // The server endpoint persists the Callex values to SQL; re-hydrate the
+        // admin snapshot so the table shows the authoritative row.
+        await hydrateDatabase();
         await loadUsers();
         showToast(
           res.registered
@@ -410,7 +521,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
   };
 
   const exportCSV = () => {
-    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Account Mode', 'Callex Deposits', 'Weekly Profit', 'Monthly Profit', 'Copy-Trade Profit (Cumulative)', 'Callex Balance', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Level', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
+    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Account Mode', 'Callex Deposits', 'Weekly Profit', 'Monthly Profit', 'Copy-Trade Profit (Cumulative)', 'Callex Balance', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Global Position', 'Level', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
     const rows = filteredUsers.map(u => [
       u.id,
       `"${u.fullName}"`,
@@ -427,6 +538,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
       `"${u.sponsorName}"`,
       `"${u.placementName}"`,
       `"${u.rank}"`,
+      `"${u.globalPosition || (u.placementStatus === 'PENDING_PLACEMENT' ? 'PENDING' : '')} (L${u.placementDepth ?? '-'})"`,
       `"${u.level}"`,
       u.accountStatus,
       u.networkSize,
@@ -472,7 +584,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
-            onClick={loadUsers}
+            onClick={refreshFromServer}
             className="p-2.5 rounded-xl bg-slate-900 border border-white/10 text-slate-300 hover:text-white hover:border-white/20 transition flex items-center gap-2 text-xs"
           >
             <RefreshCw className="w-4 h-4" />
@@ -514,6 +626,18 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
             <option value="active">فعال (Active)</option>
             <option value="suspended">تعلیق شده (Suspended)</option>
             <option value="inactive">غیرفعال (Inactive)</option>
+            <option value="pending_verification">در انتظار تأیید (Pending)</option>
+          </select>
+
+          {/* Filter: Placement Status */}
+          <select
+            value={filterPlacement}
+            onChange={(e) => setFilterPlacement(e.target.value)}
+            className="px-3 py-2.5 bg-slate-950/80 border border-white/10 rounded-xl text-xs text-slate-300 focus:outline-none focus:border-blue-500"
+          >
+            <option value="all">همه وضعیت‌های جایگاه</option>
+            <option value="PENDING_PLACEMENT">در انتظار تعیین جایگاه</option>
+            <option value="ACTIVE">جایگاه‌گذاری‌شده (Active)</option>
           </select>
 
           {/* Filter: Rank */}
@@ -551,11 +675,12 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
           <span>
             نمایش {displayStart} تا {displayEnd} از {filteredUsers.length} کاربر فیلترشده (کل پایگاه داده: {users.length})
           </span>
-          {(searchQuery || filterStatus !== 'all' || filterRank !== 'all' || filterLevel !== 'all') && (
+          {(searchQuery || filterStatus !== 'all' || filterPlacement !== 'all' || filterRank !== 'all' || filterLevel !== 'all') && (
             <button
               onClick={() => {
                 setSearchQuery('');
                 setFilterStatus('all');
+                setFilterPlacement('all');
                 setFilterRank('all');
                 setFilterLevel('all');
               }}
@@ -566,6 +691,43 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
           )}
         </div>
       </div>
+
+      {/* 1.5 PENDING PLACEMENT MANAGEMENT */}
+      {pendingPlacementUsers.length > 0 && (
+        <div className="p-5 rounded-2xl bg-amber-500/5 border border-amber-500/25 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2 text-amber-300 font-bold text-sm">
+                <Clock className="w-4 h-4" />
+                <span>کاربران در انتظار تعیین جایگاه ({pendingPlacementUsers.length} نفر)</span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                این کاربران ثبت‌نام کرده‌اند اما هنوز اسپانسر یا مدیریت جایگاه آن‌ها را در شبکه تعیین نکرده است. از همین‌جا می‌توانید جایگاه آن‌ها را ثبت کنید.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFilterPlacement('PENDING_PLACEMENT')}
+              className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/30 text-[11px] font-bold transition whitespace-nowrap"
+            >
+              نمایش فقط این کاربران در جدول
+            </button>
+          </div>
+          <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+            {pendingPlacementUsers.map((u) => (
+              <div key={u.id} className="p-3 rounded-xl bg-slate-950/70 border border-white/10 flex flex-col xl:flex-row xl:items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-white truncate">{u.fullName}</div>
+                  <div className="text-[10px] text-slate-400 font-mono truncate" dir="ltr">
+                    {u.id} · {u.email} · sponsor: {u.sponsorId || '—'}
+                  </div>
+                </div>
+                {renderPlacementAssignForm(u)}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 2. USERS TABLE */}
       <div className="rounded-2xl border border-white/10 bg-slate-900/60 overflow-hidden shadow-xl">
@@ -629,17 +791,24 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                         </span>
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        {getLevelBadge(u.level)}
+                        {getGlobalPositionBadge(u)}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                             u.accountStatus === 'active'
                               ? 'bg-emerald-500/10 text-emerald-400'
+                              : u.accountStatus === 'pending_verification'
+                              ? 'bg-amber-500/10 text-amber-300'
                               : 'bg-rose-500/10 text-rose-400'
                           }`}>
-                            {u.accountStatus === 'active' ? 'فعال' : 'تعلیق شده'}
+                            {u.accountStatus === 'active' ? 'فعال' : u.accountStatus === 'pending_verification' ? 'در انتظار تأیید' : 'تعلیق شده'}
                           </span>
+                          {(u.placementStatus || 'ACTIVE') === 'PENDING_PLACEMENT' && (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              در انتظار جایگاه
+                            </span>
+                          )}
                           <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
                             u.accountMode === 'test'
                               ? 'bg-amber-500/15 text-amber-300'
@@ -831,10 +1000,19 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                     {selectedUser.id}
                   </span>
                   <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                    selectedUser.accountStatus === 'active' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'
+                    selectedUser.accountStatus === 'active'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : selectedUser.accountStatus === 'pending_verification'
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-rose-500/20 text-rose-300'
                   }`}>
-                    {selectedUser.accountStatus === 'active' ? 'ACTIVE' : 'SUSPENDED'}
+                    {selectedUser.accountStatus === 'active' ? 'ACTIVE' : selectedUser.accountStatus === 'pending_verification' ? 'PENDING' : 'SUSPENDED'}
                   </span>
+                  {(selectedUser.placementStatus || 'ACTIVE') === 'PENDING_PLACEMENT' && (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                      در انتظار جایگاه
+                    </span>
+                  )}
                 </div>
                 <div className="text-xs text-slate-400 font-mono mt-0.5 flex flex-wrap items-center gap-3">
                   <span>@{selectedUser.username}</span>
@@ -939,11 +1117,14 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
             <div className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 
-                {/* Card 1: Rank & Level */}
+                {/* Card 1: Rank & Global Position */}
                 <div className="p-4 rounded-2xl bg-slate-950/80 border border-white/5 space-y-2">
-                  <div className="text-slate-400 text-xs">رتبه و سطح ماتریس:</div>
+                  <div className="text-slate-400 text-xs">رتبه و جایگاه سراسری:</div>
                   <div className="font-bold text-white text-sm">{selectedUser.rank}</div>
-                  <div className="text-xs font-mono text-blue-400">{selectedUser.level}</div>
+                  <div className="text-xs font-mono text-blue-400 flex items-center gap-2 flex-wrap">
+                    {getGlobalPositionBadge(selectedUser)}
+                    {selectedUser.level && <span className="text-slate-300">{selectedUser.level}</span>}
+                  </div>
                 </div>
 
                 {/* Card 2: Network & Direct */}
@@ -1013,6 +1194,31 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                   <div className="text-slate-400 font-bold">کد دعوت کاربر:</div>
                   <div className="text-emerald-400 font-mono text-sm font-bold">{formatReferralCode(selectedUser.referralCode || selectedUser.id)}</div>
                 </div>
+              </div>
+
+              {/* Placement status / pending placement management */}
+              <div className="p-5 rounded-2xl bg-slate-950 border border-white/5 space-y-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="text-slate-400 font-bold">وضعیت جایگاه‌گذاری در شبکه (Placement):</div>
+                    {(selectedUser.placementStatus || 'ACTIVE') === 'PENDING_PLACEMENT' ? (
+                      <div className="text-amber-300 font-bold mt-1">این کاربر در انتظار تعیین جایگاه توسط اسپانسر یا مدیریت است.</div>
+                    ) : (
+                      <div className="text-white font-mono text-sm mt-1">
+                        {selectedUser.placementName || '—'} ({selectedUser.placementId || '—'})
+                        {selectedUser.placementDepth !== null && selectedUser.placementDepth !== undefined && (
+                          <span className="text-slate-400 text-[11px] mr-2">عمق جهانی: {selectedUser.placementDepth}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {(selectedUser.placementStatus || 'ACTIVE') === 'PENDING_PLACEMENT' && (
+                    <span className="px-2 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                      PENDING_PLACEMENT
+                    </span>
+                  )}
+                </div>
+                {(selectedUser.placementStatus || 'ACTIVE') === 'PENDING_PLACEMENT' && renderPlacementAssignForm(selectedUser)}
               </div>
 
               {/* ماده ۱۸ — held-out cross-month Callex delta decision */}

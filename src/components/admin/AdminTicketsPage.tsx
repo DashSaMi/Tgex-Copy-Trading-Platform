@@ -54,6 +54,7 @@ export const AdminTicketsPage: React.FC = () => {
 
   useEffect(() => {
     fetchTickets();
+    void ticketService.refreshTickets();
     
     // Listen for database updates to sync admin views immediately
     window.addEventListener('tgex_support_tickets_updated', fetchTickets);
@@ -64,12 +65,12 @@ export const AdminTicketsPage: React.FC = () => {
     };
   }, [selectedTicket?.id]);
 
-  const handleSendReply = (e: React.FormEvent) => {
+  const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTicket || !replyText.trim()) return;
 
     // "after each chat it form admin it make pending chat as readed and aswer"
-    ticketService.addMessage(
+    await ticketService.addMessage(
       selectedTicket.id,
       'admin',
       'پشتیبان سیستم',
@@ -80,10 +81,10 @@ export const AdminTicketsPage: React.FC = () => {
     fetchTickets();
   };
 
-  const handleEndChat = () => {
+  const handleEndChat = async () => {
     if (!selectedTicket) return;
     if (window.confirm('آیا از بستن و خاتمه دادن به این گفتگوی پشتیبانی اطمینان دارید؟')) {
-      ticketService.endTicket(selectedTicket.id);
+      await ticketService.endTicket(selectedTicket.id);
       fetchTickets();
     }
   };

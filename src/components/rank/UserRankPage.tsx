@@ -77,7 +77,9 @@ export const UserRankPage: React.FC<UserRankPageProps> = ({ user, onUserUpdate }
   };
 
   useEffect(() => {
-    loadData();
+    void rankService.loadRanksFromServer().finally(() => {
+      void loadData();
+    });
   }, [user]);
 
   const showFeedback = (type: 'error' | 'info' | 'success', text: string) => {

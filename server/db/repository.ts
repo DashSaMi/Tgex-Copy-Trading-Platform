@@ -4,7 +4,7 @@
 // so UI components do not change.
 // ============================================================
 import crypto from 'crypto';
-import { getDb, getLevelIndexFromLevelString } from './database';
+import { getDb, getLevelIndexFromLevelString, backfillPlacementData } from './database';
 import { LEVEL_COMMISSION_RATES } from '../../src/services/db/databaseService';
 import {
   computeUserNetwork,
@@ -37,6 +37,9 @@ import {
   computePlacementDepths,
   getPlacementAncestors,
   placementOffsetOf,
+  resolveLocalPosition,
+  resolveReferralAttribution,
+  findUserByRef,
   isPlacementActive,
   positionLabelFromNumber,
   matrixPolicyFromSettings,
@@ -120,8 +123,27 @@ export { computePeriodProfit };
 // ------------------------------------------------------------
 // Users
 // ------------------------------------------------------------
+function deletedKeySet(): Set<string> {
+  return new Set(getDeletedKeys().map(k => String(k || '').toLowerCase().trim()).filter(Boolean));
+}
+
+function userMatchesDeletedKeys(user: { id?: string; email?: string }, deleted: Set<string>): boolean {
+  if (deleted.size === 0) return false;
+  const id = String(user.id || '').toLowerCase().trim();
+  const email = String(user.email || '').toLowerCase().trim();
+  const clean = cleanKey(id);
+  const candidates = [id, email, clean];
+  if (clean) {
+    candidates.push(`dx-${clean}`, `usr_${clean}`, `tgex-${clean}`);
+  }
+  return candidates.some(k => k && deleted.has(k));
+}
+
 export function getAllUsers(): DbUser[] {
-  return (getDb().prepare('SELECT * FROM users').all() as any[]).map(rowToUser);
+  const deleted = deletedKeySet();
+  return (getDb().prepare('SELECT * FROM users').all() as any[])
+    .map(rowToUser)
+    .filter(u => !userMatchesDeletedKeys(u, deleted));
 }
 
 export function getUserById(idOrEmail: string): DbUser | null {
@@ -129,7 +151,9 @@ export function getUserById(idOrEmail: string): DbUser | null {
   const row = getDb()
     .prepare('SELECT * FROM users WHERE id = ? OR lower(email) = lower(?) LIMIT 1')
     .get(idOrEmail, idOrEmail) as any;
-  return row ? rowToUser(row) : null;
+  if (!row) return null;
+  const user = rowToUser(row);
+  return userMatchesDeletedKeys(user, deletedKeySet()) ? null : user;
 }
 
 export function getUserByEmail(email: string): DbUser | null {
@@ -137,7 +161,19 @@ export function getUserByEmail(email: string): DbUser | null {
   const row = getDb()
     .prepare('SELECT * FROM users WHERE lower(email) = lower(?) LIMIT 1')
     .get(email.trim()) as any;
-  return row ? rowToUser(row) : null;
+  if (!row) return null;
+  const user = rowToUser(row);
+  return userMatchesDeletedKeys(user, deletedKeySet()) ? null : user;
+}
+
+export function getUserByUsername(username: string): DbUser | null {
+  if (!username) return null;
+  const row = getDb()
+    .prepare('SELECT * FROM users WHERE lower(username) = lower(?) LIMIT 1')
+    .get(String(username).trim()) as any;
+  if (!row) return null;
+  const user = rowToUser(row);
+  return userMatchesDeletedKeys(user, deletedKeySet()) ? null : user;
 }
 
 /* ------------------------------------------------------------
@@ -452,7 +488,7 @@ export function upsertUser(
     placement_offset: resolvedPlacementOffset,
     placement_depth: resolvedPlacementDepth,
     placed_by: resolvedPlacedBy,
-    placed_at: resolvedPlacedAt,
+    placed_at: resolvedPlacedAt || null,
     rank_name: serverField('rank', 'Starter'),
     level: serverField('level', ''),
     level_letter: clientWrite ? (existing?.levelLetter ?? letter) : letter,
@@ -473,7 +509,7 @@ export function upsertUser(
     callex_deposits_usdt: serverField('callexDepositsUsdt', 0),
     callex_copy_profit_usdt: serverField('callexCopyProfitUsdt', 0),
     callex_total_balance_usdt: serverField('callexTotalBalanceUsdt', 0),
-    callex_synced_at: serverField('callexSyncedAt', undefined) ?? null,
+    callex_synced_at: serverField('callexSyncedAt', undefined) || null,
     callex_registered: serverField('callexRegistered', false) ? 1 : 0,
     callex_cumulative_profit_usdt: serverField('callexCumulativeProfitUsdt', 0),
     callex_week_profit_usdt: serverField('callexWeekProfitUsdt', 0),
@@ -483,8 +519,8 @@ export function upsertUser(
     callex_weekly_profit_usdt: serverField('callexWeeklyProfitUsdt', 0),
     callex_sync_status: serverField('callexSyncStatus', null) ?? null,
     callex_pending_review_profit_usdt: serverField('callexPendingReviewProfitUsdt', 0),
-    registration_date: user.registrationDate ?? existing?.registrationDate ?? new Date().toISOString(),
-    last_login: user.lastLogin ?? existing?.lastLogin ?? ''
+    registration_date: user.registrationDate || existing?.registrationDate || new Date().toISOString(),
+    last_login: user.lastLogin || existing?.lastLogin || null
   };
 
   db.prepare(
@@ -588,11 +624,45 @@ export function bulkUpsertUsers(users: any[], options: UpsertUserOptions = {}): 
 
 export function markUserDeleted(keys: string[]): void {
   const db = getDb();
+  const clean = Array.from(new Set(keys.filter(Boolean).map(k => String(k).toLowerCase().trim())));
   const insert = db.prepare('INSERT OR IGNORE INTO deleted_users (user_key) VALUES (?)');
   const tx = db.transaction(() => {
-    for (const k of keys.filter(Boolean)) insert.run(k.toLowerCase().trim());
+    for (const k of clean) insert.run(k);
+    const deleted = new Set(clean);
+    const rows = db.prepare('SELECT id, email, sponsor_id, sponsor_name, placement_parent_id, placement_name FROM users').all() as Array<{
+      id: string; email: string; sponsor_id?: string; sponsor_name?: string; placement_parent_id?: string; placement_name?: string;
+    }>;
+    for (const row of rows) {
+      if (!userMatchesDeletedKeys(row, deleted)) continue;
+      const fallbackSponsorId = row.sponsor_id && row.sponsor_id !== row.id ? row.sponsor_id : APEX_ROOT_USER_ID;
+      const fallbackSponsorName = row.sponsor_name || 'Tgex Academy-ROOT';
+      const fallbackPlacementId = row.placement_parent_id && row.placement_parent_id !== row.id ? row.placement_parent_id : fallbackSponsorId;
+      const fallbackPlacementName = row.placement_name || fallbackSponsorName;
+      // Reparent direct children so the hybrid tree stays connected after deletion.
+      db.prepare(
+        `UPDATE users SET sponsor_id = ?, sponsor_name = ?, updated_at = datetime('now')
+         WHERE lower(sponsor_id) = lower(?) OR lower(sponsor_id) = lower(?)`
+      ).run(fallbackSponsorId, fallbackSponsorName, row.id, row.email || '');
+      db.prepare(
+        `UPDATE users SET placement_parent_id = ?, placement_name = ?, updated_at = datetime('now')
+         WHERE lower(placement_parent_id) = lower(?) OR lower(placement_parent_id) = lower(?)`
+      ).run(fallbackPlacementId, fallbackPlacementName, row.id, row.email || '');
+      db.prepare('DELETE FROM users WHERE id = ?').run(row.id);
+      db.prepare('DELETE FROM user_credentials WHERE user_id = ? OR lower(email) = lower(?)').run(row.id, row.email || '');
+      db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(row.id);
+      db.prepare('DELETE FROM user_rank_overrides WHERE lower(user_key) = lower(?) OR lower(user_key) = lower(?)').run(row.id, row.email || '');
+      db.prepare('DELETE FROM documents WHERE doc_key IN (?, ?)').run(
+        `user_notifications_v1_${row.id}`,
+        `user_notifications_v1_${row.email || ''}`
+      );
+    }
   });
   tx();
+  try {
+    backfillPlacementData(db);
+  } catch {
+    // Derived placement data will be rebuilt on the next boot if needed.
+  }
 }
 
 export function getDeletedKeys(): string[] {
@@ -918,6 +988,21 @@ export function getRelative20LevelsForUser(rootUserId: string): Relative20Levels
     return { levels: [], dashboardCards: [], totalDownlineCount: 0, activeDownlineCount: 0, totalProfitUsdt: 0, totalCommissionUsdt: 0 };
   }
   return computeUserNetwork(rootUser, users, buildEngineConfig(users));
+}
+
+/** Viewer-relative Local Position + independent Global Position + referral attribution. */
+export function getLocalPositionForViewer(viewerId: string, targetId: string) {
+  const users = getAllUsers();
+  const local = resolveLocalPosition(viewerId, targetId, users);
+  if (!local) return null;
+  const referral = resolveReferralAttribution(viewerId, targetId, users);
+  return {
+    ...local,
+    referralStatus: referral?.status || 'unknown',
+    referrerId: referral?.referrerId || '',
+    referrerUsername: referral?.referrerUsername || '',
+    referrerName: referral?.referrerName || ''
+  };
 }
 
 export interface RecalculateResult {
@@ -1798,7 +1883,7 @@ export function upsertWithdrawal(w: WithdrawalRow): WithdrawalRow {
     reviewed_at_persian: w.reviewedAtPersian ?? null,
     tx_hash: w.txHash ?? null,
     hidden_by_admin: w.hiddenByAdmin ? 1 : 0,
-    hidden_at_iso: w.hiddenAtIso ?? null
+    hidden_at_iso: w.hiddenAtIso || null
   });
   return listWithdrawals().find(x => x.id === w.id)!;
 }
@@ -1839,6 +1924,8 @@ export const PUBLIC_DOCUMENT_KEYS = new Set([
   'blog_visitor_id',
   'tgex_seo_manager_v1',
   'tgex_cms_content',
+  'cms_data_v2',
+  'admin_referral_code_setting',
   'placement_migration_report'
 ]);
 
@@ -1894,13 +1981,49 @@ export function getWithdrawalsForUser(userId: string, userEmail?: string): Withd
  * members' private rows, documents, rank overrides or withdrawal requests.
  */
 export function getSnapshotForUser(user: DbUser) {
+  const documents = getPublicDocuments();
+  const allDocs = getAllDocuments();
+  const clean = cleanKey(user.id);
+  const idVariants = Array.from(new Set([
+    user.id,
+    user.email,
+    clean,
+    clean ? `dx-${clean}` : '',
+    clean ? `usr_${clean}` : ''
+  ].filter(Boolean).map(k => String(k).toLowerCase())));
+  // Own notification feed + own ad-board cache (documents keyed per user id/email).
+  // Match suffixes case-insensitively so DX-/usr_/email variants all resolve.
+  for (const key of Object.keys(allDocs)) {
+    const lowerKey = key.toLowerCase();
+    for (const prefix of ['user_notifications_v1_', 'user_board_']) {
+      if (lowerKey.startsWith(prefix) && idVariants.includes(lowerKey.slice(prefix.length))) {
+        documents[key] = allDocs[key];
+      }
+    }
+  }
+  // Own rank-management approvals only (never other members' records).
+  const approvalsRaw = allDocs[RANK_APPROVALS_DOC_KEY];
+  if (approvalsRaw && Array.isArray((approvalsRaw as any).records)) {
+    documents[RANK_APPROVALS_DOC_KEY] = {
+      records: ((approvalsRaw as any).records as any[]).filter(r =>
+        idVariants.includes(String(r?.userKey || r?.userId || r?.userEmail || '').toLowerCase())
+      )
+    };
+  }
+  // Own rank override only.
+  const overrides = getRankOverrides();
+  const ownOverride: Record<string, string> = {};
+  for (const k of idVariants) {
+    if (overrides[k]) ownOverride[k] = overrides[k];
+  }
   return {
     users: [user],
+    networkUsers: getNetworkUsersForUser(user),
     withdrawals: getWithdrawalsForUser(user.id, user.email),
     commissionLevels: getCommissionLevels(),
     deletedKeys: [],
-    rankOverrides: {},
-    documents: getPublicDocuments(),
+    rankOverrides: ownOverride,
+    documents,
     matrixPolicy: getMatrixPolicy(),
     positioningRules: [],
     commissionPeriods: listCommissionPeriods(),
@@ -1940,6 +2063,9 @@ function rowToEducation(row: any): EducationContentRow {
     id: row.id,
     title: row.title,
     description: row.description || '',
+    titleEn: row.title_en || '',
+    descriptionEn: row.description_en || '',
+    coverImage: row.cover_image || '',
     type: row.type === 'pdf' ? 'pdf' : 'video',
     source: row.source === 'upload' ? 'upload' : 'link',
     url: row.url,
@@ -1975,16 +2101,20 @@ export function listEducationForRank(rankId: string): EducationContentRow[] {
 export function upsertEducationContent(item: EducationContentRow): EducationContentRow {
   const now = new Date().toISOString();
   getDb().prepare(
-    `INSERT INTO education_content (id, title, description, type, source, url, rank_ids, sort_order, created_at, updated_at)
-     VALUES (@id, @title, @description, @type, @source, @url, @rank_ids, @sort_order, @created_at, @updated_at)
+    `INSERT INTO education_content (id, title, description, title_en, description_en, cover_image, type, source, url, rank_ids, sort_order, created_at, updated_at)
+     VALUES (@id, @title, @description, @title_en, @description_en, @cover_image, @type, @source, @url, @rank_ids, @sort_order, @created_at, @updated_at)
      ON CONFLICT(id) DO UPDATE SET
-      title=excluded.title, description=excluded.description, type=excluded.type,
+      title=excluded.title, description=excluded.description, title_en=excluded.title_en,
+      description_en=excluded.description_en, cover_image=excluded.cover_image, type=excluded.type,
       source=excluded.source, url=excluded.url, rank_ids=excluded.rank_ids,
       sort_order=excluded.sort_order, updated_at=excluded.updated_at`
   ).run({
     id: item.id,
     title: item.title,
     description: item.description || '',
+    title_en: item.titleEn || '',
+    description_en: item.descriptionEn || '',
+    cover_image: item.coverImage || '',
     type: item.type,
     source: item.source,
     url: item.url,
@@ -2002,3 +2132,588 @@ export function deleteEducationContent(id: string): boolean {
 }
 
 export { LEADERSHIP_POOL_BONUS_PERCENT };
+
+// ============================================================
+// Admin user management (profile / status) — server-authoritative
+// ============================================================
+export function updateUserByAdmin(
+  idOrEmail: string,
+  patch: {
+    fullName?: string;
+    phone?: string;
+    country?: string;
+    email?: string;
+    username?: string;
+    rank?: string;
+    level?: string;
+    accountStatus?: string;
+    walletAddress?: string;
+    twoFactorEnabled?: boolean;
+    kycStatus?: string;
+    kycRejectionReason?: string;
+  }
+): DbUser | null {
+  const existing = getUserById(idOrEmail);
+  if (!existing) return null;
+  const db = getDb();
+  const sets: string[] = [];
+  const params: any[] = [];
+  const add = (col: string, value: any) => { sets.push(`${col} = ?`); params.push(value); };
+
+  if (typeof patch.fullName === 'string') add('full_name', patch.fullName.trim());
+  if (typeof patch.phone === 'string') add('phone', patch.phone.trim());
+  if (typeof patch.country === 'string') add('country', patch.country.trim());
+  if (typeof patch.email === 'string' && patch.email.trim()) add('email', patch.email.trim().toLowerCase());
+  if (typeof patch.username === 'string' && patch.username.trim()) add('username', patch.username.trim());
+  if (typeof patch.rank === 'string' && patch.rank.trim()) add('rank_name', patch.rank.trim());
+  if (typeof patch.level === 'string') {
+    add('level', patch.level);
+    const levelNumber = getLevelIndexFromLevelString(patch.level);
+    if (levelNumber > 0) {
+      const letter = LEVEL_COMMISSION_RATES.find(l => l.levelNumber === levelNumber)?.letter || existing.levelLetter || null;
+      add('level_number', levelNumber);
+      add('level_letter', letter);
+      add('global_position', letter);
+    }
+  }
+  if (typeof patch.accountStatus === 'string' && ['active', 'suspended', 'pending'].includes(patch.accountStatus)) {
+    add('account_status', patch.accountStatus);
+  }
+  if (typeof patch.walletAddress === 'string') add('wallet_address', patch.walletAddress.trim());
+  if (typeof patch.twoFactorEnabled === 'boolean') add('two_factor_enabled', patch.twoFactorEnabled ? 1 : 0);
+  if (typeof patch.kycStatus === 'string') add('kyc_status', patch.kycStatus);
+  if (typeof patch.kycRejectionReason === 'string') add('kyc_rejection_reason', patch.kycRejectionReason);
+
+  if (sets.length === 0) return existing;
+  db.prepare(`UPDATE users SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...params, existing.id);
+  if (patch.accountStatus === 'suspended') {
+    db.prepare('DELETE FROM auth_sessions WHERE user_id = ?').run(existing.id);
+  }
+  return getUserById(existing.id);
+}
+
+export function updateOwnProfile(
+  userId: string,
+  patch: {
+    fullName?: string;
+    phone?: string;
+    country?: string;
+    walletAddress?: string;
+    twoFactorEnabled?: boolean;
+  }
+): DbUser | null {
+  const existing = getUserById(userId);
+  if (!existing) return null;
+  const sets: string[] = [];
+  const params: any[] = [];
+  const add = (col: string, value: any) => { sets.push(`${col} = ?`); params.push(value); };
+  if (typeof patch.fullName === 'string') add('full_name', patch.fullName.trim());
+  if (typeof patch.phone === 'string') add('phone', patch.phone.trim());
+  if (typeof patch.country === 'string') add('country', patch.country.trim());
+  if (typeof patch.walletAddress === 'string') add('wallet_address', patch.walletAddress.trim());
+  if (typeof patch.twoFactorEnabled === 'boolean') add('two_factor_enabled', patch.twoFactorEnabled ? 1 : 0);
+  if (sets.length === 0) return existing;
+  getDb().prepare(`UPDATE users SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...params, existing.id);
+  return getUserById(existing.id);
+}
+
+// ============================================================
+// User-scoped network roster (own downline + upline + parents)
+// Returned inside the scoped snapshot so the member dashboard can render
+// their own tree without exposing the whole users table.
+// ============================================================
+export function getNetworkUsersForUser(user: DbUser): DbUser[] {
+  const all = getAllUsers();
+  const byId = new Map(all.map(u => [u.id.toLowerCase(), u]));
+  const byEmail = new Map(all.map(u => [u.email.toLowerCase(), u]));
+  const byClean = new Map<string, DbUser>();
+  for (const u of all) {
+    const c = cleanKey(u.id);
+    if (c) byClean.set(c, u);
+  }
+  const resolve = (ref?: string): DbUser | undefined => {
+    if (!ref) return undefined;
+    const lower = ref.toLowerCase().trim();
+    return byId.get(lower) || byEmail.get(lower) || byClean.get(cleanKey(ref)) || findUserByRef(all, ref);
+  };
+
+  const included = new Map<string, DbUser>();
+  const add = (u?: DbUser | null) => { if (u) included.set(u.id, u); };
+  add(user);
+
+  // Downline by placement and by sponsor (both relationships are shown in the UI).
+  const queue: DbUser[] = [user];
+  const visited = new Set<string>([user.id]);
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const curLower = cur.id.toLowerCase();
+    const curClean = cleanKey(cur.id);
+    for (const candidate of all) {
+      if (visited.has(candidate.id)) continue;
+      const p = (candidate.placementParentId || '').toLowerCase();
+      const s = (candidate.sponsorId || '').toLowerCase();
+      const pClean = cleanKey(candidate.placementParentId || '');
+      const sClean = cleanKey(candidate.sponsorId || '');
+      const isChild =
+        p === curLower || s === curLower ||
+        (curClean.length > 3 && (pClean === curClean || sClean === curClean));
+      if (isChild) {
+        visited.add(candidate.id);
+        add(candidate);
+        queue.push(candidate);
+      }
+    }
+  }
+
+  // Full upline ancestry (sponsor + placement chains all the way to the apex).
+  // Global Position depends on this chain, so every ancestor must be present in
+  // the member snapshot even when the viewer is deep in the tree.
+  const upQueue: DbUser[] = [user];
+  const upVisited = new Set<string>([user.id.toLowerCase()]);
+  while (upQueue.length > 0) {
+    const cur = upQueue.shift()!;
+    for (const ref of [cur.sponsorId, cur.placementParentId]) {
+      const parent = resolve(ref);
+      if (!parent) continue;
+      const key = parent.id.toLowerCase();
+      if (upVisited.has(key)) continue;
+      upVisited.add(key);
+      add(parent);
+      upQueue.push(parent);
+    }
+  }
+
+  return Array.from(included.values());
+}
+
+// ============================================================
+// Public content (unauthenticated boot) — public documents only.
+// ============================================================
+export function getPublicContent() {
+  return {
+    documents: getPublicDocuments(),
+    commissionLevels: getCommissionLevels(),
+    matrixPolicy: getMatrixPolicy(),
+    updatedAt: new Date().toISOString()
+  };
+}
+
+// ============================================================
+// Commission level rate editing (admin)
+// ============================================================
+export function updateCommissionLevel(levelNumber: number, ratePercent: number): CommissionLevelRow | null {
+  const n = Math.floor(Number(levelNumber));
+  const r = Number(ratePercent);
+  if (!Number.isFinite(n) || n < 1 || n > 20) throw new Error('Invalid commission level number');
+  if (!Number.isFinite(r) || r < 0 || r > 100) throw new Error('Invalid commission rate');
+  getDb().prepare('UPDATE commission_levels SET rate_percent = ? WHERE level_number = ?').run(r, n);
+  return getCommissionLevels().find(l => l.levelNumber === n) || null;
+}
+
+// ============================================================
+// Support tickets (SQL tables: support_tickets + ticket_messages)
+// ============================================================
+export interface SupportTicketMessageRow {
+  id: string;
+  sender: 'user' | 'admin';
+  senderName: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface SupportTicketRow {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userFullName: string;
+  category: string;
+  description: string;
+  imageUrl?: string;
+  createdAt: string;
+  updatedAt: string;
+  status: 'pending' | 'read_and_answered' | 'ended';
+  ratingPoints?: number;
+  messages: SupportTicketMessageRow[];
+}
+
+function rowToTicketMessage(r: any): SupportTicketMessageRow {
+  return {
+    id: r.id,
+    sender: r.sender === 'admin' ? 'admin' : 'user',
+    senderName: r.sender_name || '',
+    message: r.message || '',
+    createdAt: r.created_at || ''
+  };
+}
+
+function rowToTicket(r: any, messages: SupportTicketMessageRow[]): SupportTicketRow {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    userEmail: r.user_email || '',
+    userFullName: r.user_full_name || '',
+    category: r.category || '',
+    description: r.description || '',
+    imageUrl: r.image_url || undefined,
+    createdAt: r.created_at || '',
+    updatedAt: r.updated_at || '',
+    status: r.status === 'ended' ? 'ended' : r.status === 'read_and_answered' ? 'read_and_answered' : 'pending',
+    ratingPoints: r.rating_points === null || r.rating_points === undefined ? undefined : Number(r.rating_points),
+    messages
+  };
+}
+
+export function listSupportTickets(filter?: { userId?: string; userEmail?: string }): SupportTicketRow[] {
+  const db = getDb();
+  const rows = filter?.userId
+    ? db.prepare('SELECT * FROM support_tickets WHERE user_id = ? OR lower(user_email) = lower(?) ORDER BY created_at DESC').all(filter.userId, filter.userEmail || filter.userId) as any[]
+    : db.prepare('SELECT * FROM support_tickets ORDER BY created_at DESC').all() as any[];
+  const msgStmt = db.prepare('SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC');
+  return rows.map(r => rowToTicket(r, (msgStmt.all(r.id) as any[]).map(rowToTicketMessage)));
+}
+
+export function getSupportTicket(id: string): SupportTicketRow | null {
+  const row = getDb().prepare('SELECT * FROM support_tickets WHERE id = ?').get(id) as any;
+  if (!row) return null;
+  const messages = (getDb().prepare('SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC').all(id) as any[]).map(rowToTicketMessage);
+  return rowToTicket(row, messages);
+}
+
+export function createSupportTicket(input: {
+  id?: string;
+  userId: string;
+  userEmail: string;
+  userFullName: string;
+  category: string;
+  description: string;
+  imageUrl?: string;
+}): SupportTicketRow {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const id = input.id || `TCK-${Math.floor(1000 + Math.random() * 9000)}`;
+  const createdAt = now;
+  db.prepare(
+    `INSERT INTO support_tickets (id, user_id, user_email, user_full_name, category, description, image_url, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+  ).run(id, input.userId, input.userEmail, input.userFullName, input.category, input.description, input.imageUrl || null, createdAt, createdAt);
+  db.prepare(
+    `INSERT INTO ticket_messages (id, ticket_id, sender, sender_name, message, created_at) VALUES (?, ?, 'user', ?, ?, ?)`
+  ).run(`msg-${Date.now()}`, id, input.userFullName, input.description, createdAt);
+  return getSupportTicket(id)!;
+}
+
+export function addSupportTicketMessage(ticketId: string, sender: 'user' | 'admin', senderName: string, message: string): SupportTicketRow | null {
+  const db = getDb();
+  const existing = getSupportTicket(ticketId);
+  if (!existing) return null;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO ticket_messages (id, ticket_id, sender, sender_name, message, created_at) VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(`msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`, ticketId, sender, senderName, message, now);
+  const nextStatus = sender === 'admin' ? 'read_and_answered' : 'pending';
+  db.prepare('UPDATE support_tickets SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, now, ticketId);
+  return getSupportTicket(ticketId);
+}
+
+export function endSupportTicket(ticketId: string): SupportTicketRow | null {
+  const existing = getSupportTicket(ticketId);
+  if (!existing) return null;
+  getDb().prepare("UPDATE support_tickets SET status = 'ended', updated_at = ? WHERE id = ?").run(new Date().toISOString(), ticketId);
+  return getSupportTicket(ticketId);
+}
+
+export function rateSupportTicket(ticketId: string, points: number): SupportTicketRow | null {
+  const existing = getSupportTicket(ticketId);
+  if (!existing) return null;
+  const clean = Math.max(0, Math.min(5, Math.round(Number(points) || 0)));
+  getDb().prepare('UPDATE support_tickets SET rating_points = ?, updated_at = ? WHERE id = ?').run(clean, new Date().toISOString(), ticketId);
+  return getSupportTicket(ticketId);
+}
+
+// ============================================================
+// Admin accounts (admin_users table)
+// ============================================================
+export interface AdminAccountRow {
+  id: string;
+  email: string;
+  username: string;
+  fullName: string;
+  role: string;
+  roleTitle: string;
+  status: 'active' | 'inactive';
+  lastLogin: string;
+  createdAt: string;
+  permissions: string[];
+  avatar: string;
+  allowedTabs: string[];
+  permissionLevel: 'read' | 'write' | 'delete';
+}
+
+function parseJsonArray(raw: any): string[] {
+  if (Array.isArray(raw)) return raw.map(String);
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function rowToAdminAccount(r: any): AdminAccountRow {
+  return {
+    id: r.id,
+    email: r.email,
+    username: r.username || r.email.split('@')[0],
+    fullName: r.full_name || r.email,
+    role: r.role || 'admin',
+    roleTitle: r.role_title || r.role || 'admin',
+    status: r.status === 'inactive' ? 'inactive' : 'active',
+    lastLogin: r.last_login || '',
+    createdAt: r.created_at || '',
+    permissions: parseJsonArray(r.permissions),
+    avatar: r.avatar || (r.full_name || r.email || 'AD').slice(0, 2).toUpperCase(),
+    allowedTabs: parseJsonArray(r.allowed_tabs),
+    permissionLevel: r.permission_level === 'read' || r.permission_level === 'delete' ? r.permission_level : 'write'
+  };
+}
+
+export function listAdminAccounts(): AdminAccountRow[] {
+  return (getDb().prepare('SELECT * FROM admin_users ORDER BY created_at ASC').all() as any[]).map(rowToAdminAccount);
+}
+
+export function createAdminAccount(input: {
+  email: string;
+  password: string;
+  fullName?: string;
+  username?: string;
+  role?: string;
+  roleTitle?: string;
+  permissions?: string[];
+  allowedTabs?: string[];
+  permissionLevel?: string;
+  avatar?: string;
+}): AdminAccountRow {
+  const db = getDb();
+  const email = String(input.email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) throw new Error('Valid email is required');
+  if (!input.password || input.password.length < 6) throw new Error('Password must be at least 6 characters');
+  const existing = db.prepare('SELECT id FROM admin_users WHERE lower(email) = lower(?)').get(email) as any;
+  if (existing) throw new Error('An admin with this email already exists');
+  const { salt, hash } = hashPassword(input.password);
+  const now = new Date().toISOString();
+  const id = `ADM-${Date.now().toString(36).toUpperCase()}`;
+  const fullName = String(input.fullName || email.split('@')[0]).trim();
+  db.prepare(
+    `INSERT INTO admin_users (id, email, password_hash, password_salt, role, permissions, full_name, username, role_title, status, avatar, allowed_tabs, permission_level, last_login, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL, ?, ?)`
+  ).run(
+    id, email, `${salt}:${hash}`, salt,
+    input.role || 'admin',
+    JSON.stringify(input.permissions || []),
+    fullName,
+    input.username || email.split('@')[0],
+    input.roleTitle || input.role || 'admin',
+    input.avatar || fullName.slice(0, 2).toUpperCase(),
+    JSON.stringify(input.allowedTabs || []),
+    input.permissionLevel || 'write',
+    now, now
+  );
+  return listAdminAccounts().find(a => a.id === id)!;
+}
+
+export function setAdminAccountStatus(id: string, status: 'active' | 'inactive'): AdminAccountRow | null {
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM admin_users WHERE id = ?').get(id) as any;
+  if (!row) return null;
+  if (row.role === 'super_admin') throw new Error('The super admin account cannot be disabled');
+  db.prepare("UPDATE admin_users SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status === 'inactive' ? 'inactive' : 'active', id);
+  return listAdminAccounts().find(a => a.id === id) || null;
+}
+
+export function verifyAdminAccountPassword(identifier: string, password: string): AdminAccountRow | null {
+  const db = getDb();
+  const clean = String(identifier || '').trim().toLowerCase();
+  if (!clean || !password) return null;
+  const row = db.prepare('SELECT * FROM admin_users WHERE lower(email) = lower(?) OR lower(username) = lower(?) LIMIT 1').get(clean, clean) as any;
+  if (!row) return null;
+  if (row.status === 'inactive') return null;
+  const stored = String(row.password_hash || '');
+  const saltHash = stored.includes(':') ? stored : `${row.password_salt || ''}:${stored}`;
+  if (!verifyPassword(password, saltHash)) return null;
+  db.prepare("UPDATE admin_users SET last_login = datetime('now'), updated_at = datetime('now') WHERE id = ?").run(row.id);
+  return listAdminAccounts().find(a => a.id === row.id) || null;
+}
+
+// ============================================================
+// Blog engagement (blog_engagement table)
+// ============================================================
+export function getBlogEngagementStats(visitorId?: string): Record<string, { viewsCount: number; likesCount: number; likedByMe: boolean }> {
+  const db = getDb();
+  const rows = db.prepare(
+    `SELECT slug, kind, COUNT(*) AS c FROM blog_engagement GROUP BY slug, kind`
+  ).all() as Array<{ slug: string; kind: string; c: number }>;
+  const stats: Record<string, { viewsCount: number; likesCount: number; likedByMe: boolean }> = {};
+  for (const r of rows) {
+    if (!stats[r.slug]) stats[r.slug] = { viewsCount: 0, likesCount: 0, likedByMe: false };
+    if (r.kind === 'view') stats[r.slug].viewsCount = Number(r.c) || 0;
+    if (r.kind === 'like') stats[r.slug].likesCount = Number(r.c) || 0;
+  }
+  if (visitorId) {
+    const liked = db.prepare("SELECT slug FROM blog_engagement WHERE visitor_id = ? AND kind = 'like'").all(visitorId) as Array<{ slug: string }>;
+    for (const r of liked) {
+      if (!stats[r.slug]) stats[r.slug] = { viewsCount: 0, likesCount: 0, likedByMe: false };
+      stats[r.slug].likedByMe = true;
+    }
+  }
+  return stats;
+}
+
+export function recordBlogView(slug: string, visitorId: string): { viewsCount: number; likesCount: number; likedByMe: boolean; newlyRecorded: boolean } {
+  const db = getDb();
+  const existing = db.prepare("SELECT 1 AS ok FROM blog_engagement WHERE slug = ? AND visitor_id = ? AND kind = 'view'").get(slug, visitorId) as any;
+  if (!existing) {
+    db.prepare("INSERT OR IGNORE INTO blog_engagement (slug, visitor_id, kind) VALUES (?, ?, 'view')").run(slug, visitorId);
+  }
+  const views = db.prepare("SELECT COUNT(*) AS c FROM blog_engagement WHERE slug = ? AND kind = 'view'").get(slug) as any;
+  const likes = db.prepare("SELECT COUNT(*) AS c FROM blog_engagement WHERE slug = ? AND kind = 'like'").get(slug) as any;
+  const liked = db.prepare("SELECT 1 AS ok FROM blog_engagement WHERE slug = ? AND visitor_id = ? AND kind = 'like'").get(slug, visitorId) as any;
+  return {
+    viewsCount: Number(views?.c) || 0,
+    likesCount: Number(likes?.c) || 0,
+    likedByMe: !!liked,
+    newlyRecorded: !existing
+  };
+}
+
+export function toggleBlogLike(slug: string, visitorId: string): { viewsCount: number; likesCount: number; likedByMe: boolean } {
+  const db = getDb();
+  const existing = db.prepare("SELECT 1 AS ok FROM blog_engagement WHERE slug = ? AND visitor_id = ? AND kind = 'like'").get(slug, visitorId) as any;
+  if (existing) {
+    db.prepare("DELETE FROM blog_engagement WHERE slug = ? AND visitor_id = ? AND kind = 'like'").run(slug, visitorId);
+  } else {
+    db.prepare("INSERT OR IGNORE INTO blog_engagement (slug, visitor_id, kind) VALUES (?, ?, 'like')").run(slug, visitorId);
+  }
+  const views = db.prepare("SELECT COUNT(*) AS c FROM blog_engagement WHERE slug = ? AND kind = 'view'").get(slug) as any;
+  const likes = db.prepare("SELECT COUNT(*) AS c FROM blog_engagement WHERE slug = ? AND kind = 'like'").get(slug) as any;
+  return {
+    viewsCount: Number(views?.c) || 0,
+    likesCount: Number(likes?.c) || 0,
+    likedByMe: !existing
+  };
+}
+
+// ============================================================
+// Ad boards (documents table, key `ad_board_<id>`)
+// ============================================================
+export function getAdBoard(boardId: string): any | null {
+  const key = `ad_board_${boardId}`;
+  const docs = getAllDocuments();
+  return docs[key] ?? null;
+}
+
+export function putAdBoard(boardId: string, board: any): any {
+  const key = `ad_board_${boardId}`;
+  putDocument(key, board);
+  return board;
+}
+
+// ============================================================
+// Rank configuration (ranks table)
+// ============================================================
+export interface RankConfigRow {
+  id: string;
+  name: string;
+  farsiName: string;
+  tierOrder: number;
+  badgeColor: string;
+  unlockedLevels: number;
+  commissionMultiplier: number;
+  leadershipPoolPercent: number;
+  requiredCapital: number;
+  requiredDirectActive: number;
+  requiredLegRankId: string | null;
+  requiredLegCount: number;
+  requiresApproval: boolean;
+  badge: string;
+  badgeBg: string;
+  description: string;
+  requiredTeamAum: number;
+  maxLegVolumePercent: number;
+  requiredLegRankName: string;
+  requiredLegRankOrder: number;
+  unlockedMatrixLevels: string;
+  leadershipPoolPoints: number;
+}
+
+function rowToRankConfig(r: any): RankConfigRow {
+  return {
+    id: r.id,
+    name: r.name,
+    farsiName: r.farsi_name || r.name,
+    tierOrder: Number(r.tier_order) || 1,
+    badgeColor: r.badge_color || '#64748b',
+    unlockedLevels: Number(r.unlocked_levels) || 3,
+    commissionMultiplier: Number(r.commission_multiplier) || 1,
+    leadershipPoolPercent: Number(r.leadership_pool_percent) || 0,
+    requiredCapital: Number(r.required_capital) || 0,
+    requiredDirectActive: Number(r.required_direct_active) || 0,
+    requiredLegRankId: r.required_leg_rank_id || null,
+    requiredLegCount: Number(r.required_leg_count) || 0,
+    requiresApproval: Boolean(r.requires_approval),
+    badge: r.badge || '',
+    badgeBg: r.badge_bg || '',
+    description: r.description || '',
+    requiredTeamAum: Number(r.required_team_aum) || 0,
+    maxLegVolumePercent: Number(r.max_leg_volume_percent) || 100,
+    requiredLegRankName: r.required_leg_rank_name || '',
+    requiredLegRankOrder: Number(r.required_leg_rank_order) || 0,
+    unlockedMatrixLevels: r.unlocked_matrix_levels || '',
+    leadershipPoolPoints: Number(r.leadership_pool_points) || 0
+  };
+}
+
+export function listRankConfigs(): RankConfigRow[] {
+  return (getDb().prepare('SELECT * FROM ranks ORDER BY tier_order ASC').all() as any[]).map(rowToRankConfig);
+}
+
+export function updateRankConfig(id: string, patch: Partial<RankConfigRow>): RankConfigRow | null {
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM ranks WHERE id = ?').get(id) as any;
+  if (!existing) return null;
+  const sets: string[] = [];
+  const params: any[] = [];
+  const add = (col: string, value: any) => { sets.push(`${col} = ?`); params.push(value); };
+  if (typeof patch.name === 'string') add('name', patch.name);
+  if (typeof patch.farsiName === 'string') add('farsi_name', patch.farsiName);
+  if (typeof patch.tierOrder === 'number') add('tier_order', patch.tierOrder);
+  if (typeof patch.badgeColor === 'string') add('badge_color', patch.badgeColor);
+  if (typeof patch.unlockedLevels === 'number') add('unlocked_levels', patch.unlockedLevels);
+  if (typeof patch.commissionMultiplier === 'number') add('commission_multiplier', patch.commissionMultiplier);
+  if (typeof patch.leadershipPoolPercent === 'number') add('leadership_pool_percent', patch.leadershipPoolPercent);
+  if (typeof patch.requiredCapital === 'number') add('required_capital', patch.requiredCapital);
+  if (typeof patch.requiredDirectActive === 'number') add('required_direct_active', patch.requiredDirectActive);
+  if (typeof patch.requiredLegRankId === 'string' || patch.requiredLegRankId === null) add('required_leg_rank_id', patch.requiredLegRankId);
+  if (typeof patch.requiredLegCount === 'number') add('required_leg_count', patch.requiredLegCount);
+  if (typeof patch.requiresApproval === 'boolean') add('requires_approval', patch.requiresApproval ? 1 : 0);
+  if (typeof patch.badge === 'string') add('badge', patch.badge);
+  if (typeof patch.badgeBg === 'string') add('badge_bg', patch.badgeBg);
+  if (typeof patch.description === 'string') add('description', patch.description);
+  if (typeof patch.requiredTeamAum === 'number') add('required_team_aum', patch.requiredTeamAum);
+  if (typeof patch.maxLegVolumePercent === 'number') add('max_leg_volume_percent', patch.maxLegVolumePercent);
+  if (typeof patch.requiredLegRankName === 'string') add('required_leg_rank_name', patch.requiredLegRankName);
+  if (typeof patch.requiredLegRankOrder === 'number') add('required_leg_rank_order', patch.requiredLegRankOrder);
+  if (typeof patch.unlockedMatrixLevels === 'string') add('unlocked_matrix_levels', patch.unlockedMatrixLevels);
+  if (typeof patch.leadershipPoolPoints === 'number') add('leadership_pool_points', patch.leadershipPoolPoints);
+  if (sets.length === 0) return rowToRankConfig(existing);
+  db.prepare(`UPDATE ranks SET ${sets.join(', ')} WHERE id = ?`).run(...params, id);
+  return listRankConfigs().find(r => r.id === id) || null;
+}
+
+
+export function touchUserLastLogin(userId: string): void {
+  if (!userId) return;
+  getDb().prepare("UPDATE users SET last_login = datetime('now'), updated_at = datetime('now') WHERE id = ?").run(userId);
+}

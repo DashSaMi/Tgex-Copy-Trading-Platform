@@ -6,9 +6,14 @@ import {
 import { getDoc, setDoc, getSessionDocKey } from './db/docStore';
 import { databaseService, getStoredRankOverride, setStoredRankOverride } from './db/databaseService';
 import { adminAuthService } from './adminAuthService';
+import { dbClient } from './db/dbClient';
 import {
   countQualifyingLegs,
   computeLegVolumes,
+  RANK_TIER_ORDER,
+  RANK_UNLOCKED_LEVELS,
+  RANK_LEADERSHIP_POOL_POINTS,
+  RANK_DISPLAY_NAMES,
   type PlacementNode
 } from './db/commissionEngine';
 
@@ -224,6 +229,74 @@ class RankService {
    */
   async getAllRanks(): Promise<RankRequirementConfig[]> {
     return this.rankTiers;
+  }
+
+  /** Apply SQL-persisted rank configuration to the client rank engine. */
+  applyServerRanks(rows: any[]): void {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      const id = String(row?.id || '');
+      if (!id) continue;
+      const target = this.rankTiers.find(r => r.id === id);
+      if (target) {
+        if (typeof row.name === 'string' && row.name) target.name = row.name;
+        if (typeof row.farsiName === 'string' && row.farsiName) target.farsiName = row.farsiName;
+        if (Number.isFinite(Number(row.tierOrder))) target.tierOrder = Number(row.tierOrder);
+        if (typeof row.badgeColor === 'string' && row.badgeColor) target.badgeColor = row.badgeColor;
+        if (Number.isFinite(Number(row.commissionMultiplier))) target.commissionMultiplier = Number(row.commissionMultiplier);
+        if (Number.isFinite(Number(row.leadershipPoolPercent))) target.leadershipPoolSharePercent = Number(row.leadershipPoolPercent);
+        if (Number.isFinite(Number(row.requiredCapital))) target.requiredCapital = Number(row.requiredCapital);
+        if (Number.isFinite(Number(row.requiredDirectActive))) target.requiredDirectActive = Number(row.requiredDirectActive);
+        if (typeof row.description === 'string' && row.description) target.description = row.description;
+        if (typeof row.farsiDescription === 'string' && row.farsiDescription) target.farsiDescription = row.farsiDescription;
+        if (Number.isFinite(Number(row.requiredTeamAum)) && Number(row.requiredTeamAum) > 0) {
+          target.requiredTeamAum = Number(row.requiredTeamAum);
+        } else if (row.requiredTeamAum === 0) {
+          target.requiredTeamAum = undefined;
+        }
+        if (Number.isFinite(Number(row.maxLegVolumePercent))) {
+          const pct = Number(row.maxLegVolumePercent);
+          target.maxLegVolumePercent = pct > 0 && pct < 100 ? pct : undefined;
+        }
+        if (typeof row.requiresApproval === 'boolean') target.requiresManagementApproval = row.requiresApproval;
+        const legCount = Number(row.requiredLegCount) || 0;
+        if (legCount > 0) {
+          const legRankId = row.requiredLegRankId || '';
+          target.requiredLegRank = {
+            rankTierOrder: Number(row.requiredLegRankOrder) || RANK_TIER_ORDER[legRankId] || 0,
+            rankName: row.requiredLegRankName || RANK_DISPLAY_NAMES[legRankId] || legRankId,
+            count: legCount
+          };
+        } else {
+          target.requiredLegRank = undefined;
+        }
+      }
+      if (Number.isFinite(Number(row.tierOrder))) RANK_TIER_ORDER[id] = Number(row.tierOrder);
+      if (Number.isFinite(Number(row.unlockedLevels))) RANK_UNLOCKED_LEVELS[id] = Number(row.unlockedLevels);
+      const points = Number(row.leadershipPoolPoints ?? row.leadershipPoolPercent);
+      if (Number.isFinite(points)) RANK_LEADERSHIP_POOL_POINTS[id] = points;
+      if (typeof row.farsiName === 'string' && row.farsiName) {
+        RANK_DISPLAY_NAMES[id] = row.name ? `${row.farsiName} (${row.name})` : row.farsiName;
+      }
+    }
+  }
+
+  /** Load the persisted rank configuration from SQL. */
+  async loadRanksFromServer(): Promise<any[]> {
+    const res = await dbClient.getRanks();
+    if (res.ok && Array.isArray(res.body?.data)) {
+      this.applyServerRanks(res.body.data);
+      return res.body.data;
+    }
+    return [];
+  }
+
+  /** Persist a rank configuration edit to SQL and apply it locally. */
+  async saveRankConfig(id: string, patch: Record<string, any>): Promise<any | null> {
+    const res = await dbClient.saveRank(id, patch);
+    if (!res.ok || !res.body?.data) return null;
+    this.applyServerRanks([res.body.data]);
+    return res.body.data;
   }
 
   /**

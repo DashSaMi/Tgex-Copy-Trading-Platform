@@ -8,12 +8,17 @@ import {
   WithdrawalRequest,
   UplineUser
 } from '../../types';
-import { dbClient } from './dbClient';
-import { hydrateDocuments, getDoc, setDoc, clearSessionsForUser } from './docStore';
+import { dbClient, hasAdminToken } from './dbClient';
+import { hydrateDocuments, replaceDocuments, getDoc, setDoc, clearSessionsForUser } from './docStore';
 import { notificationService } from '../notificationService';
 import {
   positionLabelFromNumber,
   positionNumberFromLabel,
+  placementOffsetOf,
+  resolveLocalPosition,
+  resolveReferralAttribution,
+  findUserByRef,
+  sanitizeGlobalPositionLetter,
   normalizeMatrixPolicy,
   DEFAULT_PLATFORM_MATRIX_POLICY,
   PLACEMENT_STATUS,
@@ -29,6 +34,7 @@ import {
   resolvePlacementParent,
   getPlacementChildren,
   capOverridesByManagementApproval,
+  accessibleLayerCountForRank,
   buildAuthoritativeEngineConfig,
   defaultIsEligible,
   commissionableProfit,
@@ -74,10 +80,17 @@ export function getMatrixPolicy(): MatrixPolicy {
   return { ..._cache.matrixPolicy };
 }
 
-const LOCAL_USERS_KEY = 'tgex_cache_users_v1';
-const LOCAL_WITHDRAWALS_KEY = 'tgex_cache_withdrawals_v1';
-const LOCAL_DELETED_KEY = 'tgex_cache_deleted_keys_v1';
-const LOCAL_RANK_OVERRIDES_KEY = 'tgex_cache_rank_overrides_v1';
+const LOCAL_USERS_KEY = 'tgex_cache_users_v2';
+const LOCAL_WITHDRAWALS_KEY = 'tgex_cache_withdrawals_v2';
+const LOCAL_DELETED_KEY = 'tgex_cache_deleted_keys_v2';
+const LOCAL_RANK_OVERRIDES_KEY = 'tgex_cache_rank_overrides_v2';
+/** Pre-SQL caches that must never be trusted again (stale rosters blocked signup). */
+const LEGACY_CACHE_KEYS = [
+  'tgex_cache_users_v1',
+  'tgex_cache_withdrawals_v1',
+  'tgex_cache_deleted_keys_v1',
+  'tgex_cache_rank_overrides_v1'
+];
 
 function readLocalJson<T>(key: string): T | null {
   try {
@@ -115,6 +128,13 @@ function persistRankOverridesLocal(map: Record<string, string>): void {
 
 /** Reads any per-browser mirror saved by an earlier static-hosting session. */
 function readLocalCache(): void {
+  // Drop pre-SQL-era caches outright: their stale rosters made the signup form
+  // report "email already registered" for accounts that never existed in SQL.
+  for (const legacy of LEGACY_CACHE_KEYS) {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) window.localStorage.removeItem(legacy);
+    } catch {}
+  }
   const users = readLocalJson<DbUserEntity[]>(LOCAL_USERS_KEY);
   if (Array.isArray(users) && users.length > 0) _cache.users = users;
   const withdrawals = readLocalJson<WithdrawalRequest[]>(LOCAL_WITHDRAWALS_KEY);
@@ -140,13 +160,23 @@ export function isLocalDatabaseMode(): boolean {
 
 export function hydrateDatabaseFromSnapshot(snap: {
   users?: any[];
+  networkUsers?: any[];
   withdrawals?: any[];
   deletedKeys?: string[];
   rankOverrides?: Record<string, string>;
   documents?: Record<string, any>;
   matrixPolicy?: Partial<MatrixPolicy>;
+  commissionLevels?: Array<{ levelNumber: number; letter?: string; rate?: number; ratePercent?: number; tierGroup?: string; req?: string }>;
 }): void {
-  _cache.users = Array.isArray(snap.users) ? (snap.users as DbUserEntity[]) : [];
+  const mergedUsers = new Map<string, DbUserEntity>();
+  for (const u of Array.isArray(snap.users) ? snap.users : []) {
+    if (u && u.id) mergedUsers.set(String(u.id), u as DbUserEntity);
+  }
+  for (const u of Array.isArray(snap.networkUsers) ? snap.networkUsers : []) {
+    if (u && u.id && !mergedUsers.has(String(u.id))) mergedUsers.set(String(u.id), u as DbUserEntity);
+  }
+  _cache.users = Array.from(mergedUsers.values());
+  applyCommissionLevels(snap.commissionLevels);
   _cache.withdrawals = Array.isArray(snap.withdrawals) ? (snap.withdrawals as WithdrawalRequest[]) : [];
   _cache.deletedKeys = Array.isArray(snap.deletedKeys)
     ? snap.deletedKeys.map(k => String(k).toLowerCase())
@@ -160,7 +190,7 @@ export function hydrateDatabaseFromSnapshot(snap: {
   _cache.matrixPolicy = snap.matrixPolicy
     ? normalizeMatrixPolicy(snap.matrixPolicy)
     : normalizeMatrixPolicy(DEFAULT_PLATFORM_MATRIX_POLICY);
-  hydrateDocuments(snap.documents, true);
+  replaceDocuments(snap.documents, true);
   _cache.hydrated = true;
   _cache.serverBacked = true;
   // Keep a browser-side backup of the authoritative snapshot.
@@ -202,18 +232,54 @@ export function hydrateDatabaseFromLocal(): void {
 }
 
 /**
+ * Public boot (no login yet): loads public documents (blog, CMS, SEO, public
+ * settings) from the SQL store without exposing any private rows. Writes stay
+ * local until the visitor signs in, at which point hydrateDatabase() upgrades
+ * the cache to the authenticated SQL snapshot.
+ */
+export function hydrateDatabaseFromPublic(payload: {
+  documents?: Record<string, any>;
+  matrixPolicy?: Partial<MatrixPolicy>;
+  commissionLevels?: Array<{ levelNumber: number; letter?: string; rate?: number; ratePercent?: number; tierGroup?: string; req?: string }>;
+}): void {
+  // The server responded, so its truth wins: the pre-login roster is reset to
+  // the public seed (the apex head). Stale browser rosters must never leak
+  // into signup validation or the network tree.
+  _cache.users = SEED_REAL_USERS.map(u => ({ ...u }));
+  _cache.withdrawals = SEED_WITHDRAWAL_REQUESTS.map(w => ({ ...w }));
+  if (payload.matrixPolicy) {
+    _cache.matrixPolicy = normalizeMatrixPolicy(payload.matrixPolicy);
+  }
+  applyCommissionLevels(payload.commissionLevels);
+  replaceDocuments(payload.documents, false);
+  _cache.hydrated = true;
+  _cache.serverBacked = false;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('tgex_db_updated'));
+    window.dispatchEvent(new Event('tgex_database_updated'));
+    window.dispatchEvent(new Event('tgex_documents_hydrated'));
+  }
+}
+
+/**
  * Loads the full snapshot from the server SQL store into memory.
  * If the backend is unreachable (static/serverless deploy), falls back to the
  * browser-persisted cache so the site remains fully usable.
  */
 export async function hydrateDatabase(): Promise<boolean> {
   const snap = await dbClient.snapshot();
-  if (!snap || !Array.isArray(snap.users)) {
-    hydrateDatabaseFromLocal();
+  if (snap && Array.isArray(snap.users)) {
+    hydrateDatabaseFromSnapshot(snap);
+    return true;
+  }
+  // No authenticated snapshot: load public content from SQL when available.
+  const pub = await dbClient.publicContent();
+  if (pub.ok && pub.body?.documents && typeof pub.body.documents === 'object') {
+    hydrateDatabaseFromPublic(pub.body);
     return false;
   }
-  hydrateDatabaseFromSnapshot(snap);
-  return true;
+  hydrateDatabaseFromLocal();
+  return false;
 }
 
 /** Read a rank override (manual admin assignment) from the hydrated store. */
@@ -232,7 +298,10 @@ export function setStoredRankOverride(userKey: string, rankId: string): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event('tgex_db_updated'));
   }
-  if (_cache.serverBacked) void dbClient.setRankOverride(userKey, rankId);
+  if (_cache.serverBacked) {
+    if (hasAdminToken()) void dbClient.setRankOverride(userKey, rankId);
+    else void dbClient.setMyRank(rankId);
+  }
 }
 
 /**
@@ -349,6 +418,25 @@ export const LEVEL_COMMISSION_RATES = [
   { levelNumber: 20, letter: 'T', rate: 0.05, tierGroup: 'حاکمیتی (Sovereign)', req: '۷۰ معرف مستقیم در سیستم هیبرید' }
 ];
 
+/**
+ * Applies server-persisted commission rates to the shared rate table so the
+ * browser engine and the SQL engine use identical percentages.
+ */
+export function applyCommissionLevels(levels?: Array<{ levelNumber: number; letter?: string; rate?: number; ratePercent?: number; tierGroup?: string; req?: string }> | null): void {
+  if (!Array.isArray(levels) || levels.length === 0) return;
+  for (const lvl of levels) {
+    const n = Number(lvl?.levelNumber);
+    if (!Number.isFinite(n)) continue;
+    const target = LEVEL_COMMISSION_RATES.find(l => l.levelNumber === n);
+    if (!target) continue;
+    const rate = Number((lvl as any).rate ?? (lvl as any).ratePercent);
+    if (Number.isFinite(rate)) target.rate = rate;
+    if (typeof lvl.letter === 'string' && lvl.letter) target.letter = lvl.letter;
+    if (typeof lvl.tierGroup === 'string' && lvl.tierGroup) target.tierGroup = lvl.tierGroup;
+    if (typeof lvl.req === 'string' && lvl.req) target.req = lvl.req;
+  }
+}
+
 export function getLevelIndexFromLevelString(levelStr?: string): number {
   if (!levelStr) return 0;
   const str = levelStr.toUpperCase();
@@ -414,7 +502,8 @@ export function globalPositionLetterFromNumber(n: number): string {
 
 /** Inverse of {@link globalPositionLetterFromNumber}: 'A' -> 1, 'Z' -> 26, 'AA' -> 27. */
 export function globalPositionNumberFromLetter(letter?: string): number {
-  return positionNumberFromLabel(letter);
+  const clean = sanitizeGlobalPositionLetter(letter);
+  return clean ? positionNumberFromLabel(clean) : 0;
 }
 
 /**
@@ -425,9 +514,11 @@ export function globalPositionNumberFromLetter(letter?: string): number {
  */
 export function resolveGlobalPositionNumber(user?: Partial<DbUserEntity> & Partial<User> | null): number {
   if (!user) return 0;
-  // Canonical value first: numeric placement depth (weighted placement path).
+  // Canonical value first: positive numeric placement depth (weighted placement path).
+  // A stored 0 only means the apex root; legacy rows with a stale 0 fall through
+  // to their explicit Global Position / level label.
   const depth = Number((user as any).placementDepth);
-  if (Number.isFinite(depth) && depth >= 0 && (user as any).placementDepth !== null && (user as any).placementDepth !== undefined && (user as any).placementStatus !== 'PENDING_PLACEMENT') {
+  if (Number.isFinite(depth) && depth > 0 && (user as any).placementDepth !== null && (user as any).placementDepth !== undefined && (user as any).placementStatus !== 'PENDING_PLACEMENT') {
     return depth;
   }
   const explicit = (user as any).globalPosition as string | undefined;
@@ -442,7 +533,13 @@ export function resolveGlobalPositionNumber(user?: Partial<DbUserEntity> & Parti
 /** Parses a Global Position number from a human label like 'سطح ۳ (Level C)' or 'جایگاه H'. */
 export function resolveGlobalPositionNumberFromLevelString(levelStr?: string): number {
   if (!levelStr) return 0;
-  const str = levelStr.toUpperCase();
+  const raw = String(levelStr).trim();
+  if (!raw) return 0;
+  // Never parse CSS class lists or arbitrary markup as a Global Position.
+  if (/(?:text-|font-|bg-|border-|rounded-|px-|py-|mx-|my-|w-|h-|flex|grid|inline|block|\[|\]|\{|\}|#|;)/i.test(raw)) {
+    return 0;
+  }
+  const str = raw.toUpperCase();
   if (
     str.includes('ROOT') ||
     str.includes('ADMIN') ||
@@ -467,12 +564,11 @@ export function resolveGlobalPositionNumberFromLevelString(levelStr?: string): n
   return 0;
 }
 
-/** Human-readable Global Position label, e.g. 'جایگاه C (Global Position C)'. */
+/** Human-readable Global Position code, e.g. 'C3' (never a raw CSS string). */
 export function formatGlobalPosition(user?: Partial<DbUserEntity> & Partial<User> | null): string {
   const n = resolveGlobalPositionNumber(user);
   if (n <= 0) return '';
-  const letter = globalPositionLetterFromNumber(n);
-  return `${letter} (جایگاه ${n})`;
+  return `${globalPositionLetterFromNumber(n)}${n}`;
 }
 
 /**
@@ -496,7 +592,18 @@ export function setAdminReferralActive(active: boolean): void {
   setDoc(ADMIN_REFERRAL_SETTING_KEY, { active: !!active });
 }
 
-export function getUnlockedDownlineDepthForRank(rankStr?: string, userId?: string, email?: string, override?: string): number {
+/**
+ * Rank-accessible local network layers (visibility only). Uses the shared
+ * rank-tier mapping so every visualization applies the exact same rules:
+ * Starter 3, Stager 5, Trainer 10, Advisor 15, Guide+ 20. A stored admin rank
+ * override wins over the supplied rank label.
+ */
+export function getAccessibleLocalLayerCount(
+  rankStr?: string,
+  userId?: string,
+  email?: string,
+  override?: string
+): number {
   let effectiveRank = override || rankStr || '';
   if (!override) {
     const byId = userId ? getStoredRankOverride(userId) : null;
@@ -504,22 +611,12 @@ export function getUnlockedDownlineDepthForRank(rankStr?: string, userId?: strin
     if (byId) effectiveRank = byId;
     else if (byEmail) effectiveRank = byEmail;
   }
+  return accessibleLayerCountForRank(effectiveRank);
+}
 
-  const lower = effectiveRank.toLowerCase();
-  if (
-    lower.includes('guide') ||
-    lower.includes('راهنما') ||
-    lower.includes('manager') ||
-    lower.includes('مدیر') ||
-    lower.includes('leader') ||
-    lower.includes('راهبر')
-  ) {
-    return 20;
-  }
-  if (lower.includes('advisor') || lower.includes('مشاور')) return 15;
-  if (lower.includes('trainer') || lower.includes('ترینر')) return 10;
-  if (lower.includes('stager') || lower.includes('استیجر')) return 5;
-  return 3; // Starter default: 3 downline tiers unlocked
+/** Backwards-compatible alias for the rank-accessible layer count. */
+export function getUnlockedDownlineDepthForRank(rankStr?: string, userId?: string, email?: string, override?: string): number {
+  return getAccessibleLocalLayerCount(rankStr, userId, email, override);
 }
 
 export function getRequiredRankForRelativeTier(relativeTier: number): { id: string; fa: string; en: string } {
@@ -580,7 +677,7 @@ export const SEED_REAL_USERS: DbUserEntity[] = [
     id: 'DX-482917',
     fullName: 'Tgex Academy Head',
     username: 'academy_head',
-    email: 'saman.karimian12@gmail.com',
+    email: 'admin_noreply@gmail.com',
     phone: '+989121112233',
     sponsorId: 'Tgex Academy-ROOT',
     sponsorName: 'ریشه آکادمی تیجکس (Academy Root)',
@@ -608,7 +705,7 @@ export const SEED_WITHDRAWAL_REQUESTS: WithdrawalRequest[] = [
     userId: 'DX-482917',
     userFullName: 'Tgex Academy Head',
     username: 'academy_head',
-    userEmail: 'saman.karimian12@gmail.com',
+    userEmail: 'admin_noreply@gmail.com',
     walletAddress: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
     walletLink: 'https://tronscan.org/#/address/TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
     networkType: 'TRC20 (USDT)',
@@ -824,12 +921,12 @@ class DatabaseService {
     );
   }
 
-  private markUserDeleted(keys: string[]): void {
+  private markUserDeleted(keys: string[], mirrorToServer = true): void {
     const current = new Set(this.getDeletedKeys());
     keys.filter(Boolean).forEach(k => {
       const clean = k.trim().toLowerCase();
       current.add(clean);
-      if (_cache.serverBacked) void dbClient.deleteUser(clean);
+      if (mirrorToServer && _cache.serverBacked) void dbClient.deleteUser(clean);
     });
     this.saveDeletedKeys(Array.from(current));
   }
@@ -899,16 +996,49 @@ class DatabaseService {
     return users;
   }
 
-  saveUsers(users: DbUserEntity[]): void {
+  saveUsers(users: DbUserEntity[], pushToServer = true): void {
     _cache.users = users;
     persistUsersLocal(users);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('tgex_db_updated'));
       window.dispatchEvent(new Event('tgex_database_updated'));
     }
-    // Persist to the server SQL store only when it is the active backend.
-    // On static hosting the localStorage mirror above is the store.
-    if (_cache.serverBacked) void dbClient.pushUsers(users);
+    // Bulk user sync is an admin operation. Ordinary member sessions must never
+    // call the admin-only PUT /users endpoint; their own writes go through the
+    // dedicated /me, /withdrawals, /tickets and /documents endpoints instead.
+    if (pushToServer && _cache.serverBacked && hasAdminToken()) void dbClient.pushUsers(users);
+  }
+
+  /** Persist the member's own editable profile fields / 2FA switch to SQL. */
+  async updateMyProfile(
+    userId: string,
+    patch: { fullName?: string; phone?: string; country?: string; walletAddress?: string; twoFactorEnabled?: boolean }
+  ): Promise<DbUserEntity | null> {
+    if (_cache.serverBacked) {
+      const res = await dbClient.updateMe(patch);
+      if (!res.ok || !res.body?.data) return null;
+      return this.applyServerUser(res.body.data);
+    }
+    const users = this.getUsers();
+    const idx = users.findIndex(u => u.id === userId || u.email.toLowerCase() === userId.toLowerCase());
+    if (idx === -1) return null;
+    users[idx] = { ...users[idx], ...patch };
+    this.saveUsers(users, false);
+    return users[idx];
+  }
+
+  /** Merge a server-returned user row into the local cache without re-pushing it. */
+  applyServerUser(updated: Partial<DbUserEntity> & { id: string }): DbUserEntity | null {
+    if (!updated?.id) return null;
+    const users = this.getUsers();
+    const idx = users.findIndex(u => u.id === updated.id);
+    if (idx === -1) {
+      users.push(updated as DbUserEntity);
+    } else {
+      users[idx] = { ...users[idx], ...updated };
+    }
+    this.saveUsers(users, false);
+    return users.find(u => u.id === updated.id) || null;
   }
 
   /**
@@ -1352,6 +1482,13 @@ class DatabaseService {
     });
   }
 
+  /** Total members still awaiting a placement seat (PENDING_PLACEMENT), across all sponsors. */
+  getPendingPlacementsCount(): number {
+    return this.getUsers().filter(
+      u => (u.placementStatus || PLACEMENT_STATUS.ACTIVE) === PLACEMENT_STATUS.PENDING
+    ).length;
+  }
+
   /** Members of `sponsorId` still waiting for a placement seat (PENDING_PLACEMENT). */
   getPendingPlacementsForSponsor(sponsorId: string): DbUserEntity[] {
     if (!sponsorId) return [];
@@ -1371,7 +1508,9 @@ class DatabaseService {
    * then hydrated back into the local cache.
    */
   private syncServerRecalculate(): void {
-    if (!_cache.serverBacked) return;
+    // Bulk push + recalculation are admin-only endpoints. Member Callex syncs
+    // are persisted by the server's /api/exchange/user-summary handler instead.
+    if (!_cache.serverBacked || !hasAdminToken()) return;
     void (async () => {
       await dbClient.pushUsers(this.getUsers());
       const snap = await dbClient.recalculate();
@@ -1466,14 +1605,21 @@ class DatabaseService {
       // teamupai.support directly under the apex root instead of their sponsor.
     }
 
-    const buildNode = (user: DbUserEntity, depth: number, isRoot: boolean): NetworkTreeNode => {
+    const buildNode = (
+      user: DbUserEntity,
+      inheritedLocalLevel: number,
+      isRoot: boolean,
+      ancestors: Set<string>
+    ): NetworkTreeNode => {
       const cleanUserId = user.id.toLowerCase().replace('usr_', '').replace('dx-', '');
-      
+      const selfKey = user.id.toLowerCase();
+
       const childrenEntities = users.filter(u => {
-        if (u.id === user.id) return false;
+        if (u.id.toLowerCase() === selfKey) return false;
+        if (ancestors.has(u.id.toLowerCase())) return false;
         const pId = (u.placementParentId || '').toLowerCase();
         const pClean = pId.replace('usr_', '').replace('dx-', '');
-        return pId === user.id.toLowerCase() || (pClean === cleanUserId && cleanUserId.length > 3);
+        return pId === selfKey || (pClean === cleanUserId && cleanUserId.length > 3);
       });
 
       const directCount = this.getDirectReferrals(user.id).length;
@@ -1482,19 +1628,32 @@ class DatabaseService {
       const networkVolumeUsdt = subtree.reduce((acc, c) => acc + (c.volumeUsdt || 0), 0) + (user.volumeUsdt || 0);
       const networkProfitUsdt = subtree.reduce((acc, c) => acc + (c.profitUsdt || 0), 0) + (user.profitUsdt || 0);
 
-      // LOCAL Network Level = the relative depth inside THIS member's own tree
-      // (root = Level 1, direct downline = Level 2, ...), capped at 20. This is
-      // exactly the depth the 20-layer commission engine uses. The member's
-      // GLOBAL Position (their seat in the whole system, A..Z, uncapped) is
-      // carried separately and is NEVER used as the local depth here.
-      const nodeLevelNumber = Math.min(Math.max(depth, 1), MAX_LOCAL_NETWORK_LEVELS);
-      const letter = globalPositionLetterFromNumber(nodeLevelNumber);
-      const globalPositionNumber = resolveGlobalPositionNumber(user);
+      // LOCAL Position is viewer-relative: the dashboard owner is 0/20 and sits
+      // OUTSIDE the 20-layer matrix. The first placed member below the owner is
+      // 1/20 (Layer A), and each downline edge adds the child's placement offset
+      // (offset 2 -> 2/20 Layer B, offset 3 -> 3/20 Layer C, ...). The same
+      // member resolves differently on every viewer's dashboard while their
+      // GLOBAL Position (seat in the whole system) stays unchanged.
+      const resolved = resolveLocalPosition(rootUser!.id, user.id, users);
+      const localLevel = resolved?.isInLocalNetwork ? resolved.localLevel : inheritedLocalLevel;
+      const nodeLevelNumber = Math.min(Math.max(localLevel, 0), MAX_LOCAL_NETWORK_LEVELS);
+      const letter = nodeLevelNumber > 0 ? positionLabelFromNumber(nodeLevelNumber) : '';
+      const resolvedGlobalNumber = resolved && resolved.globalLevel > 0 ? resolved.globalLevel : 0;
+      const globalPositionNumber = resolvedGlobalNumber > 0 ? resolvedGlobalNumber : resolveGlobalPositionNumber(user);
       const globalPosition = globalPositionNumber > 0 ? globalPositionLetterFromNumber(globalPositionNumber) : '';
+
+      const sponsorUser = findUserByRef(users, user.sponsorId);
+      const attribution = resolveReferralAttribution(rootUser!.id, user.id, users);
+      const referralStatus = attribution?.status || (isRoot ? 'owner' : 'unknown');
+      const sponsorName = user.sponsorName || sponsorUser?.fullName || sponsorUser?.username || '';
+      const sponsorUsername = sponsorUser?.username || '';
+
+      const nextAncestors = new Set(ancestors);
+      nextAncestors.add(selfKey);
 
       const node: NetworkTreeNode = {
         id: user.id,
-        name: isRoot ? `${user.fullName} (شما)` : user.fullName,
+        name: user.fullName,
         username: user.username,
         rank: user.rank,
         levelLetter: letter,
@@ -1506,18 +1665,26 @@ class DatabaseService {
         directCount: directCount,
         networkVolumeUsdt: networkVolumeUsdt,
         networkProfitUsdt: networkProfitUsdt,
-        sponsorName: user.sponsorName,
+        sponsorName,
         sponsorId: user.sponsorId,
+        sponsorUsername,
+        referralStatus,
+        referrerId: attribution?.referrerId || '',
+        referrerUsername: attribution?.referrerUsername || '',
+        referrerName: attribution?.referrerName || '',
         placementId: user.placementParentId,
         placementSide: user.placementSide,
         joinedDate: user.registrationDate,
-        children: childrenEntities.map(child => buildNode(child, depth + 1, false))
+        earningsUsdt: user.totalEarningsUsdt || 0,
+        children: childrenEntities.map(child =>
+          buildNode(child, localLevel + placementOffsetOf(child), false, nextAncestors)
+        )
       };
 
       return node;
     };
 
-    return buildNode(rootUser, 1, true);
+    return buildNode(rootUser, 0, true, new Set());
   }
 
   /**
@@ -1645,7 +1812,7 @@ class DatabaseService {
     return users[idx];
   }
 
-  deleteUser(id: string): boolean {
+  async deleteUser(id: string): Promise<boolean> {
     const users = this.getUsers();
     const query = (id || '').trim().toLowerCase();
     const target = users.find(
@@ -1654,13 +1821,17 @@ class DatabaseService {
     if (!target) return false;
 
     const cleanNum = target.id.replace(/^usr_/i, '').replace(/^dx-/i, '');
-    this.markUserDeleted([
+    const tombstoneKeys = [
       target.id,
       target.email,
       cleanNum,
       `dx-${cleanNum}`,
       `usr_${cleanNum}`
-    ]);
+    ];
+    if (_cache.serverBacked) {
+      await Promise.allSettled(tombstoneKeys.map(k => dbClient.deleteUser(k)));
+    }
+    this.markUserDeleted(tombstoneKeys, false);
 
     const fallbackSponsorId =
       target.sponsorId && target.sponsorId !== target.id ? target.sponsorId : 'Tgex Academy-ROOT';
@@ -1709,7 +1880,7 @@ class DatabaseService {
       console.error('Failed to clean up auth artifacts for deleted user', e);
     }
 
-    this.saveUsers(remaining);
+    this.saveUsers(remaining, false);
     if (remaining.length > 0) {
       this.recalculateAllNetworkEarnings();
     }
@@ -1749,6 +1920,11 @@ class DatabaseService {
         sponsorId: u.sponsorId,
         placementName: u.placementName,
         placementId: u.placementParentId,
+        placementStatus: u.placementStatus || 'ACTIVE',
+        placementDepth: u.placementDepth ?? null,
+        globalPosition: u.globalPosition || '',
+        placedBy: u.placedBy,
+        placedAt: u.placedAt,
         rank: u.rank,
         level: u.level,
         accountStatus: mappedAccountStatus,
@@ -2121,10 +2297,20 @@ class DatabaseService {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new Event('tgex_withdrawals_updated'));
     }
-    if (_cache.serverBacked) void dbClient.pushWithdrawals(requests);
+    // Replacing the whole list is an admin operation; member submissions use POST /withdrawals.
+    if (_cache.serverBacked && hasAdminToken()) void dbClient.pushWithdrawals(requests);
   }
 
-  addWithdrawalRequest(req: {
+  private async persistAdminWithdrawals(requests: WithdrawalRequest[]): Promise<boolean> {
+    if (_cache.serverBacked && hasAdminToken()) {
+      const ok = await dbClient.pushWithdrawals(requests);
+      if (!ok) return false;
+    }
+    this.saveWithdrawalRequests(requests);
+    return true;
+  }
+
+  async addWithdrawalRequest(req: {
     userId: string;
     userFullName: string;
     username: string;
@@ -2133,9 +2319,9 @@ class DatabaseService {
     walletLink?: string;
     networkType?: string;
     amountUsdt?: number;
-  }): WithdrawalRequest {
+  }): Promise<WithdrawalRequest> {
     const requests = this.getWithdrawalRequests();
-    const newReq: WithdrawalRequest = {
+    let newReq: WithdrawalRequest = {
       id: 'wreq_' + Date.now().toString(36),
       userId: req.userId,
       userFullName: req.userFullName,
@@ -2149,6 +2335,13 @@ class DatabaseService {
       submittedAtIso: new Date().toISOString(),
       status: 'pending'
     };
+    if (_cache.serverBacked) {
+      const res = await dbClient.pushWithdrawal(newReq);
+      if (!res.ok || !res.body?.data) {
+        throw new Error(res.body?.message || 'Withdrawal submission failed');
+      }
+      newReq = res.body.data as WithdrawalRequest;
+    }
     requests.unshift(newReq);
     this.saveWithdrawalRequests(requests);
     notificationService.add(req.userId, {
@@ -2161,7 +2354,7 @@ class DatabaseService {
     return newReq;
   }
 
-  approveWithdrawalRequest(id: string, adminEmail: string, txHash?: string): boolean {
+  async approveWithdrawalRequest(id: string, adminEmail: string, txHash?: string): Promise<boolean> {
     const requests = this.getWithdrawalRequests();
     const idx = requests.findIndex(r => r.id === id);
     if (idx === -1) return false;
@@ -2169,7 +2362,8 @@ class DatabaseService {
     requests[idx].reviewedByAdminEmail = adminEmail;
     requests[idx].reviewedAtPersian = getPersianDateTimeNow();
     requests[idx].txHash = txHash || '';
-    this.saveWithdrawalRequests(requests);
+    const ok = await this.persistAdminWithdrawals(requests);
+    if (!ok) return false;
     notificationService.add(requests[idx].userId, {
       category: 'financial',
       tone: 'success',
@@ -2180,7 +2374,7 @@ class DatabaseService {
     return true;
   }
 
-  rejectWithdrawalRequest(id: string, reason: string, adminEmail: string): boolean {
+  async rejectWithdrawalRequest(id: string, reason: string, adminEmail: string): Promise<boolean> {
     const requests = this.getWithdrawalRequests();
     const idx = requests.findIndex(r => r.id === id);
     if (idx === -1) return false;
@@ -2188,7 +2382,8 @@ class DatabaseService {
     requests[idx].rejectionReason = reason;
     requests[idx].reviewedByAdminEmail = adminEmail;
     requests[idx].reviewedAtPersian = getPersianDateTimeNow();
-    this.saveWithdrawalRequests(requests);
+    const ok = await this.persistAdminWithdrawals(requests);
+    if (!ok) return false;
     notificationService.add(requests[idx].userId, {
       category: 'financial',
       tone: 'danger',
@@ -2199,7 +2394,7 @@ class DatabaseService {
     return true;
   }
 
-  resetWithdrawalRequestStatus(id: string): boolean {
+  async resetWithdrawalRequestStatus(id: string): Promise<boolean> {
     const requests = this.getWithdrawalRequests();
     const idx = requests.findIndex(r => r.id === id);
     if (idx === -1) return false;
@@ -2209,21 +2404,19 @@ class DatabaseService {
     requests[idx].reviewedAtPersian = undefined;
     requests[idx].hiddenByAdmin = false;
     requests[idx].hiddenAtIso = undefined;
-    this.saveWithdrawalRequests(requests);
-    return true;
+    return this.persistAdminWithdrawals(requests);
   }
 
-  hideWithdrawalRequest(id: string): boolean {
+  async hideWithdrawalRequest(id: string): Promise<boolean> {
     const requests = this.getWithdrawalRequests();
     const idx = requests.findIndex(r => r.id === id);
     if (idx === -1) return false;
     requests[idx].hiddenByAdmin = true;
     requests[idx].hiddenAtIso = new Date().toISOString();
-    this.saveWithdrawalRequests(requests);
-    return true;
+    return this.persistAdminWithdrawals(requests);
   }
 
-  restoreHiddenWithdrawalRequests(): number {
+  async restoreHiddenWithdrawalRequests(): Promise<number> {
     const requests = this.getWithdrawalRequests();
     let restoredCount = 0;
     const updated = requests.map(r => {
@@ -2234,7 +2427,8 @@ class DatabaseService {
       return r;
     });
     if (restoredCount > 0) {
-      this.saveWithdrawalRequests(updated);
+      const ok = await this.persistAdminWithdrawals(updated);
+      if (!ok) return 0;
     }
     return restoredCount;
   }

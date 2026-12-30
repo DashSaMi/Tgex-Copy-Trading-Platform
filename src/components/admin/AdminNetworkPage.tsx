@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { AdminUserItem, PageId } from '../../types';
 import { databaseService, DbUserEntity, NetworkEarningsRow, resolveGlobalPositionNumber, globalPositionLetterFromNumber } from '../../services/db/databaseService';
 import { resolveUserDisplayName } from '../../services/db/commissionEngine';
+import { computePlacementDepths, formatGlobalPositionCode, formatGlobalPositionLabel, sameUserIdentity } from '../../services/db/positioning';
 import { AdminPlacementPanel } from './AdminPlacementPanel';
 import { useLanguage } from '../../context/LanguageContext';
 import { 
@@ -82,15 +83,16 @@ function buildDynamicTreeFromDatabase(): TreeNodeData {
   // Apex Root is the TGEX Head (DX-482917) or first root user
   const rootUser = users.find(u => u.id === 'DX-482917') || users[0];
   const processedIds = new Set<string>();
+  const placementDepths = computePlacementDepths(users);
 
   function buildNode(u: DbUserEntity, depth: number): TreeNodeData {
     processedIds.add(u.id);
     // Find direct children whose placementParentId is u.id OR whose parent is missing and attach them to root
     const directChildren = users.filter(c => {
       if (processedIds.has(c.id)) return false;
-      if (c.placementParentId === u.id) return true;
+      if (sameUserIdentity(c.placementParentId, u.id)) return true;
       // If root, also capture any unattached users
-      if (u.id === rootUser.id && (!c.placementParentId || !users.some(p => p.id === c.placementParentId))) {
+      if (u.id === rootUser.id && (!c.placementParentId || !users.some(p => sameUserIdentity(p.id, c.placementParentId)))) {
         return true;
       }
       return false;
@@ -112,11 +114,19 @@ function buildDynamicTreeFromDatabase(): TreeNodeData {
       level: u.level,
       // Global Position = absolute seat in the whole system (A..Z, uncapped).
       globalPosition: (() => {
-        const n = resolveGlobalPositionNumber({ globalPosition: u.globalPosition, level: u.level } as any);
+        const computed = placementDepths.get(u.id) ?? 0;
+        const n = computed > 0
+          ? computed
+          : resolveGlobalPositionNumber({
+              globalPosition: u.globalPosition,
+              placementDepth: u.placementDepth,
+              placementStatus: u.placementStatus,
+              level: u.level
+            } as any);
         return n > 0 ? globalPositionLetterFromNumber(n) : '';
       })(),
-      // Structural depth inside the whole-system tree (root = 0).
-      depth,
+      // Global placement depth inside the whole-system tree (root = 0).
+      depth: placementDepths.get(u.id) ?? (u.placementDepth ?? depth),
       networkSize: subtree.length, // per-node downline size (was global)
       activeUsers: activeCount,
       inactiveUsers: inactiveCount,
@@ -318,13 +328,15 @@ export const AdminNetworkPage: React.FC<AdminNetworkPageProps> = ({
             </span>
           </div>
 
-          <div className="font-bold text-white text-xs truncate">{node.name}</div>
-          <div className="text-[10px] text-slate-400 font-mono">@{node.username}</div>
+          <div className="font-bold text-white text-xs font-mono truncate">@{node.username}</div>
+          <div className="text-[10px] text-slate-400 truncate">{node.name}</div>
 
           <div className="mt-3 pt-2.5 border-t border-white/5 grid grid-cols-3 gap-1 text-[10px]">
             <div>
               <span className="text-slate-500">جایگاه سراسری:</span>
-              <div className="text-blue-400 font-mono font-bold">{node.globalPosition || '—'}</div>
+              <div className="text-blue-400 font-mono font-bold">
+                {node.globalPosition ? formatGlobalPositionCode(node.globalPosition) : '—'}
+              </div>
             </div>
             <div>
               <span className="text-slate-500">عمق سیستم:</span>
@@ -436,7 +448,7 @@ export const AdminNetworkPage: React.FC<AdminNetworkPageProps> = ({
             <div className="text-slate-400">رتبه و جایگاه:</div>
             <div className="font-bold text-cyan-400">{selectedNode.rank}</div>
             <div className="text-[10px] text-blue-400 font-mono">
-              جایگاه سراسری: {selectedNode.globalPosition || '—'}
+              {selectedNode.globalPosition ? formatGlobalPositionLabel(selectedNode.globalPosition, undefined, true) : '—'}
             </div>
             <div className="text-[10px] text-slate-400 font-mono">
               عمق در سیستم: L{selectedNode.depth}

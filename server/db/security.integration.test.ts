@@ -539,3 +539,96 @@ test('S-2 #11: real /api/auth/session accepts migrated password, rejects forged 
     await new Promise(r => { child.once('exit', r); setTimeout(r, 2000); });
   }
 });
+
+
+// ============================================================
+// 12. Admin session persistence across browser refresh (HttpOnly cookie)
+// ============================================================
+test('admin session persists via HttpOnly cookie across refresh, validates on restore, and revokes on logout', async () => {
+  reset();
+  const livePort = await getFreePort();
+  const adminEmail = 'admin-session@sec.test';
+  const adminPassword = 'AdminSessionPass1!';
+  const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      DB_FILE: STAGING_DB,
+      PORT: String(livePort),
+      ADMIN_SESSION_SECRET: 'test-admin-session-secret',
+      ADMIN_EMAIL: adminEmail,
+      ADMIN_PASSWORD: adminPassword
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let stderr = '';
+  child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
+  const liveBase = `http://127.0.0.1:${livePort}`;
+  const waitUntilReady = async () => {
+    for (let i = 0; i < 100; i++) {
+      try {
+        const r = await fetch(`${liveBase}/api/health`);
+        if (r.ok) return;
+      } catch { /* not listening yet */ }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error(`server did not start: ${stderr.slice(-1000)}`);
+  };
+
+  try {
+    await waitUntilReady();
+    const login = await fetch(`${liveBase}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: adminEmail, password: adminPassword })
+    });
+    assert.equal(login.status, 200);
+    const loginBody: any = await login.json();
+    assert.equal(loginBody.success, true);
+    assert.ok(loginBody.token);
+    assert.equal(loginBody.admin.email, adminEmail);
+    const setCookie = login.headers.get('set-cookie') || '';
+    assert.match(setCookie, /tgex_admin_session=/);
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    assert.match(setCookie, /Path=\//i);
+    const cookiePair = setCookie.split(';')[0];
+    assert.ok(cookiePair.startsWith('tgex_admin_session='));
+
+    // Simulate a browser refresh: memory is gone, only the HttpOnly cookie remains.
+    const restored = await fetch(`${liveBase}/api/admin/session`, {
+      headers: { Cookie: cookiePair }
+    });
+    assert.equal(restored.status, 200);
+    const restoredBody: any = await restored.json();
+    assert.equal(restoredBody.success, true);
+    assert.equal(restoredBody.token, loginBody.token);
+    assert.equal(restoredBody.admin.email, adminEmail);
+    assert.equal(restoredBody.admin.role, 'super_admin');
+
+    // Cookie alone authenticates admin APIs too (no token in browser storage).
+    const verified = await fetch(`${liveBase}/api/admin/verify`, { headers: { Cookie: cookiePair } });
+    assert.equal(verified.status, 200);
+    assert.equal((await verified.json()).valid, true);
+    const snapshot = await fetch(`${liveBase}/api/db/snapshot`, { headers: { Cookie: cookiePair } });
+    assert.equal(snapshot.status, 200);
+
+    // No cookie / tampered cookie cannot restore a session.
+    assert.equal((await fetch(`${liveBase}/api/admin/session`)).status, 401);
+    assert.equal((await fetch(`${liveBase}/api/admin/session`, { headers: { Cookie: 'tgex_admin_session=forged.token' } })).status, 401);
+
+    // Explicit logout revokes the token and clears the cookie.
+    const logout = await fetch(`${liveBase}/api/admin/logout`, {
+      method: 'POST',
+      headers: { Cookie: cookiePair }
+    });
+    assert.equal(logout.status, 200);
+    const clearCookie = logout.headers.get('set-cookie') || '';
+    assert.match(clearCookie, /tgex_admin_session=;/);
+    assert.equal((await fetch(`${liveBase}/api/admin/session`, { headers: { Cookie: cookiePair } })).status, 401);
+    assert.equal((await fetch(`${liveBase}/api/admin/verify`, { headers: { Authorization: `Bearer ${loginBody.token}` } })).status, 401);
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise(r => { child.once('exit', r); setTimeout(r, 2000); });
+  }
+});

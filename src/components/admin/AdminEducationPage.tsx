@@ -30,7 +30,8 @@ import {
   Globe,
   Loader2,
   Pencil,
-  ShieldAlert
+  ShieldAlert,
+  Image as ImageIcon
 } from 'lucide-react';
 
 interface AdminEducationPageProps {
@@ -41,6 +42,9 @@ interface EditorState {
   id?: string;
   title: string;
   description: string;
+  titleEn: string;
+  descriptionEn: string;
+  coverImage: string;
   type: EducationType;
   source: EducationSource;
   url: string;
@@ -50,10 +54,14 @@ interface EditorState {
 
 const VIDEO_MAX_BYTES = 50 * 1024 * 1024;
 const PDF_MAX_BYTES = 25 * 1024 * 1024;
+const COVER_MAX_BYTES = 5 * 1024 * 1024;
 
 const emptyEditor = (): EditorState => ({
   title: '',
   description: '',
+  titleEn: '',
+  descriptionEn: '',
+  coverImage: '',
   type: 'video',
   source: 'link',
   url: '',
@@ -66,10 +74,12 @@ export const AdminEducationPage: React.FC<AdminEducationPageProps> = ({ onNaviga
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
   const [editor, setEditor] = useState<EditorState | null>(null);
   const [search, setSearch] = useState('');
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
 
   const canWrite = adminAuthService.hasWritePermission();
   const canDelete = adminAuthService.hasDeletePermission();
@@ -140,6 +150,34 @@ export const AdminEducationPage: React.FC<AdminEducationPageProps> = ({ onNaviga
     }
   };
 
+  const handlePickCover = async (file: File) => {
+    if (!editor) return;
+    if (!/^image\/(jpeg|jpg|png|webp)$/i.test(file.type)) {
+      notify('err', 'فرمت تصویر کاور باید JPG، PNG یا WEBP باشد.');
+      return;
+    }
+    if (file.size > COVER_MAX_BYTES) {
+      notify('err', 'حجم تصویر کاور باید کمتر از ۵ مگابایت باشد.');
+      return;
+    }
+    setUploadingCover(true);
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const res = await adminUploadEducationFile(dataUrl, file.name, 'image');
+      if (!res.success || !res.url) {
+        notify('err', res.message || 'آپلود تصویر کاور با خطا مواجه شد.');
+      } else {
+        setEditor(prev => (prev ? { ...prev, coverImage: res.url as string } : prev));
+        notify('ok', 'تصویر کاور با موفقیت آپلود شد.');
+      }
+    } catch {
+      notify('err', 'خواندن تصویر ناموفق بود.');
+    } finally {
+      setUploadingCover(false);
+      if (coverInputRef.current) coverInputRef.current.value = '';
+    }
+  };
+
   const handleSave = async () => {
     if (!editor) return;
     if (!editor.title.trim()) {
@@ -158,12 +196,20 @@ export const AdminEducationPage: React.FC<AdminEducationPageProps> = ({ onNaviga
       notify('err', 'انتخاب حداقل یک رتبه (یا Global) الزامی است.');
       return;
     }
+    const cover = editor.coverImage.trim();
+    if (cover && !/^(https?:\/\/|\/uploads\/)/i.test(cover)) {
+      notify('err', 'آدرس تصویر کاور باید لینک http/https یا فایل آپلودشده باشد.');
+      return;
+    }
 
     setSaving(true);
     const res = await adminSaveEducation({
       id: editor.id,
       title: editor.title.trim(),
       description: editor.description.trim(),
+      titleEn: editor.titleEn.trim(),
+      descriptionEn: editor.descriptionEn.trim(),
+      coverImage: cover,
       type: editor.type,
       source: editor.source,
       url: editor.url.trim(),
@@ -309,6 +355,30 @@ export const AdminEducationPage: React.FC<AdminEducationPageProps> = ({ onNaviga
               />
             </div>
 
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold text-slate-400">عنوان انگلیسی (اختیاری — نمایش در حالت English)</label>
+              <input
+                type="text"
+                dir="ltr"
+                value={editor.titleEn}
+                onChange={e => setEditor({ ...editor, titleEn: e.target.value })}
+                placeholder="e.g. Copy Trading Fundamentals"
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold text-slate-400">توضیحات انگلیسی (اختیاری)</label>
+              <textarea
+                rows={2}
+                dir="ltr"
+                value={editor.descriptionEn}
+                onChange={e => setEditor({ ...editor, descriptionEn: e.target.value })}
+                placeholder="Short English description for the card"
+                className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-slate-200 text-xs leading-relaxed focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+
             {/* Type */}
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold text-slate-400">نوع محتوا *</label>
@@ -410,6 +480,77 @@ export const AdminEducationPage: React.FC<AdminEducationPageProps> = ({ onNaviga
                   {editor.url}
                 </div>
               )}
+            </div>
+
+            {/* Cover image — 16:9 card thumbnail */}
+            <div className="space-y-2 sm:col-span-2 p-4 rounded-2xl bg-slate-950/50 border border-white/10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
+                  <ImageIcon className="w-3.5 h-3.5 text-purple-400" />
+                  <span>تصویر کاور ۱۶:۹ (اختیاری — تامنیل کارت)</span>
+                </label>
+                <span className="text-[10px] text-slate-500 font-mono">16:9 · JPG / PNG / WEBP · max 5MB</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
+                <div className="sm:col-span-2 space-y-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={editor.coverImage}
+                    onChange={e => setEditor({ ...editor, coverImage: e.target.value })}
+                    placeholder="https://example.com/cover.jpg or upload image"
+                    className="w-full px-4 py-2.5 rounded-xl bg-slate-950 border border-white/10 text-white text-xs font-mono focus:outline-none focus:border-purple-500"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={coverInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={e => {
+                        const file = e.target.files?.[0];
+                        if (file) void handlePickCover(file);
+                      }}
+                      className="max-w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/10 text-slate-300 text-[11px] file:mr-2 file:px-2.5 file:py-1 file:rounded-lg file:border-0 file:bg-slate-800 file:text-slate-200 file:text-[10px] file:font-bold"
+                    />
+                    {uploadingCover && (
+                      <span className="flex items-center gap-1.5 text-[11px] text-purple-300">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        در حال آپلود کاور...
+                      </span>
+                    )}
+                    {editor.coverImage && (
+                      <button
+                        type="button"
+                        onClick={() => setEditor({ ...editor, coverImage: '' })}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 text-rose-300 border border-rose-500/25 text-[10px] font-bold hover:bg-rose-500/20 transition cursor-pointer"
+                      >
+                        حذف کاور
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-500 leading-relaxed">
+                    برای فایل‌های PDF و ویدیوهای لینکی، این تصویر به‌صورت تامنیل ۱۶:۹ در کارت صفحه آموزش نمایش داده می‌شود.
+                  </p>
+                </div>
+
+                <div className="w-full">
+                  {editor.coverImage ? (
+                    <div className="w-full aspect-video rounded-xl overflow-hidden border border-white/10 bg-slate-950">
+                      <img
+                        src={editor.coverImage}
+                        alt="Cover preview"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <div className="w-full aspect-video rounded-xl border border-dashed border-white/15 bg-slate-950 flex flex-col items-center justify-center gap-1.5 text-slate-600">
+                      <ImageIcon className="w-6 h-6" />
+                      <span className="text-[10px] font-bold">پیش‌نمایش ۱۶:۹</span>
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
 
             {/* Rank selection (required) */}
@@ -517,15 +658,24 @@ export const AdminEducationPage: React.FC<AdminEducationPageProps> = ({ onNaviga
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-3 min-w-0">
-                  <div
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      item.type === 'video' ? 'bg-cyan-500/15 text-cyan-300' : 'bg-rose-500/15 text-rose-300'
-                    }`}
-                  >
-                    {item.type === 'video' ? <PlayCircle className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
-                  </div>
+                  {item.coverImage ? (
+                    <div className="w-24 aspect-video rounded-lg overflow-hidden border border-white/10 bg-slate-950 shrink-0">
+                      <img src={item.coverImage} alt={item.title} className="w-full h-full object-cover" />
+                    </div>
+                  ) : (
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                        item.type === 'video' ? 'bg-cyan-500/15 text-cyan-300' : 'bg-rose-500/15 text-rose-300'
+                      }`}
+                    >
+                      {item.type === 'video' ? <PlayCircle className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+                    </div>
+                  )}
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-white leading-snug">{item.title}</h3>
+                    {item.titleEn && (
+                      <p className="text-[11px] text-cyan-300/80 mt-0.5 leading-snug" dir="ltr">{item.titleEn}</p>
+                    )}
                     {item.description && (
                       <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">{item.description}</p>
                     )}
@@ -564,6 +714,9 @@ export const AdminEducationPage: React.FC<AdminEducationPageProps> = ({ onNaviga
                       id: item.id,
                       title: item.title,
                       description: item.description,
+                      titleEn: item.titleEn || '',
+                      descriptionEn: item.descriptionEn || '',
+                      coverImage: item.coverImage || '',
                       type: item.type,
                       source: item.source,
                       url: item.url,

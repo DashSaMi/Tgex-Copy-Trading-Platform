@@ -21,7 +21,7 @@ export function readStoredTheme(): Theme {
   } catch {
     // localStorage can be unavailable in private contexts
   }
-  return 'dark';
+  return 'light';
 }
 
 function applyThemeClass(theme: Theme) {

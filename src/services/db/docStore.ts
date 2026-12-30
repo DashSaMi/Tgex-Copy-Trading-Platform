@@ -95,6 +95,14 @@ export function hydrateDocuments(docs: Record<string, any> | undefined, serverBa
   }
 }
 
+/** Replace the server-backed document mirror while preserving local-only keys. */
+export function replaceDocuments(docs: Record<string, any> | undefined, serverBacked = true): void {
+  for (const key of Object.keys(_docs)) {
+    if (!isLocalOnlyDocKey(key)) delete _docs[key];
+  }
+  hydrateDocuments(docs, serverBacked);
+}
+
 export function isDocStoreHydrated(): boolean {
   return _hydrated;
 }

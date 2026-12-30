@@ -652,3 +652,114 @@ test('user session: verifyUserPassword accepts a scrypt credential and rejects w
   assert.equal(repo.verifyUserPassword('u1@pos.test', 'wrong'), null);
   assert.equal(repo.verifyUserPassword('missing@pos.test', 'S3cret-pass'), null);
 });
+
+test('local position: owner 0/20, offset-2 member is Local B/2 on ancestor dashboard, with Global C unchanged', () => {
+  reset();
+  addActive({ id: 'APEX' });
+  addActive({ id: 'WEB', sponsorId: 'APEX', placementParentId: 'APEX', placementOffset: 1 });
+  addActive({ id: 'SAMI', sponsorId: 'WEB', placementParentId: 'WEB', placementOffset: 2 });
+
+  const onWeb = repo.getLocalPositionForViewer('WEB', 'SAMI')!;
+  assert.equal(onWeb.isInLocalNetwork, true);
+  assert.equal(onWeb.localLevel, 2);
+  assert.equal(onWeb.localPosition, 'B');
+  assert.equal(onWeb.globalLevel, 3);
+  assert.equal(onWeb.globalPosition, 'C');
+
+  const onOwn = repo.getLocalPositionForViewer('SAMI', 'SAMI')!;
+  assert.equal(onOwn.isRoot, true);
+  assert.equal(onOwn.localLevel, 0);
+  assert.equal(onOwn.localPosition, '');
+  assert.equal(onOwn.globalLevel, 3, 'global seat does not change with the viewer');
+  assert.equal(onOwn.globalPosition, 'C');
+
+  const webOwn = repo.getLocalPositionForViewer('WEB', 'WEB')!;
+  assert.equal(webOwn.localLevel, 0);
+  assert.equal(webOwn.localPosition, '');
+  assert.equal(webOwn.globalPosition, 'A');
+
+  const onApex = repo.getLocalPositionForViewer('APEX', 'SAMI')!;
+  assert.equal(onApex.localLevel, 3);
+  assert.equal(onApex.localPosition, 'C');
+  assert.equal(onApex.globalPosition, 'C');
+});
+
+test('owner is 0/20 and the first placed member below the owner is 1/20', () => {
+  reset();
+  addActive({ id: 'APEX' });
+  addActive({ id: 'OWNER', sponsorId: 'APEX', placementParentId: 'APEX', placementOffset: 1 });
+  addActive({ id: 'FIRST', sponsorId: 'OWNER', placementParentId: 'OWNER', placementOffset: 1 });
+
+  const owner = repo.getLocalPositionForViewer('OWNER', 'OWNER')!;
+  assert.equal(owner.isRoot, true);
+  assert.equal(owner.localLevel, 0);
+  assert.equal(owner.localPosition, '');
+  assert.equal(owner.commissionLevel, 0);
+
+  const first = repo.getLocalPositionForViewer('OWNER', 'FIRST')!;
+  assert.equal(first.isRoot, false);
+  assert.equal(first.isInLocalNetwork, true);
+  assert.equal(first.localLevel, 1);
+  assert.equal(first.localPosition, 'A');
+  assert.equal(first.commissionLevel, 1);
+
+  // The owner is never a member of their own 20-layer commission matrix.
+  const ownerLevels = repo.getRelative20LevelsForUser('OWNER');
+  assert.equal(ownerLevels.levels.length, 20);
+  assert.ok(ownerLevels.levels.every(l => !l.members.some(m => m.id === 'OWNER')));
+  const firstMatrix = ownerLevels.levels.find(l => l.levelNumber === 1)!;
+  assert.equal(firstMatrix.commissionRatePercent, 3);
+  assert.deepEqual(firstMatrix.members.map(m => m.id), ['FIRST']);
+});
+
+test('viewer snapshots include full global ancestry; global E5 and referral attribution stay viewer-relative', () => {
+  reset();
+  addActive({ id: 'APEX' });
+  addActive({ id: 'WEB', sponsorId: 'APEX', placementParentId: 'APEX', placementOffset: 1 });
+  addActive({ id: 'LET', sponsorId: 'WEB', placementParentId: 'WEB', placementOffset: 1 });
+  addActive({ id: 'SAMI', sponsorId: 'WEB', placementParentId: 'WEB', placementOffset: 2 });
+  addActive({ id: 'TEAM', sponsorId: 'LET', placementParentId: 'LET', placementOffset: 3 });
+
+  // Every viewer snapshot carries the full ancestry chain to the apex.
+  for (const id of ['WEB', 'LET', 'SAMI', 'TEAM']) {
+    const snap = repo.getSnapshotForUser(repo.getUserById(id)!);
+    const ids = new Set(snap.networkUsers.map(u => u.id));
+    assert.ok(ids.has('APEX'), `${id} snapshot must include apex`);
+    assert.ok(ids.has('WEB'), `${id} snapshot must include WEB ancestor`);
+  }
+
+  const teamOnWeb = repo.getLocalPositionForViewer('WEB', 'TEAM')!;
+  assert.equal(teamOnWeb.globalLevel, 5);
+  assert.equal(teamOnWeb.globalPosition, 'E');
+  assert.equal(teamOnWeb.localLevel, 4);
+  assert.equal(teamOnWeb.localPosition, 'D');
+  assert.equal(teamOnWeb.referralStatus, 'indirect');
+
+  const teamOnLet = repo.getLocalPositionForViewer('LET', 'TEAM')!;
+  assert.equal(teamOnLet.globalLevel, 5, 'global position must not change with the viewer');
+  assert.equal(teamOnLet.globalPosition, 'E');
+  assert.equal(teamOnLet.localLevel, 3);
+  assert.equal(teamOnLet.localPosition, 'C');
+  assert.equal(teamOnLet.referralStatus, 'direct');
+  assert.equal(teamOnLet.referrerUsername, 'LET');
+
+  assert.equal(repo.getLocalPositionForViewer('WEB', 'SAMI')!.referralStatus, 'direct');
+  assert.equal(repo.getLocalPositionForViewer('WEB', 'LET')!.referralStatus, 'direct');
+  assert.equal(repo.getLocalPositionForViewer('usr_WEB', 'SAMI')!.referralStatus, 'direct');
+
+  // Commission percentages stay attached to the correct local layers:
+  // WEB local 1/20 = 3%, 2/20 = 2%, 4/20 = 1.2%; LET local 3/20 = 1.6%.
+  const webLevels = repo.getRelative20LevelsForUser('WEB').levels;
+  const webByNum = new Map(webLevels.map(l => [l.levelNumber, l]));
+  assert.equal(webByNum.get(1)!.commissionRatePercent, 3);
+  assert.deepEqual(webByNum.get(1)!.members.map(m => m.id), ['LET']);
+  assert.equal(webByNum.get(2)!.commissionRatePercent, 2);
+  assert.deepEqual(webByNum.get(2)!.members.map(m => m.id), ['SAMI']);
+  assert.equal(webByNum.get(3)!.users, 0);
+  assert.equal(webByNum.get(4)!.commissionRatePercent, 1.2);
+  assert.deepEqual(webByNum.get(4)!.members.map(m => m.id), ['TEAM']);
+  const letLevels = repo.getRelative20LevelsForUser('LET').levels;
+  const letByNum = new Map(letLevels.map(l => [l.levelNumber, l]));
+  assert.equal(letByNum.get(3)!.commissionRatePercent, 1.6);
+  assert.deepEqual(letByNum.get(3)!.members.map(m => m.id), ['TEAM']);
+});

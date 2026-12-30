@@ -1,137 +1,91 @@
 import { SupportTicket, TicketMessage } from '../types';
-import { getDoc, setDoc } from './db/docStore';
+import { dbClient, getAuthToken } from './db/dbClient';
 
-const TICKETS_DOC_KEY = 'support_tickets';
+const TICKETS_EVENT = 'tgex_support_tickets_updated';
 
 class TicketService {
-  private getStoredTickets(): SupportTicket[] {
-    const stored = getDoc<SupportTicket[] | null>(TICKETS_DOC_KEY, null);
-    if (Array.isArray(stored)) return stored;
-    return [];
+  private tickets: SupportTicket[] = [];
+
+  private emit(): void {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event(TICKETS_EVENT));
+      window.dispatchEvent(new Event('tgex_database_updated'));
+    }
   }
 
-  private saveTickets(tickets: SupportTicket[]) {
-    setDoc(TICKETS_DOC_KEY, tickets);
-    // Trigger window events to sync UI in real-time
-    window.dispatchEvent(new Event('tgex_database_updated'));
-    window.dispatchEvent(new Event('tgex_support_tickets_updated'));
+  private replaceTicket(updated: SupportTicket | null | undefined): void {
+    if (!updated?.id) return;
+    const idx = this.tickets.findIndex(t => t.id === updated.id);
+    if (idx === -1) this.tickets.unshift(updated);
+    else this.tickets[idx] = updated;
+    this.emit();
+  }
+
+  /** Load tickets from SQL (own tickets for members, all tickets for admins). */
+  async refreshTickets(): Promise<SupportTicket[]> {
+    const res = await dbClient.getTickets();
+    if (res.ok && Array.isArray(res.body?.data)) {
+      this.tickets = res.body.data as SupportTicket[];
+      this.emit();
+    }
+    return this.getAllTickets();
   }
 
   getAllTickets(): SupportTicket[] {
-    return this.getStoredTickets();
+    return this.tickets.map(t => ({ ...t, messages: [...(t.messages || [])] }));
   }
 
   getUserTickets(userId: string): SupportTicket[] {
-    return this.getStoredTickets().filter(t => t.userId === userId);
+    const key = String(userId || '').toLowerCase();
+    return this.getAllTickets().filter(t =>
+      String(t.userId || '').toLowerCase() === key ||
+      (!!t.userEmail && t.userEmail.toLowerCase() === key)
+    );
   }
 
   getTicketById(ticketId: string): SupportTicket | undefined {
-    return this.getStoredTickets().find(t => t.id === ticketId);
+    return this.getAllTickets().find(t => t.id === ticketId);
   }
 
-  createTicket(
+  async createTicket(
     userId: string,
     userEmail: string,
     userFullName: string,
     category: string,
     description: string,
     imageUrl?: string
-  ): SupportTicket {
-    const tickets = this.getStoredTickets();
-    const now = new Date();
-    const persianDate = this.getPersianDateTimeString(now);
-
-    const newTicket: SupportTicket = {
-      id: `TCK-${Math.floor(1000 + Math.random() * 9000)}`,
-      userId,
-      userEmail,
-      userFullName,
-      category,
-      description,
-      imageUrl,
-      createdAt: persianDate,
-      updatedAt: persianDate,
-      status: 'pending',
-      messages: [
-        {
-          id: `msg-${Date.now()}`,
-          sender: 'user',
-          senderName: userFullName,
-          message: description,
-          createdAt: persianDate
-        }
-      ]
-    };
-
-    tickets.push(newTicket);
-    this.saveTickets(tickets);
-    return newTicket;
-  }
-
-  addMessage(ticketId: string, sender: 'user' | 'admin', senderName: string, message: string): boolean {
-    const tickets = this.getStoredTickets();
-    const ticketIdx = tickets.findIndex(t => t.id === ticketId);
-    if (ticketIdx === -1) return false;
-
-    const now = new Date();
-    const persianDate = this.getPersianDateTimeString(now);
-
-    const newMessage: TicketMessage = {
-      id: `msg-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-      sender,
-      senderName,
-      message,
-      createdAt: persianDate
-    };
-
-    tickets[ticketIdx].messages.push(newMessage);
-    tickets[ticketIdx].updatedAt = persianDate;
-    
-    // Auto status state transitions per requirements:
-    if (sender === 'admin') {
-      // "after each chat it form admin it make pending chat as readed and aswer"
-      tickets[ticketIdx].status = 'read_and_answered';
-    } else {
-      tickets[ticketIdx].status = 'pending';
+  ): Promise<SupportTicket> {
+    const payload = { userId, userEmail, userFullName, category, description, imageUrl };
+    const res = getAuthToken()
+      ? await dbClient.createTicket(payload)
+      : await dbClient.createPublicTicket(payload);
+    if (!res.ok || !res.body?.data) {
+      throw new Error(res.body?.message || 'ایجاد تیکت پشتیبانی ناموفق بود.');
     }
+    const created = res.body.data as SupportTicket;
+    this.replaceTicket(created);
+    return created;
+  }
 
-    this.saveTickets(tickets);
+  async addMessage(ticketId: string, sender: 'user' | 'admin', senderName: string, message: string): Promise<boolean> {
+    const res = await dbClient.addTicketMessage(ticketId, message);
+    if (!res.ok || !res.body?.data) return false;
+    this.replaceTicket(res.body.data as SupportTicket);
     return true;
   }
 
-  endTicket(ticketId: string): boolean {
-    const tickets = this.getStoredTickets();
-    const ticketIdx = tickets.findIndex(t => t.id === ticketId);
-    if (ticketIdx === -1) return false;
-
-    tickets[ticketIdx].status = 'ended';
-    tickets[ticketIdx].updatedAt = this.getPersianDateTimeString(new Date());
-    
-    this.saveTickets(tickets);
+  async endTicket(ticketId: string): Promise<boolean> {
+    const res = await dbClient.endTicket(ticketId);
+    if (!res.ok || !res.body?.data) return false;
+    this.replaceTicket(res.body.data as SupportTicket);
     return true;
   }
 
-  rateTicket(ticketId: string, ratingPoints: number): boolean {
-    const tickets = this.getStoredTickets();
-    const ticketIdx = tickets.findIndex(t => t.id === ticketId);
-    if (ticketIdx === -1) return false;
-
-    tickets[ticketIdx].ratingPoints = ratingPoints;
-    this.saveTickets(tickets);
+  async rateTicket(ticketId: string, ratingPoints: number): Promise<boolean> {
+    const res = await dbClient.rateTicket(ticketId, ratingPoints);
+    if (!res.ok || !res.body?.data) return false;
+    this.replaceTicket(res.body.data as SupportTicket);
     return true;
-  }
-
-  private getPersianDateTimeString(date: Date): string {
-    const optionDate = { year: 'numeric', month: '2-digit', day: '2-digit' } as const;
-    const optionTime = { hour: '2-digit', minute: '2-digit' } as const;
-    
-    try {
-      const pDate = new Intl.DateTimeFormat('fa-IR', optionDate).format(date);
-      const pTime = new Intl.DateTimeFormat('fa-IR', optionTime).format(date);
-      return `${pDate} ساعت ${pTime}`;
-    } catch {
-      return date.toLocaleString();
-    }
   }
 }
 

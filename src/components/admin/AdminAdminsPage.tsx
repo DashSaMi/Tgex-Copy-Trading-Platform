@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { PageId, AdminRoleType, AdminTab } from '../../types';
 import { adminAuthService, AdminAccount, ROLE_PERMISSIONS } from '../../services/adminAuthService';
 import { 
@@ -50,6 +50,14 @@ export const AdminAdminsPage: React.FC<{
   onNavigate?: (page: PageId) => void 
 }> = ({ currentAdminRole }) => {
   const [admins, setAdmins] = useState<AdminAccount[]>(adminAuthService.getAllAdmins());
+
+  useEffect(() => {
+    let cancelled = false;
+    void adminAuthService.refreshAdmins().then((list) => {
+      if (!cancelled) setAdmins(list);
+    });
+    return () => { cancelled = true; };
+  }, []);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newFullName, setNewFullName] = useState('');
   const [newEmail, setNewEmail] = useState('');
@@ -85,7 +93,7 @@ export const AdminAdminsPage: React.FC<{
     [admins, safeCurrentPage]
   );
 
-  const handleCreateAdmin = (e: React.FormEvent) => {
+  const handleCreateAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     const currentAdmin = adminAuthService.getCurrentAdmin() || {
       id: 'ADM-001',
@@ -111,30 +119,34 @@ export const AdminAdminsPage: React.FC<{
       return;
     }
 
-    const created = adminAuthService.createAdmin(
-      newEmail,
-      newFullName,
-      newUsername,
-      newRole,
-      currentAdmin,
-      newPassword,
-      newAllowedTabs,
-      newPermissionLevel
-    );
+    try {
+      const created = await adminAuthService.createAdmin(
+        newEmail,
+        newFullName,
+        newUsername,
+        newRole,
+        currentAdmin,
+        newPassword,
+        newAllowedTabs,
+        newPermissionLevel
+      );
 
-    setAdmins(adminAuthService.getAllAdmins());
-    setShowCreateModal(false);
-    setNewFullName('');
-    setNewEmail('');
-    setNewUsername('');
-    setNewPassword('');
-    setNewRole('admin');
-    setNewPermissionLevel('write');
-    setNewAllowedTabs(['dashboard', 'users', 'withdrawals', 'network', 'levels']);
-    showToast(`حساب مدیر جدید برای "${created.fullName}" با کلمه عبور اختصاصی ایجاد شد.`);
+      setAdmins(await adminAuthService.refreshAdmins());
+      setShowCreateModal(false);
+      setNewFullName('');
+      setNewEmail('');
+      setNewUsername('');
+      setNewPassword('');
+      setNewRole('admin');
+      setNewPermissionLevel('write');
+      setNewAllowedTabs(['dashboard', 'users', 'withdrawals', 'network', 'levels']);
+      showToast(`حساب مدیر جدید برای "${created.fullName}" با کلمه عبور اختصاصی ایجاد شد.`);
+    } catch (err) {
+      showToast((err as Error)?.message || 'ایجاد حساب مدیریتی ناموفق بود.');
+    }
   };
 
-  const handleToggleStatus = (adminId: string) => {
+  const handleToggleStatus = async (adminId: string) => {
     const currentAdmin = adminAuthService.getCurrentAdmin() || {
       id: 'ADM-001',
       email: 'admin',
@@ -149,9 +161,9 @@ export const AdminAdminsPage: React.FC<{
       avatar: 'SA'
     };
 
-    const success = adminAuthService.toggleAdminStatus(adminId, currentAdmin);
+    const success = await adminAuthService.toggleAdminStatus(adminId, currentAdmin);
     if (success) {
-      setAdmins(adminAuthService.getAllAdmins());
+      setAdmins(await adminAuthService.refreshAdmins());
       showToast('وضعیت حساب کاربری مدیر به‌روزرسانی شد.');
     } else {
       showToast('امکان غیرفعال‌سازی مدیر ارشد (Super Admin) وجود ندارد.');
@@ -474,9 +486,10 @@ export const AdminAdminsPage: React.FC<{
                     className="w-full p-3 bg-slate-950 border border-white/10 rounded-2xl text-xs text-white focus:outline-none focus:border-rose-500 font-sans"
                   >
                     <option value="admin">مدیر سیستم (Admin)</option>
-                    <option value="compliance_admin">ناظر احراز هویت (Compliance)</option>
-                    <option value="financial_admin">مدیر امور مالی (Finance)</option>
-                    <option value="support_admin">پشتیبانی و محتوا (Support)</option>
+                    <option value="compliance_admin">انطباق و احراز هویت (Compliance)</option>
+                    <option value="financial_admin">مالی و برداشت (Financial)</option>
+                    <option value="support_admin">پشتیبانی (Support)</option>
+                    <option value="viewer">ناظر سیستم (Viewer)</option>
                   </select>
                 </div>
 

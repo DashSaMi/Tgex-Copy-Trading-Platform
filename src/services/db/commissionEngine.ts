@@ -102,7 +102,8 @@ export function isApexHeadRef(ref?: string | null): boolean {
     clean === APEX_ROOT_USER_ID.toLowerCase() ||
     clean === 'tgex-head' ||
     clean === 'tgex_head' ||
-    clean === 'saman.karimian12@gmail.com'
+    clean === 'saman.karimian12@gmail.com' ||
+    clean === 'admin_noreply@gmail.com'
   );
 }
 
@@ -686,6 +687,18 @@ export const RANK_DISPLAY_NAMES: Record<string, string> = {
 
 export function unlockedSpanForTier(tierId: string): number {
   return RANK_UNLOCKED_LEVELS[tierId] ?? 3;
+}
+
+/**
+ * Number of local network layers a member may see based on their rank alone
+ * (Starter 3, Stager 5, Trainer 10, Advisor 15, Guide+ 20). This is a
+ * visibility/access rule, separate from commission eligibility: a member whose
+ * active capital is still below the threshold keeps the same visible layers,
+ * while payout status continues to be decided by the commission engine.
+ */
+export function accessibleLayerCountForRank(rankStr?: string, override?: string): number {
+  const span = unlockedSpanForTier(resolveRankTier(rankStr, override));
+  return Math.max(1, Math.min(MAX_LEVELS, span));
 }
 
 export function rankOrderOf(rankStr?: string, override?: string): number {

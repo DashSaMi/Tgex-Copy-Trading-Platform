@@ -1,8 +1,16 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { translations, TranslationKey } from './translations';
+import {
+  LANGUAGE_STORAGE_KEY,
+  detectBrowserLanguage,
+  detectLanguagePriority,
+  updateUrlLanguage,
+  type Language
+} from './languageDetection';
 
-export type Language = 'fa' | 'en';
+export type { Language };
 export type Direction = 'rtl' | 'ltr';
+export { LANGUAGE_STORAGE_KEY, detectLanguagePriority };
 
 interface LanguageContextType {
   language: Language;
@@ -17,37 +25,18 @@ interface LanguageContextType {
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
-export const LANGUAGE_STORAGE_KEY = 'tgex_preferred_language';
-
 /**
- * Default language for first-time visitors, based on their location:
- * Iran => Persian (`fa`), everywhere else => English (`en`).
- *
- * Detection is offline and instant: the IANA timezone (`Asia/Tehran` for Iran)
- * plus the browser locale as a fallback signal. A previously chosen language is
- * always respected and handled before this runs.
+ * Default language for first-time visitors. Priority is deterministic:
+ * saved/manual preference > explicit `?lang=` URL > browser preferred language
+ * > geographic timezone fallback (Asia/Tehran) > English. A VPN or Iranian
+ * timezone never overrides an explicit preference or an English browser.
  */
 export function detectDefaultLanguage(): Language {
-  try {
-    const tz = (Intl.DateTimeFormat().resolvedOptions().timeZone || '').toLowerCase();
-    const nav = (typeof navigator !== 'undefined' ? navigator.language || '' : '').toLowerCase();
-    const isIran = tz.includes('tehran') || nav.startsWith('fa') || nav.includes('-ir');
-    return isIran ? 'fa' : 'en';
-  } catch {
-    return 'en';
-  }
+  return detectBrowserLanguage();
 }
 
 export const LanguageProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
-  const [language, setLanguageState] = useState<Language>(() => {
-    try {
-      const saved = localStorage.getItem(LANGUAGE_STORAGE_KEY);
-      if (saved === 'en' || saved === 'fa') return saved;
-    } catch {
-      // ignore
-    }
-    return detectDefaultLanguage();
-  });
+  const [language, setLanguageState] = useState<Language>(() => detectDefaultLanguage());
 
   const [isChangingLanguage, setIsChangingLanguage] = useState<boolean>(false);
   const [targetLanguage, setTargetLanguage] = useState<Language | null>(null);
@@ -76,13 +65,14 @@ export const LanguageProvider: React.FC<{ children: ReactNode }> = ({ children }
     } catch {
       // ignore
     }
+    updateUrlLanguage(newLang);
   };
 
   const toggleLanguage = () => {
     changeLanguage(language === 'fa' ? 'en' : 'fa');
   };
 
-  const t = (key: string, fallback?: string): string => {
+  const t = (key: TranslationKey, fallback?: string): string => {
     const langDict = translations[language] as Record<string, string> | undefined;
     if (langDict && langDict[key]) {
       return langDict[key];

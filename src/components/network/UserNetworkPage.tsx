@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { User, PageId, NetworkTreeNode } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
-import { databaseService, formatReferralCode, resolveGlobalPositionNumber, globalPositionLetterFromNumber } from '../../services/db/databaseService';
+import { databaseService, formatReferralCode, resolveGlobalPositionNumber, globalPositionLetterFromNumber, LEVEL_COMMISSION_RATES, getAccessibleLocalLayerCount } from '../../services/db/databaseService';
+import { sameUserIdentity, formatLocalPositionLabel, formatLocalOwnerLabel, formatGlobalPositionCode, formatGlobalPositionLabel } from '../../services/db/positioning';
 import { 
   Users, 
   UserCheck, 
@@ -9,6 +10,7 @@ import {
   UserPlus, 
   Search, 
   Filter, 
+  Clock, 
   ShieldCheck, 
   ChevronDown, 
   ChevronRight, 
@@ -43,6 +45,19 @@ interface UserNetworkPageProps {
 export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNavigate }) => {
   const { t, language } = useLanguage();
   const isRtl = language === 'fa';
+  const ownerLabel = isRtl ? 'مالک' : 'Owner';
+  const ownerPositionLabel = formatLocalOwnerLabel(isRtl);
+  const formatLocal = (number: number, letter?: string) => formatLocalPositionLabel(number, letter, isRtl);
+  const formatGlobal = (letter?: string, number?: number) => formatGlobalPositionLabel(letter, number, isRtl);
+  const formatGlobalCode = (letter?: string, number?: number) => formatGlobalPositionCode(letter, number);
+  const relationshipLabel = (rel: 'root' | 'direct' | 'indirect' | 'unknown') =>
+    rel === 'root'
+      ? ownerLabel
+      : rel === 'direct'
+        ? (isRtl ? 'مستقیم' : 'Direct')
+        : rel === 'indirect'
+          ? (isRtl ? 'غیرمستقیم' : 'Indirect')
+          : (isRtl ? 'نامشخص' : 'Unknown');
 
   const [dbTick, setDbTick] = useState(0);
 
@@ -169,7 +184,14 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     (((relationalData?.user as any)?.placementStatus ?? myDbUser?.placementStatus) === 'PENDING_PLACEMENT');
   
   const myRankName = relationalData?.user?.rank || myDbUser?.rank || user.rankName || (isRtl ? 'عضو جدید (New Member)' : 'New Member');
-  const myLevelName = relationalData?.user?.level || myDbUser?.level || user.networkLevel || (isRtl ? 'سطح ۱ (Level A)' : 'Level A');
+  const myLevelName = ownerPositionLabel;
+  // Rank-accessible local layers (Starter 3, Stager 5, Trainer 10, Advisor 15,
+  // Guide+ 20). Every visualization below shows only these layers; inaccessible
+  // layers are never rendered as rows or hidden nodes.
+  const accessibleLayerCount = useMemo(
+    () => getAccessibleLocalLayerCount(myRankName, myDbUser?.id || user.id, myDbUser?.email || user.email),
+    [myRankName, myDbUser?.id, myDbUser?.email, user.id, user.email, dbTick]
+  );
 
   const sponsorDisplay = useMemo(() => {
     const sponsorKey =
@@ -184,7 +206,9 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         rank: sponsorUser.rank,
         level: sponsorUser.level,
         id: sponsorUser.id,
-        globalPosition: sponsorUser.globalPosition as string | undefined
+        globalPosition: sponsorUser.globalPosition as string | undefined,
+        placementDepth: sponsorUser.placementDepth,
+        placementStatus: sponsorUser.placementStatus
       };
     }
     return {
@@ -192,6 +216,8 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
       username: '—',
       rank: '—',
       level: '—',
+      placementDepth: null,
+      placementStatus: undefined,
       id: sponsorKey || '—',
       globalPosition: undefined as string | undefined
     };
@@ -205,7 +231,9 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     if (!sid || sid === '—' || sid === activeUser.id) return null;
     const globalPosNumber = resolveGlobalPositionNumber({
       globalPosition: sponsorDisplay.globalPosition,
-      level: sponsorDisplay.level
+      level: sponsorDisplay.level,
+      placementDepth: sponsorDisplay.placementDepth,
+      placementStatus: sponsorDisplay.placementStatus
     } as any);
     const globalPosLetter = globalPosNumber > 0 ? globalPositionLetterFromNumber(globalPosNumber) : '';
     return {
@@ -274,22 +302,20 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
   
   // Tree Zoom Level state
   const [zoomLevel, setZoomLevel] = useState<number>(1);
+  // Layered view shows only rank-accessible local layers; empty accessible
+  // layers render a placeholder line so the structure stays connected.
+  const [matrixView, setMatrixView] = useState<'layers' | 'tree'>('layers');
   
-  // Helper to determine relationship: root, direct, or indirect (not invited by you)
-  const getNodeRelationship = (node: NetworkTreeNode): 'root' | 'direct' | 'indirect' => {
-    if (node.id === networkTreeRoot.id || node.id === 'usr_root' || node.id === activeUser.id) {
+  // Viewer-relative referral attribution comes from the shared backend resolver
+  // (`buildNetworkTree` -> `resolveReferralAttribution`). It is independent of
+  // both Local and Global positioning.
+  const getNodeRelationship = (node: NetworkTreeNode): 'root' | 'direct' | 'indirect' | 'unknown' => {
+    if (node.referralStatus === 'owner' || sameUserIdentity(node.id, networkTreeRoot.id)) {
       return 'root';
     }
-    // Direct children of the active user / root
-    if (
-      node.sponsorId === 'usr_root' ||
-      node.sponsorId === activeUser.id ||
-      (!!node.sponsorName && node.sponsorName === activeUser.fullName)
-    ) {
-      return 'direct';
-    }
-    // Not directly invited by you (invited by someone else in your sub-branch)
-    return 'indirect';
+    if (node.referralStatus === 'direct') return 'direct';
+    if (node.referralStatus === 'indirect') return 'indirect';
+    return 'unknown';
   };
 
   // Flatten tree for list/search filtering
@@ -303,9 +329,70 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     return list;
   };
 
+  // Prune the tree at the viewer's rank-accessible layer boundary. The owner
+  // remains the root of their own network (outside the matrix) and is never a
+  // member row; deeper inaccessible layers are removed from every view.
+  const visibleTreeRoot = useMemo(() => {
+    const prune = (node: NetworkTreeNode): NetworkTreeNode | null => {
+      const isOwnerNode = sameUserIdentity(node.id, networkTreeRoot.id);
+      if (!isOwnerNode && (!node.levelNumber || node.levelNumber < 1 || node.levelNumber > accessibleLayerCount)) {
+        return null;
+      }
+      const children = (node.children || [])
+        .map(prune)
+        .filter((child): child is NetworkTreeNode => Boolean(child));
+      return { ...node, children };
+    };
+    return prune(networkTreeRoot) || networkTreeRoot;
+  }, [networkTreeRoot, accessibleLayerCount]);
+
   const allNetworkNodes = useMemo(() => {
-    return flattenTree(networkTreeRoot);
-  }, [networkTreeRoot]);
+    return flattenTree(visibleTreeRoot);
+  }, [visibleTreeRoot]);
+
+  useEffect(() => {
+    setSelectedNode((prev) => {
+      if (!prev) return prev;
+      if (sameUserIdentity(prev.id, networkTreeRoot.id)) return prev;
+      if (prev.levelNumber >= 1 && prev.levelNumber <= accessibleLayerCount) return prev;
+      return null;
+    });
+    if (selectedLevelFilter !== 'all') {
+      const allowed = new Set(
+        Array.from({ length: accessibleLayerCount }, (_, i) => globalPositionLetterFromNumber(i + 1))
+      );
+      if (!allowed.has(selectedLevelFilter)) setSelectedLevelFilter('all');
+    }
+  }, [accessibleLayerCount, networkTreeRoot.id, selectedLevelFilter]);
+
+  // Layered matrix data: rows are ONLY the viewer-relative rank-accessible
+  // local layers. The owner is shown separately as owner of their personal
+  // network and is NEVER a row or member of the matrix. Each row's commission
+  // layer matches its local layer (A1 = 1/20 .. up to the accessible layer).
+  const matrixLayers = useMemo(() => {
+    const byLayer = new Map<number, NetworkTreeNode[]>();
+    for (const node of allNetworkNodes) {
+      if (sameUserIdentity(node.id, networkTreeRoot.id)) continue;
+      if (!node.levelNumber || node.levelNumber <= 0) continue;
+      if (node.levelNumber > accessibleLayerCount) continue;
+      const localLevel = Math.min(Math.max(node.levelNumber, 1), accessibleLayerCount);
+      if (!byLayer.has(localLevel)) byLayer.set(localLevel, []);
+      byLayer.get(localLevel)!.push(node);
+    }
+    return Array.from({ length: accessibleLayerCount }, (_, i) => {
+      const localLevel = i + 1;
+      const commissionLevel = localLevel;
+      const rate = LEVEL_COMMISSION_RATES.find(r => r.levelNumber === commissionLevel)?.rate ?? 0;
+      return {
+        localLevel,
+        letter: globalPositionLetterFromNumber(localLevel),
+        commissionLevel,
+        commissionLetter: globalPositionLetterFromNumber(commissionLevel),
+        rate,
+        members: byLayer.get(localLevel) || []
+      };
+    });
+  }, [allNetworkNodes, networkTreeRoot.id, accessibleLayerCount]);
 
   // Expanded nodes set for tree and mobile list
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(
@@ -335,6 +422,10 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
   // Filtered members list
   const filteredNodes = useMemo(() => {
     return allNetworkNodes.filter((item) => {
+      // The owner is shown separately as owner of their personal network and
+      // is never listed as one of their own network members.
+      if (sameUserIdentity(item.id, networkTreeRoot.id)) return false;
+      if (!item.levelNumber || item.levelNumber < 1 || item.levelNumber > accessibleLayerCount) return false;
       const matchesSearch = 
         item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
         item.username.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -347,7 +438,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
 
       return matchesSearch && matchesLevel && matchesRank && matchesStatus;
     });
-  }, [allNetworkNodes, searchQuery, selectedLevelFilter, selectedRankFilter, selectedStatusFilter]);
+  }, [allNetworkNodes, networkTreeRoot.id, accessibleLayerCount, searchQuery, selectedLevelFilter, selectedRankFilter, selectedStatusFilter]);
 
   // Render the sponsor (upline) as the TOP node of the live network graph
   const renderUplineNode = (node: NetworkTreeNode) => (
@@ -356,7 +447,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         <div className="flex items-center justify-between pb-2 border-b border-white/10">
           <span className="px-2 py-0.5 rounded-lg bg-amber-500/25 text-amber-300 font-mono text-[10px] font-bold">
             {node.globalPosition
-              ? (isRtl ? `جایگاه سراسری ${node.globalPosition}` : `Global Pos ${node.globalPosition}`)
+              ? formatGlobal(node.globalPosition, node.globalPositionNumber)
               : (isRtl ? 'ریشه (Root)' : 'Root')}
           </span>
           <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-amber-500/20 text-amber-200 border border-amber-500/30">
@@ -365,12 +456,12 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         </div>
         <div className="py-2.5 space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-black text-white text-xs sm:text-sm truncate">{node.name}</span>
+            <span className="font-black text-white text-xs sm:text-sm font-mono truncate">@{node.username}</span>
             <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30 truncate max-w-[110px]">
               {node.rank}
             </span>
           </div>
-          <div className="text-[10px] text-amber-300/80 font-mono">@{node.username}</div>
+          <div className="text-[10px] text-slate-400 truncate">{node.name}</div>
         </div>
       </div>
     </div>
@@ -399,31 +490,39 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
           {/* Top Row: Level Pill & Direct / Indirect Badge */}
           <div className="flex items-center justify-between pb-2 border-b border-white/10">
             <div className="flex items-center gap-1.5 flex-wrap">
-              <span
-                className="px-2 py-0.5 rounded-lg bg-blue-500/25 text-blue-300 font-mono text-[10px] font-bold"
-                title={isRtl ? 'سطح شبکه محلی (نسبی به شما)' : 'Local Network Level (relative to you)'}
-              >
-                {isRtl ? `سطح محلی ${node.levelNumber}` : `Local L${node.levelNumber}`}
-              </span>
+              {relationship === 'root' ? (
+                <span className="px-2 py-0.5 rounded-lg bg-amber-500/25 text-amber-200 font-mono text-[10px] font-bold border border-amber-500/35">
+                  {ownerPositionLabel}
+                </span>
+              ) : (
+                <span
+                  className="px-2 py-0.5 rounded-lg bg-blue-500/25 text-blue-300 font-mono text-[10px] font-bold"
+                  title={isRtl ? 'لایه محلی (نسبی به شما)' : 'Local layer (relative to you)'}
+                >
+                  {formatLocal(node.levelNumber, node.levelLetter)}
+                </span>
+              )}
               {node.globalPosition && (
                 <span
                   className="px-2 py-0.5 rounded-lg bg-slate-700/40 text-slate-300 font-mono text-[10px] font-bold"
                   title={isRtl ? 'جایگاه سراسری در کل سیستم' : 'Global Position in the whole system'}
                 >
-                  {isRtl ? `جایگاه ${node.globalPosition}` : `Global ${node.globalPosition}`}
+                  {formatGlobal(node.globalPosition, node.globalPositionNumber)}
                 </span>
               )}
-              {relationship === 'root' ? (
-                <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                  {t('dash.network.rel_root')}
-                </span>
-              ) : relationship === 'direct' ? (
+              {relationship === 'direct' && (
                 <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                   {t('dash.network.rel_direct')}
                 </span>
-              ) : (
+              )}
+              {relationship === 'indirect' && (
                 <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
                   {t('dash.network.rel_indirect')}
+                </span>
+              )}
+              {relationship === 'unknown' && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-slate-600/30 text-slate-300 border border-slate-500/40">
+                  {isRtl ? 'نامشخص' : 'Unknown'}
                 </span>
               )}
             </div>
@@ -439,15 +538,15 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
           {/* Middle Info */}
           <div className="py-2.5 space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-black text-white text-xs sm:text-sm truncate">
-                {node.name}
+              <span className="font-black text-white text-xs sm:text-sm font-mono truncate">
+                @{node.username}
               </span>
               <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 font-bold border border-amber-500/30 truncate max-w-[110px]">
                 {node.rank}
               </span>
             </div>
             <div className="flex items-center justify-between text-[10px]">
-              <span className="text-blue-400 font-mono">@{node.username}</span>
+              <span className="text-slate-400 truncate">{node.name}</span>
               {relationship === 'indirect' && (
                 <span className="text-slate-400 text-[9px] truncate max-w-[110px]">
                   {t('common.sponsor')}: {node.sponsorName}
@@ -523,6 +622,122 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
     );
   };
 
+  /** Layered matrix view: only rank-accessible local layers are rows; empty
+   *  accessible layers are a placeholder line so members stay visually connected.
+   *  The owner is displayed separately as owner of their personal network. */
+  const renderLayeredMatrix = () => (
+    <div className="flex flex-col items-center w-full">
+      {/* You — owner of your OWN local network (never a commission layer) */}
+      <div className="px-5 py-3 rounded-2xl bg-blue-600/20 border-2 border-blue-400/60 shadow-xl text-center min-w-[260px]">
+        <div className="text-[10px] font-bold text-blue-300 font-mono">
+          {isRtl ? 'شما مالک شبکه محلی خود هستید' : 'YOU own your local network'}
+        </div>
+        <div className="text-sm font-black text-white mt-1 truncate">@{networkTreeRoot.username}</div>
+        <div className="text-[10px] text-slate-400 truncate">{networkTreeRoot.name}</div>
+        <div className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-500/30 font-mono text-[10px] font-bold">
+          {ownerPositionLabel}
+        </div>
+        {myGlobalPosLetter && (
+          <div className="text-[9px] text-slate-300 font-mono mt-1">
+            {formatGlobal(myGlobalPosLetter, myGlobalPosNumber)}
+          </div>
+        )}
+      </div>
+
+      {matrixLayers.map(({ localLevel, letter, commissionLevel, commissionLetter, rate, members }) => {
+        return (
+          <div key={localLevel} className="flex flex-col items-center w-full">
+            <div className="w-0.5 h-7 bg-blue-500/40"></div>
+
+            {/* Layer header */}
+            <div className="flex flex-wrap items-center justify-center gap-2 mb-2">
+              <span className="px-2.5 py-1 rounded-lg bg-blue-500/20 text-blue-200 font-mono text-[10px] font-bold border border-blue-500/30">
+                {formatLocal(localLevel, letter)}
+              </span>
+              <span className="px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-300 font-mono text-[10px] font-bold border border-emerald-500/25" dir="ltr">
+                {rate}% {isRtl ? `پورسانت لایه ${commissionLetter} ${commissionLevel}` : `commission · layer ${commissionLetter} ${commissionLevel}`}
+              </span>
+              <span className="text-[10px] text-slate-400 font-mono">
+                {members.length} {isRtl ? 'عضو' : 'members'}
+              </span>
+            </div>
+
+            {members.length === 0 ? (
+              /* Empty layer: a simple placeholder line that keeps the chain down */
+              <div className="w-[46%] flex flex-col items-center py-1">
+                <div className="w-full border-t-2 border-dashed border-slate-600/60"></div>
+                <span className="text-[9px] text-slate-500 mt-1">
+                  {isRtl ? 'این لایه خالی است — خط اتصال به لایه‌های پایین‌تر ادامه دارد' : 'Empty layer — connector continues to deeper layers'}
+                </span>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center w-full">
+                {members.length > 1 && (
+                  <div className="w-[70%] h-0.5 bg-blue-500/40 mb-3"></div>
+                )}
+                <div className="flex flex-wrap items-stretch justify-center gap-3 w-full px-2">
+                  {members.map((m) => (
+                    <div
+                      key={m.id}
+                      onClick={() => setSelectedNode(m)}
+                      className={`w-52 p-3 rounded-xl border text-right cursor-pointer transition-all backdrop-blur-md ${
+                        selectedNode?.id === m.id
+                          ? 'bg-blue-900/80 border-blue-400 ring-2 ring-blue-500/50'
+                          : m.status === 'active'
+                          ? 'bg-slate-900/90 hover:bg-slate-800 border-white/15 hover:border-blue-500/40'
+                          : 'bg-slate-950/80 border-rose-500/25 opacity-80'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-white/10">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${m.status === 'active' ? 'bg-emerald-400' : 'bg-rose-400'}`}></span>
+                        <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold font-mono border ${
+                          getNodeRelationship(m) === 'direct'
+                            ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/25'
+                            : getNodeRelationship(m) === 'indirect'
+                              ? 'bg-purple-500/15 text-purple-200 border-purple-500/25'
+                              : 'bg-slate-600/30 text-slate-300 border-slate-500/40'
+                        }`}>
+                          {relationshipLabel(getNodeRelationship(m))}
+                        </span>
+                      </div>
+                      <div className="py-1.5">
+                        <div className="text-xs font-black text-white truncate">@{m.username}</div>
+                        <div className="text-[10px] text-slate-400 truncate">{m.name}</div>
+                        <div className="flex flex-wrap items-center gap-1 mt-1">
+                          <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-200 font-mono font-bold">
+                            {formatLocal(m.levelNumber, m.levelLetter)}
+                          </span>
+                          {m.globalPosition && (
+                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-slate-700/40 text-slate-300 font-mono font-bold">
+                              {formatGlobal(m.globalPosition, m.globalPositionNumber)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="pt-1.5 border-t border-white/10 flex items-center justify-between text-[10px] text-slate-400 font-mono">
+                        <span>{m.directCount} {isRtl ? 'مستقیم' : 'direct'}</span>
+                        <span dir="ltr">${m.networkVolumeUsdt.toLocaleString()}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {/* End of the rank-accessible layer window */}
+      <div className="w-0.5 h-7 bg-blue-500/30"></div>
+      <div className="px-4 py-2 rounded-xl bg-slate-900/70 border border-dashed border-white/15 text-[10px] text-slate-400">
+        {isRtl
+          ? `پایان لایه‌های قابل مشاهده (${accessibleLayerCount.toLocaleString('fa-IR')} لایه بر اساس رتبه فعلی)`
+          : `End of visible layers (${accessibleLayerCount} based on your current rank)`}
+      </div>
+    </div>
+  );
+
+
   return (
     <div className={`space-y-8 py-6 px-3 sm:px-6 lg:px-8 max-w-7xl mx-auto w-full min-w-0 overflow-hidden text-slate-200 ${isRtl ? 'font-vazir' : ''}`} dir={isRtl ? 'rtl' : 'ltr'}>
       
@@ -539,6 +754,11 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
         </h1>
         <p className="text-xs sm:text-sm text-slate-400 mt-1">
           {t('dash.network.page_desc')}
+        </p>
+        <p className="text-[11px] sm:text-xs text-blue-300/80 mt-1.5 font-mono">
+          {isRtl
+            ? `نمایش لایه‌های ۱ تا ${accessibleLayerCount.toLocaleString('fa-IR')} بر اساس رتبه فعلی شما`
+            : `Showing layers 1–${accessibleLayerCount} based on your current rank`}
         </p>
       </div>
 
@@ -677,11 +897,30 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                 <span className="text-[11px] text-slate-400 truncate block">{isRtl ? 'مشخصات اختصاصی دعوت شما' : 'Your exclusive referral details'}</span>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 text-xs font-bold font-mono shrink-0">
-              {activeUser.referralCode}
-            </span>
+            {isMyPlacementPending ? (
+              <span className="px-2.5 py-1 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/25 text-xs font-bold shrink-0">
+                {isRtl ? 'در انتظار تأیید جایگاه' : 'Awaiting placement'}
+              </span>
+            ) : (
+              <span className="px-2.5 py-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20 text-xs font-bold font-mono shrink-0">
+                {activeUser.referralCode}
+              </span>
+            )}
           </div>
 
+          {isMyPlacementPending ? (
+            <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/25 space-y-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-300 font-bold">
+                <Clock className="w-4 h-4" />
+                <span>{isRtl ? 'کد معرف شما هنوز فعال نشده است' : 'Your referral code is not active yet'}</span>
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                {isRtl
+                  ? 'حساب شما در انتظار تعیین جایگاه توسط اسپانسر (یا مدیریت) است. بلافاصله پس از تأیید جایگاه، کد معرف و لینک دعوت اختصاصی شما در همین بخش فعال می‌شود.'
+                  : 'Your account is waiting for its sponsor (or an admin) to assign your network seat. As soon as the placement is confirmed, your referral code and invite link activate right here.'}
+              </p>
+            </div>
+          ) : (
           <div className="p-4 rounded-2xl bg-slate-950/80 border border-white/5 space-y-3.5 text-xs">
             {/* Direct Referral Code Row with Copy Button */}
             <div className="space-y-1.5 min-w-0">
@@ -750,11 +989,9 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               <span className="font-bold text-cyan-300 font-mono">{activeUser.directReferralsCount} {isRtl ? 'نفر' : 'Users'}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">{isRtl ? 'جایگاه سراسری شما در کل سیستم:' : 'Your Global Position:'}</span>
+              <span className="text-slate-400">{isRtl ? 'جایگاه سراسری:' : 'Global Position:'}</span>
               <span className="font-mono text-white font-bold">
-                {myGlobalPosLetter
-                  ? (isRtl ? `جایگاه ${myGlobalPosLetter} (${myGlobalPosNumber})` : `${myGlobalPosLetter} (${myGlobalPosNumber})`)
-                  : '—'}
+                {myGlobalPosLetter ? formatGlobalCode(myGlobalPosLetter, myGlobalPosNumber) : '—'}
               </span>
             </div>
             <div className="flex items-center justify-between">
@@ -764,7 +1001,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-400">{isRtl ? 'سطح شبکه محلی شما:' : 'Your Local Network Level:'}</span>
+              <span className="text-slate-400">{isRtl ? 'جایگاه محلی:' : 'Local Position:'}</span>
               <span className="font-mono text-white font-bold">{myLevelName}</span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed pt-2 border-t border-white/5">
@@ -773,6 +1010,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                 : 'All users registered with your referral code are automatically connected directly under your hierarchy tree.'}
             </p>
           </div>
+          )}
         </div>
 
       </div>
@@ -816,14 +1054,15 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               className="bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-slate-300 focus:outline-none focus:border-blue-500"
             >
               <option value="all">{t('dash.network.all_levels')}</option>
-              <option value="A">{isRtl ? 'سطح A (Level 1)' : 'Level A (Tier 1)'}</option>
-              <option value="B">{isRtl ? 'سطح B (Level 2)' : 'Level B (Tier 2)'}</option>
-              <option value="C">{isRtl ? 'سطح C (Level 3)' : 'Level C (Tier 3)'}</option>
-              <option value="D">{isRtl ? 'سطح D (Level 4)' : 'Level D (Tier 4)'}</option>
-              <option value="E">{isRtl ? 'سطح E (Level 5)' : 'Level E (Tier 5)'}</option>
-              <option value="F">{isRtl ? 'سطح F (Level 6)' : 'Level F (Tier 6)'}</option>
-              <option value="G">{isRtl ? 'سطح G (Level 7)' : 'Level G (Tier 7)'}</option>
-              <option value="H">{isRtl ? 'سطح H (Level 8)' : 'Level H (Tier 8)'}</option>
+              {Array.from({ length: accessibleLayerCount }, (_, i) => {
+                const n = i + 1;
+                const letter = globalPositionLetterFromNumber(n);
+                return (
+                  <option key={letter} value={letter}>
+                    {formatLocal(n, letter)}
+                  </option>
+                );
+              })}
             </select>
 
             {/* Rank Filter */}
@@ -878,7 +1117,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
           <div className="flex items-center gap-3">
             <span className="w-2.5 h-2.5 rounded-full bg-blue-400 animate-ping"></span>
             <span className="font-bold text-sm text-white">
-              {isRtl ? 'نمای گرافیکی زنده ماتریس شبکه' : 'Live Network Matrix Graphical View'}
+              {isRtl ? 'نمای گرافیکی زنده شبکه' : 'Live Network Graphical View'}
             </span>
             <span className="text-xs text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded-md font-mono">
               Zoom: {Math.round(zoomLevel * 100)}%
@@ -902,6 +1141,21 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
             </button>
 
             <div className="h-4 w-px bg-white/10 mx-1"></div>
+
+            <div className="flex rounded-xl bg-slate-950 p-1 border border-white/10 text-xs">
+              <button
+                onClick={() => setMatrixView('layers')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${matrixView === 'layers' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+              >
+                {isRtl ? 'نمای لایه‌ای' : 'Layer View'}
+              </button>
+              <button
+                onClick={() => setMatrixView('tree')}
+                className={`px-3 py-1.5 rounded-lg font-bold transition ${matrixView === 'tree' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`}
+              >
+                {isRtl ? 'نمای درختی' : 'Tree View'}
+              </button>
+            </div>
 
             <button
               onClick={() => setZoomLevel((prev) => Math.min(Number((prev + 0.1).toFixed(1)), 1.5))}
@@ -938,14 +1192,16 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               transition: 'transform 0.15s ease-out'
             }}
           >
-            {topUplineNode ? (
+            {matrixView === 'layers' ? (
+              renderLayeredMatrix()
+            ) : topUplineNode ? (
               <div className="flex flex-col items-center">
                 {renderUplineNode(topUplineNode)}
                 <div className="w-0.5 h-6 bg-amber-500/50"></div>
-                {renderTreeNode(networkTreeRoot)}
+                {renderTreeNode(visibleTreeRoot)}
               </div>
             ) : (
-              renderTreeNode(networkTreeRoot)
+              renderTreeNode(visibleTreeRoot)
             )}
           </div>
         </div>
@@ -965,6 +1221,25 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
           </div>
         </div>
 
+        <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-200 border border-amber-500/30 flex items-center justify-center font-black text-sm font-mono shrink-0">
+              {(networkTreeRoot.username || networkTreeRoot.name || '?')[0].toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] font-mono text-amber-300/80">
+                {isRtl
+                  ? 'شما مالک شبکه محلی خود هستید (خارج از ماتریس ۲۰ لایه)'
+                  : 'You own your local network (outside the 20-layer matrix)'}
+              </div>
+              <div className="text-xs font-bold text-white font-mono truncate">@{networkTreeRoot.username} <span className="text-slate-400 font-sans">· {networkTreeRoot.name}</span></div>
+            </div>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-500/30 font-mono text-[11px] font-bold shrink-0">
+            {ownerPositionLabel}
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {filteredNodes.map((member) => {
             const memberRel = getNodeRelationship(member);
@@ -981,11 +1256,11 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <div className="w-9 h-9 rounded-xl bg-blue-600/20 text-blue-300 border border-blue-500/20 flex items-center justify-center font-black text-sm font-mono flex-shrink-0">
-                      {member.name[0]}
+                      {(member.username || member.name || '?')[0].toUpperCase()}
                     </div>
                     <div>
-                      <h4 className="font-bold text-white text-xs sm:text-sm">{member.name}</h4>
-                      <span className="text-[10px] text-blue-400 font-mono block">@{member.username}</span>
+                      <h4 className="font-bold text-white text-xs sm:text-sm font-mono">@{member.username}</h4>
+                      <span className="text-[10px] text-slate-400 block truncate">{member.name}</span>
                     </div>
                   </div>
 
@@ -997,45 +1272,64 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
                     </span>
                     {memberRel === 'root' ? (
                       <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                        جایگاه شما (You)
+                        {ownerLabel}
                       </span>
                     ) : memberRel === 'direct' ? (
                       <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                        معرفی مستقیم (Direct)
+                        {isRtl ? 'مستقیم — توسط شما دعوت شده' : 'Direct — invited by you'}
+                      </span>
+                    ) : memberRel === 'indirect' ? (
+                      <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                        {isRtl ? 'غیرمستقیم' : 'Indirect'}
                       </span>
                     ) : (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
-                        توسط شما دعوت نشده
+                      <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-slate-600/30 text-slate-300 border border-slate-500/40">
+                        {isRtl ? 'نامشخص (اطلاعات معرف موجود نیست)' : 'Unknown (referral data unavailable)'}
                       </span>
                     )}
                   </div>
                 </div>
 
-                {memberRel === 'indirect' && (
-                  <div className="text-[10px] text-slate-400 bg-slate-950/60 px-2.5 py-1 rounded-lg border border-white/5 flex items-center justify-between">
-                    <span>اسپانسر / معرف:</span>
-                    <strong className="text-slate-200">{member.sponsorName}</strong>
+                {memberRel !== 'root' && (
+                  <div className="text-[10px] text-slate-400 bg-slate-950/60 px-2.5 py-1 rounded-lg border border-white/5 flex items-center justify-between gap-2">
+                    <span>{isRtl ? 'اسپانسر / معرف واقعی:' : 'Actual sponsor / referrer:'}</span>
+                    <strong className="text-slate-200 font-mono truncate">
+                      {member.referrerUsername || member.sponsorUsername
+                        ? `@${member.referrerUsername || member.sponsorUsername}${member.referrerName || member.sponsorName ? ` (${member.referrerName || member.sponsorName})` : ''}`
+                        : member.referrerId || member.sponsorId || (isRtl ? 'نامشخص' : 'Unknown')}
+                    </strong>
                   </div>
                 )}
 
-                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/5 text-[10px]">
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5 text-[10px]">
                   <div>
-                    <span className="text-slate-500 block">سطح شبکه محلی:</span>
-                    <span className="font-bold text-blue-400 font-mono">L{member.levelNumber}</span>
+                    <span className="text-slate-500 block">{memberRel === 'root' ? (isRtl ? 'نقش:' : 'Role:') : (isRtl ? 'جایگاه محلی:' : 'Local position:')}</span>
+                    <span className="font-bold text-blue-400 font-mono">
+                      {memberRel === 'root' ? ownerPositionLabel : formatLocal(member.levelNumber, member.levelLetter)}
+                    </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">رتبه:</span>
+                    <span className="text-slate-500 block">{isRtl ? 'جایگاه سراسری:' : 'Global Position:'}</span>
+                    <span className="font-bold text-slate-200 font-mono">
+                      {member.globalPosition ? formatGlobalCode(member.globalPosition, member.globalPositionNumber) : '—'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">{isRtl ? 'رتبه:' : 'Rank:'}</span>
                     <span className="font-bold text-amber-300 truncate block">{member.rank}</span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">اعضای تیم:</span>
+                    <span className="text-slate-500 block">{isRtl ? 'اعضای تیم:' : 'Team members:'}</span>
                     <span className="font-mono text-white font-bold">{member.networkSize}</span>
                   </div>
                 </div>
 
-                <div className="flex justify-between items-center pt-2 border-t border-white/5 text-[10px] text-slate-400 font-mono">
-                  <span>شناسه: {member.id}</span>
-                  <span className="text-emerald-400 font-bold">${member.networkVolumeUsdt.toLocaleString()} USDT</span>
+                <div className="flex flex-wrap justify-between items-center gap-2 pt-2 border-t border-white/5 text-[10px] text-slate-400 font-mono">
+                  <span>{isRtl ? 'شناسه:' : 'ID:'} {member.id}</span>
+                  <span className="text-emerald-400 font-bold">
+                    {isRtl ? 'درآمد:' : 'Earnings:'} ${(member.earningsUsdt ?? 0).toLocaleString()} USDT
+                  </span>
+                  <span className="text-slate-500">${member.networkVolumeUsdt.toLocaleString()} {isRtl ? 'حجم شبکه' : 'network volume'}</span>
                 </div>
               </div>
             );
@@ -1051,39 +1345,41 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
             <div className="flex items-center justify-between border-b border-white/10 pb-4">
               <div className="flex items-center gap-3">
                 <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-blue-600 to-cyan-500 flex items-center justify-center text-white font-bold text-base font-mono shadow-md shadow-blue-500/20 flex-shrink-0">
-                  {selectedNode.name[0]}
+                  {(selectedNode.username || selectedNode.name || '?')[0].toUpperCase()}
                 </div>
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-base font-black text-white">{selectedNode.name}</h3>
+                    <h3 className="text-base font-black text-white font-mono">@{selectedNode.username}</h3>
                     <span className="px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 text-[10px] font-mono font-bold">
-                      {isRtl
-                        ? `سطح شبکه محلی ${selectedNode.levelNumber} (نسبی به شما)`
-                        : `Local Network Level ${selectedNode.levelNumber} (relative to you)`}
+                      {selectedRel === 'root'
+                        ? ownerPositionLabel
+                        : (isRtl
+                          ? `${formatLocal(selectedNode.levelNumber, selectedNode.levelLetter)} (نسبی به شما)`
+                          : `${formatLocal(selectedNode.levelNumber, selectedNode.levelLetter)} (relative to you)`)}
                     </span>
                     {selectedNode.globalPosition && (
                       <span className="px-2 py-0.5 rounded bg-slate-700/40 text-slate-300 text-[10px] font-mono font-bold">
-                        {isRtl ? `جایگاه سراسری ${selectedNode.globalPosition}` : `Global Position ${selectedNode.globalPosition}`}
+                        {formatGlobal(selectedNode.globalPosition, selectedNode.globalPositionNumber)}
                       </span>
                     )}
                     <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold border border-amber-500/30">
                       {selectedNode.rank}
                     </span>
-                    {selectedRel === 'root' ? (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                        {t('dash.network.rel_root')}
-                      </span>
-                    ) : selectedRel === 'direct' ? (
+                    {selectedRel === 'direct' ? (
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                         {t('dash.network.rel_direct')}
                       </span>
-                    ) : (
+                    ) : selectedRel === 'indirect' ? (
                       <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-500/20 text-purple-300 border border-purple-500/30">
                         {t('dash.network.rel_indirect')}
                       </span>
-                    )}
+                    ) : selectedRel === 'unknown' ? (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-600/30 text-slate-300 border border-slate-500/40">
+                        {isRtl ? 'نامشخص' : 'Unknown'}
+                      </span>
+                    ) : null}
                   </div>
-                  <span className="text-xs text-slate-400 font-mono">@{selectedNode.username} • {isRtl ? 'شناسه:' : 'User ID:'} {selectedNode.id}</span>
+                  <span className="text-xs text-slate-400">{selectedNode.name} • {isRtl ? 'شناسه:' : 'User ID:'} <span className="font-mono">{selectedNode.id}</span></span>
                 </div>
               </div>
 
@@ -1095,7 +1391,7 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs">
               <div className="p-3.5 rounded-2xl bg-slate-950 border border-white/5 space-y-1">
                 <span className="text-slate-500 text-[10px]">{isRtl ? 'وضعیت فعالیت:' : 'Activity Status:'}</span>
                 <div className={`font-bold flex items-center gap-1.5 ${selectedNode.status === 'active' ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -1117,28 +1413,48 @@ export const UserNetworkPage: React.FC<UserNetworkPageProps> = ({ user, onNaviga
               </div>
 
               <div className="p-3.5 rounded-2xl bg-slate-950 border border-white/5 space-y-1">
-                <span className="text-slate-500 text-[10px]">{isRtl ? 'اسپانسر مستقیم:' : 'Direct Sponsor:'}</span>
-                <div className="font-bold text-white truncate">{selectedNode.sponsorName}</div>
+                <span className="text-slate-500 text-[10px]">{isRtl ? 'اسپانسر / معرف واقعی:' : 'Actual Sponsor / Referrer:'}</span>
+                <div className="font-bold text-white truncate font-mono">
+                  {selectedNode.referrerUsername || selectedNode.sponsorUsername
+                    ? `@${selectedNode.referrerUsername || selectedNode.sponsorUsername}`
+                    : selectedNode.referrerId || selectedNode.sponsorId || (isRtl ? 'نامشخص' : 'Unknown')}
+                </div>
+                <div className="text-[10px] text-slate-400 truncate">
+                  {selectedNode.referrerName || selectedNode.sponsorName || '—'}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-slate-950 border border-white/5 space-y-1">
+                <span className="text-slate-500 text-[10px]">{isRtl ? 'درآمد کاربر:' : 'Member Earnings:'}</span>
+                <div className="font-bold text-emerald-400 font-mono" dir="ltr">
+                  ${(selectedNode.earningsUsdt ?? 0).toLocaleString()} USDT
+                </div>
               </div>
             </div>
 
             {selectedRel === 'indirect' ? (
               <div className="p-3.5 rounded-xl bg-purple-950/40 border border-purple-500/30 text-[11px] text-purple-200 leading-relaxed">
                 <strong>{isRtl ? 'توجه ساختاری:' : 'Structural Note:'}</strong> {isRtl 
-                  ? `این کاربر توسط «${selectedNode.sponsorName}» به شبکه دعوت شده است و توسط شما دعوت نشده؛ با این حال در شبکه شخصی شما در سطح محلی ${selectedNode.levelNumber} قرار دارد و پورسانت لایه‌ای معاملات تیمی آن (بر اساس همین عمق محلی، مستقل از جایگاه سراسری) به حساب شما منظور می‌گردد.`
-                  : `This user was invited by "${selectedNode.sponsorName}" and not directly by you; however, they sit at Local Network Level ${selectedNode.levelNumber} in your personal network, and their team trading commissions (based on that local depth, independent of Global Position) accrue to your account.`}
+                  ? `این کاربر توسط «${selectedNode.referrerUsername ? `@${selectedNode.referrerUsername}` : (selectedNode.referrerName || selectedNode.sponsorName || 'نامشخص')}» به شبکه دعوت شده است و توسط شما دعوت نشده؛ با این حال در شبکه شخصی شما در ${formatLocal(selectedNode.levelNumber, selectedNode.levelLetter)} قرار دارد و پورسانت لایه‌ای معاملات تیمی آن (بر اساس همین عمق محلی، مستقل از جایگاه سراسری) به حساب شما منظور می‌گردد.`
+                  : `This user was invited by "${selectedNode.referrerUsername ? `@${selectedNode.referrerUsername}` : (selectedNode.referrerName || selectedNode.sponsorName || 'Unknown')}" and not directly by you; however, they sit at ${formatLocal(selectedNode.levelNumber, selectedNode.levelLetter)} in your personal network, and their team trading commissions (based on that local depth, independent of Global Position) accrue to your account.`}
               </div>
             ) : selectedRel === 'direct' ? (
               <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/30 text-[11px] text-emerald-200 leading-relaxed">
                 <strong>{isRtl ? 'معرفی مستقیم:' : 'Direct Referral:'}</strong> {isRtl 
-                  ? 'این کاربر مستقیماً با کد دعوت شما ثبت‌نام کرده و پاداش مستقیم سطح ۱ به همراه کارمزد معاملات لایه‌ای به شما تعلق می‌گیرد.'
-                  : 'This user registered directly with your referral code. You receive Level 1 direct rewards along with tiered trading commissions.'}
+                  ? 'شما معرف واقعی این کاربر هستید؛ پاداش مستقیم و کارمزد معاملات لایه‌ای آن به حساب شما منظور می‌گردد.'
+                  : 'You are the recorded referrer of this user; direct rewards and tiered trading commissions accrue to your account.'}
+              </div>
+            ) : selectedRel === 'unknown' ? (
+              <div className="p-3.5 rounded-xl bg-slate-900/60 border border-white/10 text-[11px] text-slate-300 leading-relaxed">
+                <strong>{isRtl ? 'وضعیت معرفی:' : 'Referral Attribution:'}</strong> {isRtl
+                  ? 'اطلاعات معرف واقعی این کاربر در دیتابیس ثبت نشده یا قابل تشخیص نیست؛ بنابراین وضعیت مستقیم/غیرمستقیم نامشخص نمایش داده می‌شود.'
+                  : 'The actual referrer for this user is missing or unresolved in the database, so direct/indirect status is shown as unknown.'}
               </div>
             ) : (
               <div className="p-3.5 rounded-xl bg-blue-950/40 border border-blue-500/30 text-[11px] text-blue-200 leading-relaxed">
-                <strong>{isRtl ? 'جایگاه اختصاصی شما:' : 'Your Root Account:'}</strong> {isRtl 
-                  ? 'این حساب ریشه اصلی شبکه شماست و کارمزد حاصل از کلیه لایه‌های زیرمجموعه تا سطح ۲۰ به این حساب واریز می‌شود.'
-                  : 'This account is the root of your network. Commissions from all sub-layers up to level 20 are deposited into this account.'}
+                <strong>{isRtl ? 'شما مالک شبکه محلی خود هستید:' : 'You own your local network:'}</strong> {isRtl 
+                  ? 'این حساب مالک شبکه محلی شخصی شماست و خارج از ماتریس ۲۰ لایه قرار دارد؛ کارمزد لایه‌های قابل مشاهده زیرمجموعه بر اساس رتبه فعلی به این حساب مرتبط می‌شود.'
+                  : 'This account owns your personal local network and sits outside the 20-layer matrix; commissions from your rank-accessible downline layers accrue to this account.'}
               </div>
             )}
           </div>

@@ -136,7 +136,16 @@ CREATE TABLE IF NOT EXISTS ranks (
   required_direct_active  INTEGER NOT NULL DEFAULT 0,
   required_leg_rank_id    TEXT,
   required_leg_count      INTEGER NOT NULL DEFAULT 0,
-  requires_approval       INTEGER NOT NULL DEFAULT 0
+  requires_approval       INTEGER NOT NULL DEFAULT 0,
+  badge                   TEXT,
+  badge_bg                TEXT,
+  description             TEXT,
+  required_team_aum       REAL NOT NULL DEFAULT 0,
+  max_leg_volume_percent  REAL NOT NULL DEFAULT 100,
+  required_leg_rank_name  TEXT,
+  required_leg_rank_order INTEGER NOT NULL DEFAULT 0,
+  unlocked_matrix_levels  TEXT,
+  leadership_pool_points  INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS commission_ledger (
@@ -244,13 +253,22 @@ CREATE TABLE IF NOT EXISTS kyc_audit_logs (
 CREATE INDEX IF NOT EXISTS idx_klog_app ON kyc_audit_logs (application_id);
 
 CREATE TABLE IF NOT EXISTS admin_users (
-  id            TEXT PRIMARY KEY,
-  email         TEXT NOT NULL UNIQUE,
-  password_hash TEXT NOT NULL,
-  password_salt TEXT,
-  role          TEXT NOT NULL DEFAULT 'admin',
-  permissions   TEXT,
-  created_at    TEXT NOT NULL DEFAULT (datetime('now'))
+  id               TEXT PRIMARY KEY,
+  email            TEXT NOT NULL UNIQUE,
+  password_hash    TEXT NOT NULL,
+  password_salt    TEXT,
+  role             TEXT NOT NULL DEFAULT 'admin',
+  permissions      TEXT,
+  full_name        TEXT,
+  username         TEXT,
+  role_title       TEXT,
+  status           TEXT NOT NULL DEFAULT 'active',
+  avatar           TEXT,
+  allowed_tabs     TEXT,
+  permission_level TEXT,
+  last_login       TEXT,
+  created_at       TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS admin_audit_logs (
@@ -350,6 +368,9 @@ CREATE TABLE IF NOT EXISTS education_content (
   id          TEXT PRIMARY KEY,
   title       TEXT NOT NULL,
   description TEXT,
+  title_en    TEXT,
+  description_en TEXT,
+  cover_image TEXT,
   type        TEXT NOT NULL,
   source      TEXT NOT NULL DEFAULT 'link',
   url         TEXT NOT NULL,
@@ -433,3 +454,14 @@ CREATE TABLE IF NOT EXISTS commission_periods (
   note         TEXT,
   updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+
+-- Blog views & likes persisted in SQL (one row per visitor per post per kind).
+CREATE TABLE IF NOT EXISTS blog_engagement (
+  slug       TEXT NOT NULL,
+  visitor_id TEXT NOT NULL,
+  kind       TEXT NOT NULL CHECK (kind IN ('view', 'like')),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (slug, visitor_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_blog_engagement_slug ON blog_engagement (slug, kind);

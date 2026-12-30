@@ -17,12 +17,15 @@ import {
 } from 'lucide-react';
 import { User } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
+import { localizeBilingualLabel } from '../../services/displayLabels';
 import {
   databaseService,
   formatReferralCode,
+  getAccessibleLocalLayerCount,
   globalPositionLetterFromNumber,
   resolveGlobalPositionNumber
 } from '../../services/db/databaseService';
+import { formatGlobalPositionCode, formatGlobalPositionLabel, formatLocalOwnerLabel } from '../../services/db/positioning';
 
 interface HybridNetworkTreeCardProps {
   user: User;
@@ -92,8 +95,14 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
   const sponsor = {
     name: sponsorUser?.fullName || user.sponsorName || 'Tgex Academy Head',
     username: sponsorUser?.username || 'academy_head',
-    rank: sponsorUser?.rank || 'Platinum Executive (مدیر ارشد و ریشه آکادمی)',
-    level: sponsorUser?.level || 'ریشه سیستم آکادمی (Academy Master Root)'
+    rank: localizeBilingualLabel(
+      sponsorUser?.rank || (isFa ? 'Platinum Executive (مدیر ارشد و ریشه آکادمی)' : 'Platinum Executive (Academy Root)'),
+      isFa
+    ),
+    level: localizeBilingualLabel(
+      sponsorUser?.level || (isFa ? 'ریشه سیستم آکادمی (Academy Master Root)' : 'Academy Master Root'),
+      isFa
+    )
   };
 
   const placementStatus =
@@ -113,13 +122,26 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
     levelLetter: myDbUser?.levelLetter
   } as any);
   const globalPosLetter = globalPosNumber > 0 ? globalPositionLetterFromNumber(globalPosNumber) : '';
-  const globalPositionDisplay = isPendingPlacement || !globalPosLetter ? '—' : globalPosLetter;
+  const globalPositionDisplay = isPendingPlacement || !globalPosLetter
+    ? '—'
+    : formatGlobalPositionLabel(globalPosLetter, globalPosNumber, isFa);
+  const globalPositionCode = isPendingPlacement || !globalPosLetter
+    ? '—'
+    : formatGlobalPositionCode(globalPosLetter, globalPosNumber);
 
   const rankName =
     relationalData?.user?.rank || myDbUser?.rank || user.rankName || 'استارتر (Starter)';
-  const localLevel =
-    relationalData?.user?.level || myDbUser?.level || user.networkLevel || 'سطح ۱ (Level A)';
+  const accessibleLayerCount = getAccessibleLocalLayerCount(
+    rankName,
+    myDbUser?.id || user.id,
+    myDbUser?.email || user.email
+  );
+  // In your OWN local network you are the owner of your personal local
+  // network, OUTSIDE the 20-layer commission matrix. The global seat
+  // (جایگاه سراسری) is shown separately above and never changes with the viewer.
+  const localLevel = formatLocalOwnerLabel(isFa);
   const displayName = user.fullName || relationalData?.user?.fullName || user.email?.split('@')[0] || (isFa ? 'کاربر گرامی' : 'Valued User');
+  const displayUsername = myDbUser?.username || (user as any).username || user.email?.split('@')[0] || 'user';
 
   const fmt = (value: number) => value.toLocaleString(isFa ? 'fa-IR' : 'en-US');
   const rateLabel = isFa ? `${activityRate.replace('.', '٫')}٪` : `${activityRate}%`;
@@ -176,7 +198,9 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
     {
       key: 'indirect',
       label: isFa ? 'غیرمستقیم (Indirect)' : 'Indirect Members',
-      hint: isFa ? 'توسط شما دعوت نشده (لایه‌های ۲ تا ۲۰)' : 'Not invited by you (layers 2 to 20)',
+      hint: isFa
+        ? `توسط شما دعوت نشده (لایه‌های ۲ تا ${accessibleLayerCount.toLocaleString('fa-IR')})`
+        : `Not invited by you (layers 2 to ${accessibleLayerCount})`,
       value: fmt(indirectNet),
       icon: Network,
       accent: 'text-purple-400',
@@ -264,8 +288,8 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
               </span>
               <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 font-mono">SP</span>
             </div>
-            <div className="mt-1.5 text-xs font-bold text-white truncate">{sponsor.name}</div>
-            <div className="text-[10px] text-amber-300/90 font-mono truncate">@{sponsor.username}</div>
+            <div className="mt-1.5 text-xs font-bold text-white font-mono truncate">@{sponsor.username}</div>
+            <div className="text-[10px] text-slate-400 truncate">{sponsor.name}</div>
           </div>
 
           <div className="hidden lg:flex items-center justify-center text-slate-600 shrink-0">
@@ -282,8 +306,11 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
                 {globalPositionDisplay}
               </span>
             </div>
-            <div className="mt-1.5 text-xs font-bold text-white truncate">{displayName}</div>
-            <div className="text-[10px] text-blue-300/90 font-mono truncate">{referralCode}</div>
+            <div className="mt-1.5 text-xs font-bold text-white font-mono truncate">@{displayUsername}</div>
+            <div className="text-[10px] text-slate-400 truncate">{displayName}</div>
+            <div className="text-[10px] text-blue-300/90 font-mono truncate">
+              {isPendingPlacement ? (isFa ? 'کد معرف: در انتظار فعال‌سازی' : 'Referral code: pending activation') : referralCode}
+            </div>
           </div>
 
           <div className="hidden lg:flex items-center justify-center text-slate-600 shrink-0">
@@ -407,6 +434,19 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
             </span>
           </div>
 
+          {isPendingPlacement ? (
+            <div className="p-4 rounded-2xl bg-amber-500/5 border border-amber-500/25 space-y-2 text-xs">
+              <div className="flex items-center gap-2 text-amber-300 font-bold">
+                <Clock className="w-4 h-4" />
+                <span>{isFa ? 'کد معرف شما هنوز فعال نشده است' : 'Your referral code is not active yet'}</span>
+              </div>
+              <p className="text-slate-300 leading-relaxed">
+                {isFa
+                  ? 'حساب شما در انتظار تعیین جایگاه توسط اسپانسر (یا مدیریت) است. بلافاصله پس از تأیید جایگاه، کد معرف و لینک دعوت اختصاصی شما در همین بخش فعال و قابل استفاده می‌شود.'
+                  : 'Your account is waiting for its sponsor (or an admin) to assign your network seat. As soon as the placement is confirmed, your referral code and invite link will activate right here.'}
+              </p>
+            </div>
+          ) : (
           <div className="p-4 rounded-2xl bg-slate-950/70 border border-white/5 space-y-3.5 text-xs">
             {/* Referral code */}
             <div className="space-y-1.5 min-w-0">
@@ -488,17 +528,18 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-slate-400">{isFa ? 'جایگاه سراسری شما در کل سیستم:' : 'Your Global Position:'}</span>
-              <span className="font-mono text-white font-bold">{globalPositionDisplay}</span>
+              <span className="text-slate-400">{isFa ? 'جایگاه سراسری:'  : 'Global Position:'}</span>
+             
+              <span className="font-mono text-white font-bold">{globalPositionCode}</span>
             </div>
             <div className="flex items-center justify-between gap-3">
               <span className="text-slate-400">{isFa ? 'رتبه سازمانی شما:' : 'Your Organizational Rank:'}</span>
               <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 font-bold border border-amber-500/20 truncate max-w-[60%]">
-                {rankName}
+                {localizeBilingualLabel(rankName, isFa)}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-slate-400">{isFa ? 'سطح شبکه محلی شما:' : 'Your Local Network Level:'}</span>
+              <span className="text-slate-400">{isFa ? 'جایگاه محلی:' : 'Local Position:'}</span>
               <span className="font-mono text-white font-bold">{localLevel}</span>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed pt-2 border-t border-white/5">
@@ -507,6 +548,9 @@ export const HybridNetworkTreeCard: React.FC<HybridNetworkTreeCardProps> = ({ us
                 : 'All users who register with your referral code are automatically placed directly inside your downline structure.'}
             </p>
           </div>
+          )}
+
+          {/* Own node chip: hide the code for pending members */}
         </div>
       </div>
 

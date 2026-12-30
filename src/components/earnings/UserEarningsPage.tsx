@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { 
   User, 
   PageId, 
@@ -10,6 +10,7 @@ import {
   EarningsSourceType 
 } from '../../types';
 import { earningsService } from '../../services/earningsService';
+import { databaseService, getAccessibleLocalLayerCount, globalPositionLetterFromNumber } from '../../services/db/databaseService';
 import { useLanguage } from '../../context/LanguageContext';
 import { useChartTheme } from '../../context/ThemeContext';
 import { 
@@ -108,6 +109,15 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
       setIsLoading(false);
     }
   };
+
+  const accessibleLayerCount = useMemo(() => {
+    const dbUser = databaseService.getUserById(user.id || user.email);
+    const rank = dbUser?.rank || user.rankName || 'Starter';
+    return getAccessibleLocalLayerCount(rank, dbUser?.id || user.id, dbUser?.email || user.email);
+  }, [user, levelDistribution]);
+
+  const visibleLevelDistribution = levelDistribution.slice(0, accessibleLayerCount);
+  const lastAccessibleLetter = globalPositionLetterFromNumber(accessibleLayerCount);
 
   const filteredTransactions = transactions.filter((tx) => {
     const matchesSearch = 
@@ -310,7 +320,9 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                 activeChartTab === 'levels' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white'
               }`}
             >
-              {t('dash.earnings.tab_levels')}
+              {accessibleLayerCount < 20
+                ? (isRtl ? `توزیع ${accessibleLayerCount} سطح قابل مشاهده` : `${accessibleLayerCount} Visible Levels Distribution`)
+                : t('dash.earnings.tab_levels')}
             </button>
           </div>
         </div>
@@ -394,12 +406,12 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
           </div>
         )}
 
-        {/* Chart 3: 20 Levels Distribution */}
+        {/* Chart 3: Rank-accessible levels distribution */}
         {activeChartTab === 'levels' && (
           <div className="space-y-4 pt-2">
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={levelDistribution} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                <BarChart data={visibleLevelDistribution} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={chartTheme.grid} vertical={false} />
                   <XAxis dataKey="levelLetter" stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} />
                   <YAxis stroke={chartTheme.axis} tick={{ fill: chartTheme.axis, fontSize: 11 }} tickFormatter={(v) => `$${v}`} />
@@ -409,7 +421,7 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                     labelFormatter={(label) => String(t('dash.earnings.matrix_level_label') ?? '').replace('{label}', String(label))}
                   />
                   <Bar dataKey="amountUsdt" name={t('common.commission')} fill="#3b82f6" radius={[6, 6, 0, 0]}>
-                    {levelDistribution.map((entry, index) => (
+                    {visibleLevelDistribution.map((entry, index) => (
                       <Cell 
                         key={`bar-${index}`} 
                         fill={entry.amountUsdt > 0 ? '#3b82f6' : chartTheme.emptyBar} 
@@ -420,7 +432,9 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
               </ResponsiveContainer>
             </div>
             <p className="text-[11px] text-slate-400 text-center">
-              {t('dash.earnings.matrix_level_desc')}
+              {isRtl
+                ? `نمایش ${accessibleLayerCount.toLocaleString('fa-IR')} لایه قابل مشاهده بر اساس رتبه فعلی شما (A تا ${lastAccessibleLetter})`
+                : `Showing ${accessibleLayerCount} visible layers based on your current rank (A to ${lastAccessibleLetter})`}
             </p>
           </div>
         )}
@@ -478,11 +492,15 @@ export const UserEarningsPage: React.FC<UserEarningsPageProps> = ({ user, onNavi
                     <h3 className="font-bold text-white text-sm">{t('dash.earnings.matrix_20_title')}</h3>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-400 text-[10px] font-bold">
-                    {t('dash.earnings.levels_range')}
+                    {isRtl
+                      ? `لایه‌های A تا ${lastAccessibleLetter} (${accessibleLayerCount.toLocaleString('fa-IR')} لایه قابل مشاهده)`
+                      : `Layers A to ${lastAccessibleLetter} (${accessibleLayerCount} visible)`}
                   </span>
                 </div>
                 <p className="text-xs text-slate-400">
-                  {t('dash.earnings.matrix_20_desc')}
+                  {isRtl
+                    ? `پوشش لایه‌به‌لایه پورسانت ساختاری از حجم معاملات و فعالیت اعضای زیرمجموعه در ${accessibleLayerCount.toLocaleString('fa-IR')} لایه قابل مشاهده بر اساس رتبه فعلی شما.`
+                    : `Layer-by-layer coverage of structural commission from volume and member activity across ${accessibleLayerCount} visible layers based on your current rank.`}
                 </p>
                 <div className="flex justify-between items-end pt-2 border-t border-white/5">
                   <span className="text-xs text-slate-400">{t('dash.earnings.earned_label')}</span>

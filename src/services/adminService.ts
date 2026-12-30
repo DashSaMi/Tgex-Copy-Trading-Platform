@@ -13,6 +13,7 @@ import {
 import { databaseService, getAdminReferralActive, setAdminReferralActive } from './db/databaseService';
 import { defaultIsEligible } from './db/commissionEngine';
 import { getDoc, setDoc } from './db/docStore';
+import { dbClient, hasAdminToken } from './db/dbClient';
 
 const DOC_ADMIN_AUDIT_KEY = 'admin_audit_logs';
 const DOC_ADMIN_ACTIVITIES_KEY = 'admin_activities';
@@ -118,7 +119,8 @@ class AdminService {
       networkGrowthPercent: 0,
       profitGrowthPercent: 0,
       adminReferralUsageCount: databaseService.getAdminReferralUsageCount(),
-      adminReferralActive: getAdminReferralActive()
+      adminReferralActive: getAdminReferralActive(),
+      pendingPlacementCount: databaseService.getPendingPlacementsCount()
     };
   }
 
@@ -442,13 +444,21 @@ class AdminService {
     adminEmail: string,
     adminRole: AdminRoleType
   ): Promise<AdminUserItem | null> {
-    const updated = databaseService.updateUser(userId, {
+    const payload = {
       fullName: updates.fullName,
       phone: updates.phone,
       rank: updates.rank,
       level: updates.level,
       accountStatus: updates.accountStatus === 'pending_verification' ? 'pending' : (updates.accountStatus === 'inactive' ? 'suspended' : updates.accountStatus),
-    });
+    };
+    let updated = null as ReturnType<typeof databaseService.updateUser>;
+    if (hasAdminToken()) {
+      const res = await dbClient.adminUpdateUser(userId, payload);
+      if (!res.ok || !res.body?.data) return null;
+      updated = databaseService.applyServerUser(res.body.data);
+    } else {
+      updated = databaseService.updateUser(userId, payload as any);
+    }
     if (!updated) return null;
 
     // Record Audit
@@ -472,7 +482,14 @@ class AdminService {
    * Admin Action: Suspend User
    */
   async suspendUser(userId: string, reason: string, adminEmail: string, adminRole: AdminRoleType): Promise<boolean> {
-    const user = databaseService.updateUser(userId, { accountStatus: 'suspended' });
+    let user = null as ReturnType<typeof databaseService.updateUser>;
+    if (hasAdminToken()) {
+      const res = await dbClient.adminUpdateUser(userId, { accountStatus: 'suspended' });
+      if (!res.ok || !res.body?.data) return false;
+      user = databaseService.applyServerUser(res.body.data);
+    } else {
+      user = databaseService.updateUser(userId, { accountStatus: 'suspended' });
+    }
     if (!user) return false;
 
     // Audit log
@@ -495,7 +512,14 @@ class AdminService {
    * Admin Action: Activate User
    */
   async activateUser(userId: string, adminEmail: string, adminRole: AdminRoleType): Promise<boolean> {
-    const user = databaseService.updateUser(userId, { accountStatus: 'active' });
+    let user = null as ReturnType<typeof databaseService.updateUser>;
+    if (hasAdminToken()) {
+      const res = await dbClient.adminUpdateUser(userId, { accountStatus: 'active' });
+      if (!res.ok || !res.body?.data) return false;
+      user = databaseService.applyServerUser(res.body.data);
+    } else {
+      user = databaseService.updateUser(userId, { accountStatus: 'active' });
+    }
     if (!user) return false;
 
     // Audit log
@@ -523,7 +547,7 @@ class AdminService {
     adminRole: AdminRoleType
   ): Promise<{ success: boolean; deletedName?: string }> {
     const target = databaseService.getUserById(userId);
-    const deleted = databaseService.deleteUser(userId);
+    const deleted = await databaseService.deleteUser(userId);
     if (!deleted) return { success: false };
 
     this.recordAuditLog({
@@ -545,10 +569,10 @@ class AdminService {
    * Register a new user into the database if not already present
    */
   registerNewUser(user: User, sponsorName?: string, placementName?: string): AdminUserItem {
-    const existing = databaseService.getUserById(user.id);
+    const existing = databaseService.getUserById(user.id) || databaseService.getUserByEmail(user.email);
     if (existing) {
       const adminList = this.getUsersList();
-      return adminList.find(u => u.id === existing.id)!;
+      return adminList.find(u => u.id === existing.id) || adminList[0];
     }
 
     const regDate = new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -601,6 +625,9 @@ class AdminService {
 
   private recordActivity(activity: AdminActivityItem) {
     try {
+      // Activity documents are admin-owned; a member registration must not try
+      // to write them with a user session.
+      if (!hasAdminToken()) return;
       const activities = getDoc<AdminActivityItem[] | null>(DOC_ADMIN_ACTIVITIES_KEY, null) ?? INITIAL_ACTIVITIES;
       activities.unshift(activity);
       setDoc(DOC_ADMIN_ACTIVITIES_KEY, activities.slice(0, 50));

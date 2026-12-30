@@ -68,7 +68,7 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const handleSubmitRequest = (e: React.FormEvent) => {
+  const handleSubmitRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanWallet = walletInput.trim();
     if (!cleanWallet) {
@@ -117,7 +117,7 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
     setIsSubmitting(true);
 
     try {
-      const created = databaseService.addWithdrawalRequest({
+      const created = await databaseService.addWithdrawalRequest({
         userId: formatReferralCode(user.id),
         userFullName: user.fullName || (isRtl ? 'کاربر گرامی' : 'Valued User'),
         username: user.username || user.email?.split('@')[0] || 'user',

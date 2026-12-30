@@ -6,7 +6,8 @@ import {
   PageId
 } from '../../types';
 import { DASHBOARD_20_LEVELS } from '../../data/mockData';
-import { databaseService, DIRECT_REFERRAL_BONUS_PERCENT, formatReferralCode, resolveGlobalPositionNumber, globalPositionLetterFromNumber } from '../../services/db/databaseService';
+import { databaseService, DIRECT_REFERRAL_BONUS_PERCENT, formatReferralCode, resolveGlobalPositionNumber, globalPositionLetterFromNumber, getAccessibleLocalLayerCount } from '../../services/db/databaseService';
+import { formatGlobalPositionCode, formatGlobalPositionLabel, formatLocalPositionLabel, formatLocalOwnerLabel } from '../../services/db/positioning';
 import { dbClient } from '../../services/db/dbClient';
 import { rankService } from '../../services/rankService';
 import { callexService } from '../../services/callexService';
@@ -21,7 +22,9 @@ import { UserSupportTicketsSection } from './UserSupportTicketsSection';
 import { PendingReferralsSection } from './PendingReferralsSection';
 import { HybridNetworkTreeCard } from './HybridNetworkTreeCard';
 import { AdCanvasPage } from './AdCanvasPage';
+import { EducationPage } from '../pages/EducationPage';
 import { useLanguage } from '../../context/LanguageContext';
+import { localizeBilingualLabel } from '../../services/displayLabels';
 import { useChartTheme } from '../../context/ThemeContext';
 import {
   Users,
@@ -111,6 +114,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const currentRankObj = rankService.getUserCurrentRank(user);
   const activeRankDisplayName =
     currentRankObj.name + (isFa ? ` (${currentRankObj.farsiName.split(' ')[0]})` : '');
+  const accessibleLayerCount = getAccessibleLocalLayerCount(
+    currentRankObj.id,
+    relationalData?.user?.id || user.id,
+    relationalData?.user?.email || user.email
+  );
 
   const callexDeposits =
     relationalData?.user?.callexDepositsUsdt ?? user.callexDepositsUsdt ?? relationalData?.user?.volumeUsdt ?? user.networkVolumeUsdt ?? 0;
@@ -129,6 +137,17 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const callexRegistered = relationalData?.user?.callexRegistered ?? user.callexRegistered;
   const callexSyncedAt = relationalData?.user?.callexSyncedAt || user.callexSyncedAt;
 
+  const viewerGlobalPosNumber = resolveGlobalPositionNumber({
+    globalPosition: (relationalData?.user as any)?.globalPosition || (user as any).globalPosition,
+    placementDepth: (relationalData?.user as any)?.placementDepth ?? (user as any).placementDepth,
+    placementStatus: (relationalData?.user as any)?.placementStatus || (user as any).placementStatus,
+    level: relationalData?.user?.level || user.networkLevel
+  } as any);
+  const viewerGlobalPosLetter = viewerGlobalPosNumber > 0 ? globalPositionLetterFromNumber(viewerGlobalPosNumber) : '';
+  const viewerGlobalLabel = viewerGlobalPosLetter
+    ? formatGlobalPositionLabel(viewerGlobalPosLetter, viewerGlobalPosNumber, isFa)
+    : '';
+
   const activeUser = {
     ...user,
     fullName:
@@ -140,18 +159,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     rankName: activeRankDisplayName || relationalData?.user?.rank || user.rankName || t('dash.overview.rank_default'),
     rankTier: currentRankObj.id,
     networkLevel: relationalData?.user?.level || user.networkLevel || t('dash.overview.level_default'),
-    // GLOBAL POSITION = the member's seat in the WHOLE TGEX Hybrid System (A..Z,
-    // uncapped). Shown SEPARATELY from the Local Network Levels (1..20), which
-    // are what drive commission and are always relative to each member's downline.
-    globalPosition: (() => {
-      const n = resolveGlobalPositionNumber({
-        globalPosition: (relationalData?.user as any)?.globalPosition || (user as any).globalPosition,
-        placementDepth: (relationalData?.user as any)?.placementDepth ?? (user as any).placementDepth,
-        placementStatus: (relationalData?.user as any)?.placementStatus || (user as any).placementStatus,
-        level: relationalData?.user?.level || user.networkLevel
-      } as any);
-      return n > 0 ? globalPositionLetterFromNumber(n) : '';
-    })(),
+    globalPosition: viewerGlobalPosLetter,
+    globalPositionNumber: viewerGlobalPosNumber,
     placementStatus: (((relationalData?.user as any)?.placementStatus || (user as any).placementStatus || 'ACTIVE') as 'PENDING_PLACEMENT' | 'ACTIVE'),
     placementDepth: ((relationalData?.user as any)?.placementDepth ?? (user as any).placementDepth ?? null) as number | null,
     referralCode: userReferralCode,
@@ -274,15 +283,23 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
   const directReferralsList = useMemo(() => {
     if (!relationalData || !relationalData.directReferrals) return [];
-    return relationalData.directReferrals.map((ref) => ({
-      id: ref.id,
-      name: ref.fullName,
-      email: ref.email,
-      joinDate: ref.registrationDate,
-      level: ref.level || (isFa ? 'سطح ۱ (Level A)' : 'Level A'),
-      volumeUsdt: ref.volumeUsdt || 0,
-      commissionEarnedUsdt: Math.round((ref.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100) * 100) / 100
-    }));
+    return relationalData.directReferrals.map((ref) => {
+      const globalNumber = resolveGlobalPositionNumber(ref as any);
+      const globalLetter = globalNumber > 0 ? globalPositionLetterFromNumber(globalNumber) : '';
+      const globalLabel = globalLetter
+        ? formatGlobalPositionCode(globalLetter, globalNumber)
+        : '—';
+      return {
+        id: ref.id,
+        name: ref.fullName,
+        email: ref.email,
+        joinDate: ref.registrationDate,
+        level: ref.level || (isFa ? 'سطح ۱ (Level A)' : 'Level A'),
+        globalPositionLabel: globalLabel,
+        volumeUsdt: ref.volumeUsdt || 0,
+        commissionEarnedUsdt: Math.round((ref.profitUsdt || 0) * (DIRECT_REFERRAL_BONUS_PERCENT / 100) * 100) / 100
+      };
+    });
   }, [relationalData, isFa]);
 
   const userActivities = useMemo(() => {
@@ -347,8 +364,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     if (relationalData?.relative20Levels?.dashboardCards) {
       return relationalData.relative20Levels.dashboardCards;
     }
-    // Local Network fallback: levels are always relative to the viewer (Local
-    // Level 1 = direct downline). NEVER derived from the viewer's Global Position.
+    // Commission matrix fallback: layers are relative to the viewer (owner =
+    // 0/20 outside the matrix; first placed member = layer 1 / local 1/20).
+    // NEVER derived from the viewer's Global Position.
     return DASHBOARD_20_LEVELS.map((lvl) => ({
       ...lvl,
       users: 0,
@@ -453,8 +471,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     'copy-trading': isFa ? 'کپی تریدینگ' : 'Copy Trading',
     security: isFa ? 'پروفایل و امنیت' : 'Profile & Security',
     notifications: t('dash.nav.notifications'),
-    'support-tickets': t('dash.nav.support_tickets', 'تیکت‌های پشتیبانی'),
-    ads: t('dash.nav.ads', 'تبلیغات و بورد شخصی'),
+    'support-tickets': t('dash.nav.support_tickets', isFa ? 'تیکت‌های پشتیبانی' : 'Support Tickets'),
+    ads: t('dash.nav.ads', isFa ? 'تبلیغات و بورد شخصی' : 'Ads & Personal Board'),
+    education: t('dash.nav.education', isFa ? 'آموزش‌ها' : 'Education'),
     settings: t('dash.nav.settings', isFa ? 'تنظیمات' : 'Settings'),
     profile: isFa ? 'پروفایل' : 'Profile'
   };
@@ -462,7 +481,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const directCapacityPct = Math.min(100, Math.round((directNet / 20) * 100));
 
   return (
-    <div className="min-h-[calc(100vh-4rem)] bg-[#05070A] text-slate-100 flex flex-col md:flex-row w-full min-w-0">
+    <div className="min-h-[calc(100vh-4rem)] bg-[#05070A] text-slate-100 flex flex-col md:flex-row w-full min-w-0" dir={dir}>
       {/* Docked Sidebar */}
       <DashboardSidebar
         activeTab={activeTab}
@@ -486,8 +505,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
               <span className="font-semibold text-sm text-white truncate">
                 {activeTabTitle[activeTab]}
               </span>
-              <span className="text-[11px] text-blue-400 font-mono shrink-0">
-                · {isFa ? 'جایگاه سراسری' : 'Global Pos'} {activeUser.globalPosition || activeUser.networkLevel}
+              <span className="text-[11px] text-blue-400 font-mono shrink-0" dir="ltr">
+                @{activeUser.username} · {viewerGlobalLabel || '—'}
               </span>
             </div>
 
@@ -522,20 +541,21 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   <h1 className="text-lg sm:text-xl font-bold text-white tracking-tight truncate">
                     {activeUser.fullName}
                   </h1>
+                  <span className="px-2 py-0.5 rounded-lg bg-blue-500/10 border border-blue-500/25 text-[11px] font-mono text-blue-300" dir="ltr" title={isFa ? 'نام کاربری انتخابی شما' : 'Your chosen username'}>
+                    @{activeUser.username}
+                  </span>
                   <span className="text-slate-600 hidden sm:inline" aria-hidden="true">·</span>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
                     <span className="text-amber-300/90 font-medium">{activeUser.rankName}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono text-blue-400">
-                      {isFa
-                        ? `جایگاه سراسری ${activeUser.globalPosition || activeUser.networkLevel}`
-                        : `Global Pos ${activeUser.globalPosition || activeUser.networkLevel}`}
+                      {viewerGlobalLabel || '—'}
                     </span>
                     {user.sponsorName && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span>
-                          {isFa ? `حامی: ${user.sponsorName}` : `Sponsor: ${user.sponsorName}`}
+                          {isFa ? `حامی: ${user.sponsorName}` : `Sponsor: ${localizeBilingualLabel(user.sponsorName, isFa)}`}
                         </span>
                       </>
                     )}
@@ -546,6 +566,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
             {/* At most 2 concise single-line actions */}
             <div className="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
+              {activeUser.placementStatus !== 'PENDING_PLACEMENT' && (
               <button
                 type="button"
                 onClick={() => copyToClipboard(referralCode)}
@@ -564,6 +585,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                       : 'Copy Referral Code'}
                 </span>
               </button>
+              )}
 
               {activeTab !== 'withdrawals' && (
                 <button
@@ -739,9 +761,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         <Layers className="w-4 h-4 text-amber-400 shrink-0" />
                       </div>
                       <div className="text-xl sm:text-2xl font-bold text-white truncate">
-                        {activeUser.globalPosition
-                          ? (isFa ? `جایگاه سراسری ${activeUser.globalPosition}` : `Global Position ${activeUser.globalPosition}`)
-                          : activeUser.networkLevel}
+                        {viewerGlobalLabel || '—'}
                       </div>
                       <div className="text-xs text-slate-400 flex items-center justify-between border-t border-white/[0.06] pt-2.5">
                         <span className="truncate text-amber-300/90 font-medium">{activeUser.rankName}</span>
@@ -884,7 +904,19 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                           </p>
                         </div>
 
-                        {/* Referral Code input */}
+                        {/* Referral Code input — locked until the sponsor assigns a seat */}
+                        {activeUser.placementStatus === 'PENDING_PLACEMENT' ? (
+                          <div className="p-3 rounded-xl bg-amber-500/5 border border-amber-500/25 space-y-1.5">
+                            <div className="text-[11px] font-bold text-amber-300">
+                              {isFa ? 'کد معرف شما پس از تأیید جایگاه فعال می‌شود' : 'Referral code activates after your placement is confirmed'}
+                            </div>
+                            <p className="text-[10px] text-slate-400 leading-relaxed">
+                              {isFa
+                                ? 'تا زمانی که اسپانسر یا مدیریت جایگاه شما را تعیین نکرده، کد معرف و لینک دعوت شما غیرفعال است.'
+                                : 'Until your sponsor (or an admin) assigns your seat, your referral code and invite link stay disabled.'}
+                            </p>
+                          </div>
+                        ) : (
                         <div className="space-y-2.5 pt-1">
                           <div>
                             <label className="text-[11px] text-slate-400 block mb-1">
@@ -908,6 +940,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             </div>
                           </div>
                         </div>
+                        )}
                       </div>
 
                       {/* Recent Activity List (Flat with hairline dividers) */}
@@ -951,6 +984,17 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                       <div>
                         <h2 className="text-base font-bold text-white">{t('dash.overview.matrix.title')}</h2>
                         <p className="text-xs text-slate-400 mt-0.5">{t('dash.overview.matrix.desc')}</p>
+                        <div className="mt-2 inline-flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-500/25 font-bold">
+                            {isFa ? 'شما مالک شبکه محلی خود هستید' : 'You own your local network'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-200 border border-blue-500/25 font-bold">
+                            {isFa ? 'جایگاه محلی: ' : 'Local position: '}{formatLocalOwnerLabel(isFa)}
+                          </span>
+                          <span className="text-slate-500">
+                            {isFa ? 'خارج از ماتریس ۲۰ لایه' : 'outside the 20-layer matrix'}
+                          </span>
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -963,7 +1007,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2.5">
-                      {dynamic20Levels.slice(0, 10).map((lvl) => (
+                      {dynamic20Levels.slice(0, accessibleLayerCount).map((lvl) => (
                         <button
                           key={lvl.letter}
                           type="button"
@@ -976,7 +1020,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         >
                           <div className="flex items-center justify-between mb-2">
                             <span className="font-mono font-bold text-sm text-blue-400">{lvl.letter}</span>
-                            <span className="text-[11px] font-mono text-slate-500">L{lvl.levelNumber}</span>
+                            <span className="text-[11px] font-mono text-slate-500">{formatLocalPositionLabel(lvl.levelNumber, lvl.letter, isFa)}</span>
                           </div>
                           <div className="text-xs font-mono tabular-nums font-semibold text-white" dir="ltr">
                             ${lvl.commission.toLocaleString()}
@@ -1039,13 +1083,19 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                     ? 'کد معرف خود را به اشتراک بگذارید تا کاربران مستقیم شما در این جدول نمایش داده شوند.'
                                     : 'Share your referral code so direct members appear here and in your matrix.'}
                                 </p>
-                                <button
-                                  type="button"
-                                  onClick={() => copyToClipboard(referralCode)}
-                                  className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer"
-                                >
-                                  {copiedCode ? t('dash.overview.invite.copied') : isFa ? 'کپی کد معرف' : 'Copy Referral Code'}
-                                </button>
+                                {activeUser.placementStatus === 'PENDING_PLACEMENT' ? (
+                                  <div className="text-[11px] text-amber-300 font-medium">
+                                    {isFa ? 'کد معرف شما پس از تأیید جایگاه فعال می‌شود' : 'Your referral code activates after placement is confirmed'}
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => copyToClipboard(referralCode)}
+                                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition cursor-pointer"
+                                  >
+                                    {copiedCode ? t('dash.overview.invite.copied') : isFa ? 'کپی کد معرف' : 'Copy Referral Code'}
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -1063,7 +1113,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                                   {isFa ? 'فعال' : 'Active'}
                                 </span>
                               </td>
-                              <td className="py-3 px-3 font-mono text-blue-400">{ref.level}</td>
+                              <td className="py-3 px-3 font-mono text-blue-400">{ref.globalPositionLabel}</td>
                               <td className="py-3 px-3 font-mono tabular-nums text-white" dir="ltr">
                                 ${ref.volumeUsdt.toLocaleString()}
                               </td>
@@ -1170,7 +1220,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => onUserUpdate({ ...user, twoFactorEnabled: !user.twoFactorEnabled })}
+                        onClick={async () => {
+                          const next = !user.twoFactorEnabled;
+                          const saved = await databaseService.updateMyProfile(user.id || user.email, { twoFactorEnabled: next });
+                          if (saved) {
+                            onUserUpdate({ ...user, twoFactorEnabled: next });
+                          }
+                        }}
                         className={`px-4 py-2 rounded-lg text-xs font-semibold transition flex items-center justify-center gap-2 shrink-0 cursor-pointer ${
                           user.twoFactorEnabled
                             ? 'bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/25'
@@ -1257,6 +1313,11 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     <LanguageSwitcher variant="mobile" />
                   </div>
                 </div>
+              )}
+
+              {/* TAB 9B: EDUCATION CENTER */}
+              {activeTab === 'education' && (
+                <EducationPage currentUser={activeUser} onNavigate={onNavigatePage} />
               )}
 
               {/* TAB 10: SUPPORT TICKETS */}

@@ -15,6 +15,21 @@ export interface VerifyOtpResponse {
   message: string;
 }
 
+export const MAX_EMAIL_LENGTH = 254;
+
+/** Canonical email form used by every OTP/auth path. Never truncates. */
+export function normalizeEmailAddress(raw: unknown): string {
+  return typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+}
+
+/** Full-address validation (RFC 5321 max length 254, no silent truncation). */
+export function isValidEmailAddress(raw: unknown): boolean {
+  const email = normalizeEmailAddress(raw);
+  if (!email || email.length > MAX_EMAIL_LENGTH) return false;
+  if (/\s/.test(email)) return false;
+  return /^[^\s@]+@[^\s@]+\.[a-zA-Z]{2,}$/.test(email);
+}
+
 // In-memory OTP storage for client-side fallback
 const clientOtpStore = new Map<string, { code: string; expiresAt: number }>();
 
@@ -23,7 +38,13 @@ export const emailService = {
    * Dispatches a 6-digit OTP code to the specified email address
    */
   async sendOtp(email: string, purpose: 'signup' | 'login' | 'reset_password' = 'signup'): Promise<SendOtpResponse> {
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = normalizeEmailAddress(email);
+    if (!isValidEmailAddress(cleanEmail)) {
+      return {
+        success: false,
+        message: 'آدرس ایمیل وارد شده معتبر نیست. لطفاً ایمیل کامل خود را وارد نمایید.'
+      };
+    }
 
     // 1. Try sending via backend API if available
     try {
@@ -68,8 +89,8 @@ export const emailService = {
    * Verifies the 6-digit OTP code
    */
   async verifyOtp(email: string, code: string): Promise<VerifyOtpResponse> {
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanCode = code.trim();
+    const cleanEmail = normalizeEmailAddress(email);
+    const cleanCode = String(code || '').trim();
 
     // Check stored OTP
     const record = clientOtpStore.get(cleanEmail);
@@ -109,7 +130,7 @@ export const emailService = {
    * Retrieves the active OTP from client memory if available
    */
   getStoredOtp(email: string): string | null {
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = normalizeEmailAddress(email);
     const record = clientOtpStore.get(cleanEmail);
     if (record && Date.now() <= record.expiresAt) {
       return record.code;

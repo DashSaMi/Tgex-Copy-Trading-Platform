@@ -191,9 +191,9 @@ export const AdminPlacementPanel: React.FC = () => {
 
   const recalculate = async () => {
     setNotice(null);
-    const res = await fetch('/api/db/recalculate', { method: 'POST' });
+    const res = await adminApi('/recalculate', { method: 'POST' });
     if (res.ok) setNotice('بازمحاسبه دوره جاری انجام شد (دوره‌های نهایی‌شده دست‌نخورده می‌مانند).');
-    else setError('بازمحاسبه ناموفق بود.');
+    else setError(res.body?.message || 'بازمحاسبه ناموفق بود.');
   };
 
   const finalizePeriod = async (periodKey: string) => {
@@ -521,7 +521,7 @@ export const AdminPlacementPanel: React.FC = () => {
                     <th className="py-2 px-2">زمان</th>
                     <th className="py-2 px-2">اقدام</th>
                     <th className="py-2 px-2">والد جدید</th>
-                    <th className="py-2 px-2">سطح</th>
+                    <th className="py-2 px-2">آفست جایگذاری</th>
                     <th className="py-2 px-2">عمق جدید</th>
                     <th className="py-2 px-2">انجام‌دهنده</th>
                     <th className="py-2 px-2">دلیل</th>

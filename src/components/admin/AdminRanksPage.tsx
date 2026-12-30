@@ -282,6 +282,28 @@ export const HYBRID_20_LEVELS_RATES = [
   { level: 20, letter: 'T', rate: 0.05 }
 ];
 
+const mapServerRankToConfig = (row: any, fallback: RankConfig): RankConfig => ({
+  ...fallback,
+  id: row.id || fallback.id,
+  rankNumber: Number(row.tierOrder) || fallback.rankNumber,
+  key: String(row.id || fallback.id).replace(/^rank_/, '').toUpperCase(),
+  name: row.name || fallback.name,
+  persianName: row.farsiName ? `${row.farsiName} (${row.name || fallback.name})` : fallback.persianName,
+  badge: row.badge || fallback.badge,
+  badgeBg: row.badgeBg || fallback.badgeBg,
+  description: row.description || fallback.description,
+  minActiveCapitalUsdt: Number(row.requiredCapital) || fallback.minActiveCapitalUsdt,
+  directReferralsRequired: Number(row.requiredDirectActive) || 0,
+  minRequiredLowerRankMembers: Number(row.requiredLegCount) || 0,
+  lowerRankType: row.requiredLegRankName || '—',
+  minTeamAumUsdt: Number(row.requiredTeamAum) || 0,
+  maxSingleLegVolumePercent: Number(row.maxLegVolumePercent) || 100,
+  requiresExecutiveApproval: Boolean(row.requiresApproval),
+  unlockedMatrixLevels: row.unlockedMatrixLevels || fallback.unlockedMatrixLevels,
+  unlockedLevelsCount: Number(row.unlockedLevels) || fallback.unlockedLevelsCount,
+  leadershipPoolPoints: Number(row.leadershipPoolPoints ?? row.leadershipPoolPercent) || 0
+});
+
 export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> = () => {
   const [ranks, setRanks] = useState<RankConfig[]>(INITIAL_9_RANKS);
   const [selectedRank, setSelectedRank] = useState<RankConfig | null>(INITIAL_9_RANKS[0]);
@@ -307,6 +329,22 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
       window.removeEventListener('tgex_database_updated', sync);
       window.removeEventListener('tgex_rank_upgraded', sync);
     };
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void rankService.loadRanksFromServer().then((rows) => {
+      if (cancelled || !Array.isArray(rows) || rows.length === 0) return;
+      setRanks((prev) => {
+        const mapped = prev.map((r) => {
+          const row = rows.find((x: any) => x.id === r.id);
+          return row ? mapServerRankToConfig(row, r) : r;
+        });
+        setSelectedRank((cur) => mapped.find((r) => r.id === cur?.id) || mapped[0]);
+        return mapped;
+      });
+    });
+    return () => { cancelled = true; };
   }, []);
 
   const liveRanks = useMemo(() => {
@@ -363,11 +401,44 @@ export const AdminRanksPage: React.FC<{ onNavigate?: (page: PageId) => void }> =
     setTimeout(() => setToastMsg(null), 3500);
   };
 
-  const handleSaveRank = () => {
+  const handleSaveRank = async () => {
     if (!selectedRank) return;
-    setRanks(ranks.map(r => r.id === selectedRank.id ? selectedRank : r));
+    const legRank = ranks.find(r =>
+      selectedRank.lowerRankType !== '—' && (
+        selectedRank.lowerRankType.includes(r.name) ||
+        selectedRank.lowerRankType.includes(r.persianName.split(' ')[0])
+      )
+    );
+    const patch = {
+      name: selectedRank.name,
+      farsiName: selectedRank.persianName.split(' (')[0],
+      tierOrder: selectedRank.rankNumber,
+      badge: selectedRank.badge,
+      badgeBg: selectedRank.badgeBg,
+      description: selectedRank.description,
+      requiredCapital: selectedRank.minActiveCapitalUsdt,
+      requiredDirectActive: selectedRank.directReferralsRequired,
+      requiredLegCount: selectedRank.minRequiredLowerRankMembers,
+      requiredLegRankName: selectedRank.lowerRankType === '—' ? '' : selectedRank.lowerRankType,
+      requiredLegRankOrder: legRank?.rankNumber || 0,
+      requiredTeamAum: selectedRank.minTeamAumUsdt,
+      maxLegVolumePercent: selectedRank.maxSingleLegVolumePercent,
+      requiresApproval: selectedRank.requiresExecutiveApproval,
+      unlockedLevels: selectedRank.unlockedLevelsCount,
+      unlockedMatrixLevels: selectedRank.unlockedMatrixLevels,
+      leadershipPoolPoints: selectedRank.leadershipPoolPoints,
+      leadershipPoolPercent: selectedRank.leadershipPoolPoints
+    };
+    const saved = await rankService.saveRankConfig(selectedRank.id, patch);
+    if (!saved) {
+      showToast('ذخیره شرایط رتبه در پایگاه داده ناموفق بود.');
+      return;
+    }
+    const updated = mapServerRankToConfig(saved, selectedRank);
+    setRanks(ranks.map(r => r.id === selectedRank.id ? updated : r));
+    setSelectedRank(updated);
     setIsEditing(false);
-    showToast(`شرایط و امتیازات رتبه ${selectedRank.persianName} با موفقیت ذخیره شد.`);
+    showToast(`شرایط و امتیازات رتبه ${selectedRank.persianName} با موفقیت در پایگاه داده ذخیره شد.`);
   };
 
   const totalHoldersCount = liveRanks.reduce((acc, r) => acc + r.totalHolders, 0);

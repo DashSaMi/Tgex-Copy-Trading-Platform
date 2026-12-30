@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -6,15 +7,32 @@ import { createServer as createViteServer } from 'vite';
 import dotenv from 'dotenv';
 import nodemailer from 'nodemailer';
 import crypto from 'crypto';
+import { isValidEmailAddress, normalizeEmailAddress } from './src/services/emailService';
 import compression from 'compression';
 import { initDatabase } from './server/db/database';
+import { resolveMysqlConfigFromEnv } from './server/db/mysqlDriver';
 import { createDbRouter } from './server/db/router';
-import { getRankApprovalRecords, recordRankApproval, applyCallexSummary, recalculateAllNetworkEarnings } from './server/db/repository';
+import {
+  getRankApprovalRecords,
+  recordRankApproval,
+  applyCallexSummary,
+  recalculateAllNetworkEarnings,
+  verifyAdminAccountPassword,
+  listAdminAccounts,
+  updateUserByAdmin,
+  touchUserLastLogin,
+  getBlogEngagementStats,
+  recordBlogView,
+  toggleBlogLike,
+  getAdBoard,
+  putAdBoard
+} from './server/db/repository';
 import { getDb, migrateLegacyCredentials } from './server/db/database';
 import {
   getAllDocuments,
   getAllRankOverrides,
   getUserById,
+  getUserByUsername,
   listEducationContent,
   getEducationContent,
   listEducationForRank,
@@ -30,6 +48,15 @@ import {
   setUserCredential
 } from './server/db/repository';
 import { RANK_TIER_ORDER, resolveRankTier } from './src/services/db/commissionEngine';
+import {
+  DEFAULT_PUBLIC_PAGES,
+  DEFAULT_BLOG_SEO_PAGES,
+  DEFAULT_NON_INDEX_PAGES,
+  collectRobotsDisallowPaths,
+  generateLocalizedSitemapXml,
+  type RobotsConfig,
+  type SeoPageEntry
+} from './src/services/seoCore';
 import type { EducationContentRow } from './server/db/types';
 
 // Load environment variables.
@@ -348,7 +375,15 @@ async function startServer() {
   const uploadsSeoDir = path.join(process.cwd(), 'uploads', 'seo');
   fs.mkdirSync(uploadsSeoDir, { recursive: true });
   const uploadsEducationDir = path.join(process.cwd(), 'uploads', 'education');
+  const uploadsEducationSubdirs = {
+    video: path.join(uploadsEducationDir, 'video'),
+    pdf: path.join(uploadsEducationDir, 'pdf'),
+    image: path.join(uploadsEducationDir, 'image')
+  } as const;
   fs.mkdirSync(uploadsEducationDir, { recursive: true });
+  for (const dir of Object.values(uploadsEducationSubdirs)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
   app.use('/uploads', express.static(path.join(process.cwd(), 'uploads'), {
     maxAge: '30d',
     index: false
@@ -370,14 +405,22 @@ async function startServer() {
       // `verifyAdminToken` is declared later in this same scope; the closure is
       // only invoked at request time (after startServer finished booting).
       verifyAdmin: (req) => {
-        const authHeader = req.headers.authorization || '';
-        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-        if (!token) return null;
-        const verified = verifyAdminToken(token);
+        const verified = verifyAdminRequest(req);
         return verified ? { sub: verified.sub, role: verified.role } : null;
       }
     }));
-    console.log('[db] SQLite store ready at', process.env.DB_FILE || 'data/tgex.sqlite');
+    const dbUrl = String(process.env.DATABASE_URL || process.env.MYSQL_URL || process.env.DB_URL || '').trim();
+    const dbClientName = String(process.env.DB_CLIENT || (dbUrl ? 'mysql' : 'sqlite')).trim().toLowerCase();
+    if (dbClientName === 'mysql' || dbClientName === 'mariadb') {
+      try {
+        const mysqlConfig = resolveMysqlConfigFromEnv();
+        console.log('[db] MySQL store ready at', `${mysqlConfig.host}:${mysqlConfig.port}/${mysqlConfig.database}`);
+      } catch {
+        console.log('[db] MySQL store ready');
+      }
+    } else {
+      console.log('[db] SQLite store ready at', process.env.DB_FILE || 'data/tgex.sqlite');
+    }
   } catch (e) {
     console.error('[db] Failed to initialise the SQL store:', e);
   }
@@ -391,15 +434,70 @@ async function startServer() {
   // Short-lived marker that this email passed OTP verification and may reset its scrypt password.
   const verifiedPasswordResets = new Map<string, number>();
 
+  // Public signup pre-checks (rate-limited, no user data beyond a name/level):
+  // email / username availability and sponsor-code resolution straight from SQL.
+  app.get('/api/auth/check-signup', rateLimit(60_000, 40), (req, res) => {
+    const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+    const username = typeof req.query.username === 'string' ? req.query.username.trim() : '';
+    const sponsorCode = typeof req.query.sponsorCode === 'string' ? req.query.sponsorCode.trim() : '';
+    const out: Record<string, any> = {};
+
+    if (email && email.includes('@')) {
+      out.emailRegistered = !!getUserByEmail(email);
+    }
+    if (username) {
+      out.usernameTaken = !!getUserByUsername(username);
+    }
+    if (sponsorCode) {
+      const isAdminReferral = /^(dx-482917|tgex-?root|root|482917)$/i.test(sponsorCode);
+      const head = getUserById('DX-482917');
+      if (isAdminReferral) {
+        out.sponsor = {
+          found: true,
+          isAdminReferral: true,
+          id: 'DX-482917',
+          fullName: head?.fullName || 'Tgex Academy Head',
+          level: head?.level || 'ریشه سیستم هیبرید (Master Root)',
+          rank: head?.rank || '',
+          placementStatus: 'ACTIVE',
+          globalPosition: head?.globalPosition || 'A',
+          placementDepth: head?.placementDepth ?? 0
+        };
+      } else {
+        const sponsor =
+          getUserById(sponsorCode) ||
+          getUserByUsername(sponsorCode) ||
+          (sponsorCode.includes('@') ? getUserByEmail(sponsorCode.toLowerCase()) : null);
+        out.sponsor = sponsor
+          ? {
+              found: sponsor.placementStatus !== 'PENDING_PLACEMENT',
+              pendingSponsor: sponsor.placementStatus === 'PENDING_PLACEMENT',
+              isAdminReferral: false,
+              id: sponsor.id,
+              fullName: sponsor.fullName,
+              level: sponsor.level || '',
+              rank: sponsor.rank || '',
+              placementStatus: sponsor.placementStatus,
+              globalPosition: sponsor.globalPosition || '',
+              placementDepth: sponsor.placementDepth ?? null
+            }
+          : { found: false };
+      }
+    }
+    return res.json({ success: true, ...out });
+  });
+
   // Send OTP Email Route
-  app.post('/api/auth/send-otp', rateLimit(60_000, 10), async (req, res) => {
-    try {
+  app.post('/api/auth/send-otp', rateLimit(60_000, 10), async (req, res) => {    try {
       const { email, purpose } = req.body;
       if (!email || typeof email !== 'string') {
         return res.status(400).json({ success: false, message: 'آدرس ایمیل الزامی است.' });
       }
 
-      const cleanEmail = email.trim().toLowerCase();
+      const cleanEmail = normalizeEmailAddress(email);
+      if (!isValidEmailAddress(cleanEmail)) {
+        return res.status(400).json({ success: false, message: 'آدرس ایمیل وارد شده معتبر نیست. لطفاً ایمیل کامل خود را وارد نمایید.' });
+      }
       // Generate a 6-digit numeric OTP
       const code = Math.floor(100000 + Math.random() * 900000).toString();
       const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes expiration
@@ -518,8 +616,8 @@ async function startServer() {
       return res.status(400).json({ success: false, message: 'ایمیل و کد الزامی هستند.' });
     }
 
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanCode = code.trim();
+    const cleanEmail = normalizeEmailAddress(email);
+    const cleanCode = String(code).trim();
 
     const cached = otpCache.get(cleanEmail);
     if (!cached) {
@@ -545,8 +643,8 @@ async function startServer() {
   // `user_credentials` without ever touching the generic documents store.
   app.post('/api/auth/reset-password', rateLimit(60_000, 10), (req, res) => {
     const { email, newPassword } = req.body || {};
-    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
-    if (!cleanEmail || typeof newPassword !== 'string' || newPassword.length < 8) {
+    const cleanEmail = normalizeEmailAddress(email);
+    if (!isValidEmailAddress(cleanEmail) || typeof newPassword !== 'string' || newPassword.length < 8) {
       return res.status(400).json({ success: false, message: 'A valid email and a password of at least 8 characters are required.' });
     }
     const verifiedUntil = verifiedPasswordResets.get(cleanEmail) || 0;
@@ -581,6 +679,7 @@ async function startServer() {
       const token = 'us_' + crypto.randomBytes(32).toString('hex');
       const refresh = 'ur_' + crypto.randomBytes(24).toString('hex');
       const session = createAuthSession(token, refresh, user.id, 7 * 24 * 60 * 60 * 1000);
+      try { touchUserLastLogin(user.id); } catch { /* non-fatal */ }
       return res.json({
         success: true,
         token,
@@ -618,17 +717,57 @@ async function startServer() {
       if (existing) {
         return res.status(409).json({ success: false, code: 'EMAIL_EXISTS', message: 'An account with this email already exists.' });
       }
-      const user = upsertUser({
+      const sponsorId = typeof body.sponsorId === 'string' ? body.sponsorId.trim() : '';
+      // The TGEX Head / apex referral code ("DX-482917", "ROOT", "TGEX-ROOT")
+      // places the member directly at Global Position 1 (A) and skips the manual
+      // placement step — such a member is ACTIVE, never PENDING_PLACEMENT.
+      const HEAD_ADMIN_ID = 'DX-482917';
+      const isAdminReferral = /^(dx-482917|tgex-?root|root)$/i.test(sponsorId);
+      // Referral integrity: a member still waiting for their own placement seat
+      // (PENDING_PLACEMENT) has NO active referral code yet. Registering through
+      // their code must fail closed until their sponsor activates them.
+      if (sponsorId && !isAdminReferral) {
+        const sponsorUser =
+          getUserById(sponsorId) ||
+          getUserByUsername(sponsorId) ||
+          (sponsorId.includes('@') ? getUserByEmail(sponsorId.toLowerCase()) : null);
+        if (!sponsorUser) {
+          return res.status(400).json({
+            success: false,
+            code: 'SPONSOR_NOT_FOUND',
+            message: 'کد معرف وارد شده معتبر نیست یا در پایگاه داده وجود ندارد.'
+          });
+        }
+        if (sponsorUser.placementStatus === 'PENDING_PLACEMENT') {
+          return res.status(400).json({
+            success: false,
+            code: 'SPONSOR_PENDING',
+            message: 'این عضو هنوز جایگاه خود را نگرفته و کد معرفش فعال نیست. لطفاً از یک کد معرف فعال استفاده کنید.'
+          });
+        }
+      }
+      let user = upsertUser({
         id,
         email,
         fullName: typeof body.fullName === 'string' ? body.fullName.trim() : email.split('@')[0],
         username: typeof body.username === 'string' && body.username.trim() ? body.username.trim() : `${email.split('@')[0]}_${Math.floor(100 + Math.random() * 900)}`,
-        sponsorId: typeof body.sponsorId === 'string' ? body.sponsorId.trim() : '',
+        sponsorId,
         sponsorName: typeof body.sponsorName === 'string' ? body.sponsorName.trim() : '',
-        placementStatus: 'PENDING_PLACEMENT',
+        placementStatus: isAdminReferral ? 'ACTIVE' : 'PENDING_PLACEMENT',
+        placementParentId: isAdminReferral ? HEAD_ADMIN_ID : '',
+        placementDepth: isAdminReferral ? 1 : null,
+        placementName: isAdminReferral ? 'Tgex Academy Head' : '',
+        globalPosition: isAdminReferral ? 'A' : undefined,
+        levelNumber: isAdminReferral ? 1 : undefined,
+        levelLetter: isAdminReferral ? 'A' : undefined,
         accountStatus: 'active',
         rank: 'استارتر (Starter)'
-      } as any, { clientWrite: true });
+      } as any, { clientWrite: true, trustedPlacementWrite: isAdminReferral });
+      // Newly registered members are active immediately (the generic clientWrite
+      // guard defaults account_status to pending for untrusted HTTP upserts).
+      if (user.accountStatus !== 'active') {
+        user = updateUserByAdmin(user.id, { accountStatus: 'active' }) || user;
+      }
       setUserCredential(user.id, user.email, password, 'user');
       const token = 'us_' + crypto.randomBytes(32).toString('hex');
       const refresh = 'ur_' + crypto.randomBytes(24).toString('hex');
@@ -690,8 +829,11 @@ async function startServer() {
     return `${data}.${sig}`;
   };
 
+  const revokedAdminTokens = new Set<string>();
+
   const verifyAdminToken = (token: string): { sub: string; role: string; exp: number } | null => {
     try {
+      if (!token || revokedAdminTokens.has(token)) return null;
       const [data, sig] = token.split('.');
       if (!data || !sig) return null;
       const expectedSig = crypto.createHmac('sha256', ADMIN_SESSION_SECRET).update(data).digest('base64url');
@@ -708,6 +850,135 @@ async function startServer() {
     }
   };
 
+  const ADMIN_SESSION_COOKIE = 'tgex_admin_session';
+  const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+  const readRequestCookie = (req: express.Request, name: string): string => {
+    const raw = req.headers.cookie || '';
+    for (const part of raw.split(';')) {
+      const idx = part.indexOf('=');
+      if (idx < 0) continue;
+      if (part.slice(0, idx).trim() === name) {
+        try { return decodeURIComponent(part.slice(idx + 1).trim()); } catch { return part.slice(idx + 1).trim(); }
+      }
+    }
+    return '';
+  };
+
+  const isSecureRequest = (req: express.Request): boolean => {
+    if (req.secure) return true;
+    const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+    return proto === 'https';
+  };
+
+  const getAdminRequestTokens = (req: express.Request): string[] => {
+    const out: string[] = [];
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const bearer = authHeader.slice(7).trim();
+      if (bearer) out.push(bearer);
+    }
+    const cookieToken = readRequestCookie(req, ADMIN_SESSION_COOKIE);
+    if (cookieToken && !out.includes(cookieToken)) out.push(cookieToken);
+    return out;
+  };
+
+  const setAdminSessionCookie = (req: express.Request, res: express.Response, token: string): void => {
+    res.cookie(ADMIN_SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: 'strict',
+      secure: isSecureRequest(req),
+      path: '/',
+      maxAge: ADMIN_SESSION_TTL_MS
+    });
+  };
+
+  const clearAdminSessionCookie = (req: express.Request, res: express.Response): void => {
+    res.clearCookie(ADMIN_SESSION_COOKIE, {
+      httpOnly: true,
+      sameSite: 'strict',
+      secure: isSecureRequest(req),
+      path: '/'
+    });
+  };
+
+  const isAdminPrincipalActive = (verified: { sub: string; role: string; exp: number }): boolean => {
+    const expected = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+    if (String(verified.sub || '').trim().toLowerCase() === expected) return true;
+    try {
+      const account = listAdminAccounts().find(a => a.email.toLowerCase() === String(verified.sub || '').trim().toLowerCase());
+      return !!account && account.status === 'active';
+    } catch {
+      return false;
+    }
+  };
+
+  const verifyAdminRequest = (req: express.Request): { sub: string; role: string; exp: number; token: string } | null => {
+    for (const token of getAdminRequestTokens(req)) {
+      const verified = verifyAdminToken(token);
+      if (verified && isAdminPrincipalActive(verified)) return { ...verified, token };
+    }
+    return null;
+  };
+
+  const adminProfileFromAccount = (account: any) => ({
+    id: account.id,
+    email: account.email,
+    username: account.username,
+    fullName: account.fullName,
+    role: account.role,
+    roleTitle: account.roleTitle,
+    status: account.status,
+    lastLogin: account.lastLogin || new Date().toISOString().replace('T', ' ').slice(0, 16),
+    createdAt: account.createdAt,
+    avatar: account.avatar,
+    permissionLevel: account.permissionLevel,
+    allowedTabs: account.allowedTabs,
+    permissions: account.permissions
+  });
+
+  const buildDefaultAdminProfile = (email: string, lastLogin?: string) => ({
+    id: 'ADM-001',
+    email,
+    username: 'tgex_super_admin',
+    fullName: 'مدیر ارشد سامانه (Super Admin)',
+    role: 'super_admin',
+    roleTitle: 'مدیر ارشد پلتفرم',
+    status: 'active',
+    lastLogin: lastLogin || new Date().toISOString().replace('T', ' ').slice(0, 16),
+    createdAt: '2025-01-01',
+    avatar: 'SA',
+    permissionLevel: 'delete',
+    allowedTabs: [
+      'dashboard', 'users', 'withdrawals', 'network', 'levels',
+      'ranks', 'commissions', 'copy-trading', 'api', 'cms', 'blog',
+      'notifications', 'audit-logs', 'admins', 'roles', 'settings',
+      'education'
+    ],
+    permissions: [
+      'admin.all', 'users.view', 'users.edit', 'users.suspend', 'users.delete',
+      'network.view', 'network.reassign', 'levels.view', 'levels.edit_rates',
+      'ranks.view', 'ranks.edit_rules', 'commissions.view', 'commissions.payout',
+      'commissions.recalculate', 'copy_trading.view', 'copy_trading.configure',
+      'api.view', 'api.rotate_keys', 'cms.view', 'cms.edit', 'cms.publish',
+      'notifications.create', 'notifications.broadcast', 'audit.view', 'audit.export',
+      'admins.manage', 'admins.create', 'admins.delete', 'settings.edit'
+    ]
+  });
+
+  const sendAdminLoginResponse = (
+    req: express.Request,
+    res: express.Response,
+    payload: { token: string; expiresAtMs: number; admin: any }
+  ) => {
+    setAdminSessionCookie(req, res, payload.token);
+    return res.json({
+      success: true,
+      token: payload.token,
+      expiresAt: new Date(payload.expiresAtMs).toISOString(),
+      admin: payload.admin
+    });
+  };
+
   app.post('/api/admin/login', rateLimit(60_000, 8), (req, res) => {
     const { identifier, password } = req.body || {};
     if (typeof identifier !== 'string' || typeof password !== 'string' || !identifier.trim() || !password) {
@@ -718,7 +989,15 @@ async function startServer() {
     const expectedEmail = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
 
     if (cleanIdentifier !== expectedEmail) {
-      return res.status(401).json({ success: false, message: 'حساب مدیریتی با این مشخصات یافت نشد یا دسترسی غیرمجاز است.' });
+      // Persisted admin accounts (admin_users table) may sign in with their own
+      // email or username.
+      const account = verifyAdminAccountPassword(cleanIdentifier, password);
+      if (!account) {
+        return res.status(401).json({ success: false, message: 'حساب مدیریتی با این مشخصات یافت نشد یا دسترسی غیرمجاز است.' });
+      }
+      const expiresAtMs = Date.now() + ADMIN_SESSION_TTL_MS;
+      const token = signAdminToken({ sub: account.email, role: account.role, exp: expiresAtMs });
+      return sendAdminLoginResponse(req, res, { token, expiresAtMs, admin: adminProfileFromAccount(account) });
     }
 
     let isPasswordValid = false;
@@ -733,10 +1012,17 @@ async function startServer() {
     }
 
     if (!isPasswordValid) {
-      return res.status(401).json({ success: false, message: 'رمز عبور وارد شده نادرست یا غیر معتبر است.' });
+      // Fall back to the persisted admin accounts registry (admin_users table).
+      const account = verifyAdminAccountPassword(cleanIdentifier, password);
+      if (!account) {
+        return res.status(401).json({ success: false, message: 'رمز عبور وارد شده نادرست یا غیر معتبر است.' });
+      }
+      const expiresAtMs = Date.now() + ADMIN_SESSION_TTL_MS;
+      const token = signAdminToken({ sub: account.email, role: account.role, exp: expiresAtMs });
+      return sendAdminLoginResponse(req, res, { token, expiresAtMs, admin: adminProfileFromAccount(account) });
     }
 
-    const expiresAtMs = Date.now() + 8 * 60 * 60 * 1000;
+    const expiresAtMs = Date.now() + ADMIN_SESSION_TTL_MS;
     const token = signAdminToken({
       sub: expectedEmail,
       role: 'super_admin',
@@ -745,49 +1031,54 @@ async function startServer() {
 
     const nowFormatted = new Date().toISOString().replace('T', ' ').slice(0, 16);
 
+    return sendAdminLoginResponse(req, res, {
+      token,
+      expiresAtMs,
+      admin: buildDefaultAdminProfile(expectedEmail, nowFormatted)
+    });
+  });
+
+  app.get('/api/admin/session', (req, res) => {
+    const verified = verifyAdminRequest(req);
+    if (!verified) {
+      clearAdminSessionCookie(req, res);
+      return res.status(401).json({ success: false, valid: false });
+    }
+    const expected = (process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+    let admin: any = null;
+    if (String(verified.sub || '').trim().toLowerCase() === expected) {
+      admin = buildDefaultAdminProfile(expected);
+    } else {
+      const account = listAdminAccounts().find(a => a.email.toLowerCase() === String(verified.sub || '').trim().toLowerCase());
+      if (!account || account.status !== 'active') {
+        clearAdminSessionCookie(req, res);
+        return res.status(401).json({ success: false, valid: false });
+      }
+      admin = adminProfileFromAccount(account);
+    }
     return res.json({
       success: true,
-      token,
-      expiresAt: new Date(expiresAtMs).toISOString(),
-      admin: {
-        id: 'ADM-001',
-        email: expectedEmail,
-        username: 'tgex_super_admin',
-        fullName: 'مدیر ارشد سامانه (Super Admin)',
-        role: 'super_admin',
-        roleTitle: 'مدیر ارشد پلتفرم',
-        status: 'active',
-        lastLogin: nowFormatted,
-        createdAt: '2025-01-01',
-        avatar: 'SA',
-        permissionLevel: 'delete',
-        allowedTabs: [
-          'dashboard', 'users', 'withdrawals', 'network', 'levels',
-          'ranks', 'commissions', 'copy-trading', 'api', 'cms', 'blog',
-          'notifications', 'audit-logs', 'admins', 'roles', 'settings',
-          'education'
-        ],
-        permissions: [
-          'admin.all', 'users.view', 'users.edit', 'users.suspend', 'users.delete',
-          'network.view', 'network.reassign', 'levels.view', 'levels.edit_rates',
-          'ranks.view', 'ranks.edit_rules', 'commissions.view', 'commissions.payout',
-          'commissions.recalculate', 'copy_trading.view', 'copy_trading.configure',
-          'api.view', 'api.rotate_keys', 'cms.view', 'cms.edit', 'cms.publish',
-          'notifications.create', 'notifications.broadcast', 'audit.view', 'audit.export',
-          'admins.manage', 'admins.create', 'admins.delete', 'settings.edit'
-        ]
-      }
+      valid: true,
+      token: verified.token,
+      expiresAt: new Date(verified.exp).toISOString(),
+      admin
     });
   });
 
   app.get('/api/admin/verify', (req, res) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyAdminToken(token);
+    const verified = verifyAdminRequest(req);
     if (!verified) {
       return res.status(401).json({ valid: false });
     }
-    return res.json({ valid: true, sub: verified.sub, role: verified.role });
+    return res.json({ valid: true, sub: verified.sub, role: verified.role, expiresAt: new Date(verified.exp).toISOString() });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    for (const token of getAdminRequestTokens(req)) {
+      if (token) revokedAdminTokens.add(token);
+    }
+    clearAdminSessionCookie(req, res);
+    return res.json({ success: true });
   });
 
   // ==========================================
@@ -965,6 +1256,22 @@ async function startServer() {
     lastCallexSyncAt = syncedAt;
     lastCallexSyncCount += 1;
 
+    // Persist the authoritative Callex values to SQL (and recalculate the ledger)
+    // so a member's dashboard sync survives reloads and reaches the admin panel.
+    if (summary.registered) {
+      try {
+        applyCallexSummary(cleanEmail, {
+          total_deposits: summary.total_deposits,
+          total_copytrade_profit: summary.total_copytrade_profit,
+          total_balance: summary.total_balance,
+          registered: summary.registered,
+          syncedAt
+        });
+      } catch (e) {
+        console.warn('[exchange/user-summary] persist failed:', e);
+      }
+    }
+
     pushCallexEvent(
       'POST /api/exchange/user-summary',
       summary.registered
@@ -990,9 +1297,7 @@ async function startServer() {
 
   // Admin-authenticated batch Callex summary sync
   app.post('/api/exchange/sync-users', async (req, res) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyAdminToken(token);
+    const verified = verifyAdminRequest(req);
     if (!verified) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
@@ -1079,9 +1384,7 @@ async function startServer() {
   // approving admin, user, rank, timestamp and status for audit.
   // ==========================================
   app.get('/api/admin/rank-approvals', (req, res) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyAdminToken(token);
+    const verified = verifyAdminRequest(req);
     if (!verified) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
@@ -1089,9 +1392,7 @@ async function startServer() {
   });
 
   app.post('/api/admin/rank-approvals', (req, res) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyAdminToken(token);
+    const verified = verifyAdminRequest(req);
     if (!verified) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
@@ -1129,32 +1430,6 @@ async function startServer() {
   // ==========================================
   // DYNAMIC SEO, SITEMAP.XML, ROBOTS.TXT & DEVOPS ROUTES
   // ==========================================
-  interface ServerSeoEntry {
-    id: string;
-    routeKey: string;
-    path: string;
-    category: 'public' | 'blog' | 'non_index';
-    noindex: boolean;
-    title: string;
-    description: string;
-    keywords?: string;
-    ogImage?: string;
-    ogImageAlt?: string;
-    canonicalPath: string;
-    changefreq: string;
-    priority: string;
-    lastmod: string;
-    blogStatus?: string;
-  }
-
-  interface ServerRobotsConfig {
-    userAgent: string;
-    allowAllPublic: boolean;
-    crawlDelay?: number;
-    customRules: string;
-    includeSitemap: boolean;
-  }
-
   const todayIso = new Date().toISOString().split('T')[0];
 
   const sanitizePath = (raw: unknown): string => {
@@ -1189,15 +1464,6 @@ async function startServer() {
     return fallback;
   };
 
-  const escapeXml = (str: unknown): string => {
-    return String(str ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&apos;');
-  };
-
   const resolveRequestOrigin = (req: express.Request, configuredBaseUrl?: string): string => {
     const envUrl = sanitizeAssetOrHttpUrl(process.env.APP_URL || '', '');
     if (envUrl && envUrl.startsWith('http')) {
@@ -1222,8 +1488,8 @@ async function startServer() {
     siteName: string;
     baseUrl: string;
     updatedAt: string;
-    robots: ServerRobotsConfig;
-    pages: ServerSeoEntry[];
+    robots: RobotsConfig;
+    pages: SeoPageEntry[];
   } = {
     siteName: 'آکادمی تیجکس (Tgex Academy)',
     baseUrl: sanitizeAssetOrHttpUrl(process.env.APP_URL || '', 'https://tgex.online'),
@@ -1235,64 +1501,12 @@ async function startServer() {
       customRules: '',
       includeSitemap: true
     },
-    pages: [
-      { id: 'seo-home', routeKey: 'home', path: '/', category: 'public', noindex: false, title: 'آکادمی تیجکس (Tgex Academy) | آموزش، کپی تریدینگ و اکوسیستم Web3', description: 'آکادمی تیجکس (Tgex Academy): اکوسیستم آموزش رتبه‌محور، کپی تریدینگ غیرحضانتی، تحلیل بازار، پنل کاربری یکپارچه و چشم‌انداز Web3 و هوش مصنوعی.', keywords: 'آکادمی تیجکس, Tgex Academy, آموزش کپی تریدینگ, کپی تریدینگ غیرحضانتی, کمیسیون ۲۰ لایه, پنل کاربری, اکوسیستم Web3, هوش مصنوعی, تحلیل اخبار بازار, مدیریت ریسک', ogImage: '', ogImageAlt: 'آکادمی تیجکس (Tgex Academy)', canonicalPath: '/', changefreq: 'daily', priority: '1.0', lastmod: todayIso },
-      { id: 'seo-affiliate', routeKey: 'affiliate', path: '/affiliate', category: 'public', noindex: false, title: 'همکاری در فروش کپی تریدینگ با کمیسیون ۲۰ لایه | آکادمی تیجکس (Tgex Academy)', description: 'بازار همکاری در فروش کپی تریدینگ آکادمی تیجکس؛ کپی تریدینگ حرفه‌ای را معرفی کنید و از کمیسیون ۲۰ لایه (پورسانت ۲۰ سطحی) بر پایه سود واقعی معاملات بهره‌مند شوید.', keywords: 'کمیسیون ۲۰ لایه, کمیسیون 20 لایه, همکاری در فروش کپی تریدینگ, پورسانت ۲۰ سطحی, بازار همکاری در فروش, کپی تریدینگ, آکادمی تیجکس, Tgex Academy', ogImage: '', ogImageAlt: 'بازار همکاری در فروش کپی تریدینگ و کمیسیون ۲۰ لایه آکادمی تیجکس', canonicalPath: '/affiliate', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-education', routeKey: 'education', path: '/education', category: 'public', noindex: false, title: 'آموزش کپی تریدینگ، تحلیل اخبار و مدیریت ریسک | آموزش‌های آکادمی تیجکس', description: 'ویدیوها و راهنماهای آموزشی آکادمی تیجکس درباره کپی تریدینگ، مدیریت ریسک، تحلیل تکنیکال، اخبار بازار و ساختار کمیسیون ۲۰ لایه.', keywords: 'آموزش کپی تریدینگ, دوره آموزش ترید, تحلیل اخبار بازار, مدیریت ریسک, آکادمی تیجکس, Tgex Academy, پورسانت ۲۰ لایه', ogImage: '', ogImageAlt: 'آموزش‌ها و مرکز یادگیری آکادمی تیجکس', canonicalPath: '/education', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
-      { id: 'seo-about', routeKey: 'about', path: '/about', category: 'public', noindex: false, title: 'درباره آکادمی تیجکس (Tgex Academy)', description: 'ماموریت آکادمی تیجکس؛ آموزش کپی تریدینگ، تحلیل اخبار بازار و معماری امنیتی غیرحضانتی', keywords: 'درباره آکادمی تیجکس, Tgex Academy, آموزش کپی تریدینگ', ogImage: '', ogImageAlt: 'درباره آکادمی تیجکس (Tgex Academy)', canonicalPath: '/about', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
-      { id: 'seo-levels', routeKey: 'levels', path: '/levels', category: 'public', noindex: false, title: 'سطوح ۲۰ گانه کمیسیون آکادمی تیجکس', description: 'جدول کامل لایه‌های A تا T و ساختار کمیسیون ۲۰ لایه', keywords: 'سطوح ۲۰ گانه, کمیسیون ۲۰ لایه, آکادمی تیجکس', ogImage: '', ogImageAlt: 'سطوح ۲۰ گانه آکادمی تیجکس', canonicalPath: '/levels', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-ranks', routeKey: 'ranks', path: '/ranks', category: 'public', noindex: false, title: 'رتبه‌ها و استخر رهبری ۳٪ | آکادمی تیجکس', description: 'شرایط ارتقا و استخر رهبری آکادمی تیجکس', keywords: 'رتبه‌های آکادمی تیجکس, استخر رهبری', ogImage: '', ogImageAlt: 'رتبه‌های آکادمی تیجکس', canonicalPath: '/ranks', changefreq: 'weekly', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-blog', routeKey: 'blog', path: '/blog', category: 'public', noindex: false, title: 'وبلاگ، آموزش و اخبار کپی تریدینگ | آکادمی تیجکس', description: 'آموزش کپی تریدینگ، تحلیل اخبار بازار و مدیریت ریسک', keywords: 'بلاگ آکادمی تیجکس, آموزش کپی تریدینگ, اخبار بازار', ogImage: '', ogImageAlt: 'وبلاگ آکادمی تیجکس', canonicalPath: '/blog', changefreq: 'daily', priority: '0.9', lastmod: todayIso },
-      { id: 'seo-faq', routeKey: 'faq', path: '/faq', category: 'public', noindex: false, title: 'سوالات متداول کپی تریدینگ و کمیسیون ۲۰ لایه | آکادمی تیجکس', description: 'پاسخ به سوالات رایج کاربران درباره کپی تریدینگ و کمیسیون ۲۰ لایه', keywords: 'سوالات متداول, کپی تریدینگ, کمیسیون ۲۰ لایه, آکادمی تیجکس', ogImage: '', ogImageAlt: 'سوالات متداول آکادمی تیجکس', canonicalPath: '/faq', changefreq: 'weekly', priority: '0.8', lastmod: todayIso },
-      { id: 'seo-terms', routeKey: 'terms', path: '/terms', category: 'public', noindex: false, title: 'قوانین و شرایط استفاده | آکادمی تیجکس', description: 'آیین‌نامه قانونی فعالیت در آکادمی تیجکس', keywords: 'قوانین آکادمی تیجکس, شرایط استفاده', ogImage: '', ogImageAlt: 'قوانین آکادمی تیجکس', canonicalPath: '/terms', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-privacy', routeKey: 'privacy', path: '/privacy', category: 'public', noindex: false, title: 'سیاست حفظ حریم خصوصی | آکادمی تیجکس', description: 'محرمانگی داده‌ها و رمزنگاری API', keywords: 'حریم خصوصی آکادمی تیجکس', ogImage: '', ogImageAlt: 'حریم خصوصی آکادمی تیجکس', canonicalPath: '/privacy', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-risk', routeKey: 'risk', path: '/risk', category: 'public', noindex: false, title: 'بیانیه افشای ریسک معاملات | آکادمی تیجکس', description: 'اطلاع‌رسانی ریسک بازارهای مالی و کپی تریدینگ', keywords: 'افشای ریسک, کپی تریدینگ', ogImage: '', ogImageAlt: 'افشای ریسک آکادمی تیجکس', canonicalPath: '/risk', changefreq: 'monthly', priority: '0.5', lastmod: todayIso },
-      { id: 'seo-blog-post-1', routeKey: 'blog:complete-guide-to-20-level-matrix-rewards', path: '/blog/complete-guide-to-20-level-matrix-rewards', category: 'blog', noindex: false, title: 'راهنمای جامع کمیسیون ۲۰ لایه آکادمی تیجکس', description: 'بررسی ساختار توزیع ۱۴٪ پورسانت شبکه و ۳٪ استخر رهبری', ogImage: '', ogImageAlt: '20-Layer Commission Guide — Tgex Academy', canonicalPath: '/blog/complete-guide-to-20-level-matrix-rewards', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
-      { id: 'seo-blog-post-2', routeKey: 'blog:risk-management-in-copy-trading', path: '/blog/risk-management-in-copy-trading', category: 'blog', noindex: false, title: 'اصول مدیریت ریسک و حفظ سرمایه در انتخاب مستر تریدرها', description: 'تحلیل دراداون و تنوع‌بخشی سبد تریدرها', ogImage: '', ogImageAlt: 'Copy Trading Risk Management', canonicalPath: '/blog/risk-management-in-copy-trading', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
-      { id: 'seo-blog-post-3', routeKey: 'blog:tgex-security-and-read-only-api', path: '/blog/tgex-security-and-read-only-api', category: 'blog', noindex: false, title: 'امنیت دارایی‌ها در آکادمی تیجکس: چرا دسترسی Read-Only کلید اطمینان است؟', description: 'معماری اتصال صرافی بدون مجوز برداشت', ogImage: '', ogImageAlt: 'Tgex Academy API Security', canonicalPath: '/blog/tgex-security-and-read-only-api', changefreq: 'weekly', priority: '0.8', lastmod: todayIso, blogStatus: 'published' },
-      { id: 'seo-login', routeKey: 'login', path: '/login', category: 'non_index', noindex: true, title: 'ورود کاربران', description: 'صفحه ورود', canonicalPath: '/login', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
-      { id: 'seo-signup', routeKey: 'signup', path: '/signup', category: 'non_index', noindex: true, title: 'ثبت‌نام کاربران', description: 'صفحه ثبت‌نام', canonicalPath: '/signup', changefreq: 'monthly', priority: '0.3', lastmod: todayIso },
-      { id: 'seo-forgot-password', routeKey: 'forgot-password', path: '/forgot-password', category: 'non_index', noindex: true, title: 'بازیابی رمز عبور', description: 'بازیابی دسترسی', canonicalPath: '/forgot-password', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
-      { id: 'seo-reset-password', routeKey: 'reset-password', path: '/reset-password', category: 'non_index', noindex: true, title: 'تغییر رمز عبور', description: 'تنظیم رمز جدید', canonicalPath: '/reset-password', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
-      { id: 'seo-verify-email', routeKey: 'verify-email', path: '/verify-email', category: 'non_index', noindex: true, title: 'تایید ایمیل', description: 'تایید کد OTP', canonicalPath: '/verify-email', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
-      { id: 'seo-auth-arch', routeKey: 'auth-architecture', path: '/auth-architecture', category: 'non_index', noindex: true, title: 'معماری احراز هویت', description: 'فلوچارت امنیتی', canonicalPath: '/auth-architecture', changefreq: 'yearly', priority: '0.2', lastmod: todayIso },
-      { id: 'seo-dashboard', routeKey: 'dashboard', path: '/dashboard', category: 'non_index', noindex: true, title: 'داشبورد کاربری', description: 'پنل کاربر', canonicalPath: '/dashboard', changefreq: 'never', priority: '0.1', lastmod: todayIso },
-      { id: 'seo-admin', routeKey: 'admin', path: '/admin', category: 'non_index', noindex: true, title: 'پنل مدیریت', description: 'کنسول مدیریت', canonicalPath: '/admin', changefreq: 'never', priority: '0.0', lastmod: todayIso },
-      { id: 'seo-admin-login', routeKey: 'cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', path: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', category: 'non_index', noindex: true, title: 'درگاه ورود مدیران', description: 'ورود مدیریت', canonicalPath: '/cwpm0idm203idm0i2c2i0m/admin/tgex/admin-login', changefreq: 'never', priority: '0.0', lastmod: todayIso }
-    ]
+    pages: [...DEFAULT_PUBLIC_PAGES, ...DEFAULT_BLOG_SEO_PAGES, ...DEFAULT_NON_INDEX_PAGES]
   };
 
   app.get('/sitemap.xml', (req, res) => {
     const base = resolveRequestOrigin(req, serverSeoState.baseUrl);
-    const indexable = serverSeoState.pages.filter((p) => {
-      if (p.noindex) return false;
-      if (p.category === 'blog' && p.blogStatus && p.blogStatus !== 'published') return false;
-      return true;
-    });
-
-    const urlEntries = indexable.map((entry) => {
-      const loc = `${base}${entry.canonicalPath === '/' ? '/' : entry.canonicalPath}`;
-      const imgUrl = entry.ogImage
-        ? (entry.ogImage.startsWith('http') ? entry.ogImage : `${base}${entry.ogImage}`)
-        : '';
-      const imgXml = imgUrl
-        ? `\n    <image:image>\n      <image:loc>${escapeXml(imgUrl)}</image:loc>\n      <image:title>${escapeXml(entry.ogImageAlt || entry.title)}</image:title>\n    </image:image>`
-        : '';
-
-      return `  <url>
-    <loc>${escapeXml(loc)}</loc>
-    <lastmod>${escapeXml(entry.lastmod || todayIso)}</lastmod>
-    <changefreq>${escapeXml(entry.changefreq || 'weekly')}</changefreq>
-    <priority>${escapeXml(entry.priority || '0.7')}</priority>${imgXml}
-  </url>`;
-    });
-
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
-${urlEntries.join('\n')}
-</urlset>`;
-
+    const xml = generateLocalizedSitemapXml(serverSeoState.pages, base, { defaultLastmod: todayIso });
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     return res.send(xml);
@@ -1312,10 +1526,7 @@ ${urlEntries.join('\n')}
       lines.push(`Crawl-delay: ${Math.min(60, Math.max(1, Math.floor(robots.crawlDelay)))}`);
     }
 
-    lines.push('Disallow: /api/');
-
-    const noindexPaths = Array.from(new Set(pages.filter((p) => p.noindex).map((p) => p.path)));
-    noindexPaths.forEach((p) => {
+    collectRobotsDisallowPaths(pages).forEach((p) => {
       lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`);
     });
 
@@ -1341,8 +1552,7 @@ ${urlEntries.join('\n')}
     aiAgents.forEach((agent) => lines.push(`User-agent: ${agent}`));
     lines.push(robots.allowAllPublic ? 'Allow: /' : 'Disallow: /');
     lines.push('Content-Signal: search=yes, ai-input=yes, ai-train=no');
-    lines.push('Disallow: /api/');
-    noindexPaths.forEach((p) => lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`));
+    collectRobotsDisallowPaths(pages).forEach((p) => lines.push(`Disallow: ${p.replace(/[\r\n]+/g, '')}`));
 
     if (robots.customRules && robots.customRules.trim()) {
       lines.push('');
@@ -1427,9 +1637,7 @@ ${urlEntries.join('\n')}
   });
 
   app.post('/api/seo/config', (req, res) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyAdminToken(token);
+    const verified = verifyAdminRequest(req);
     if (!verified) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
@@ -1442,24 +1650,46 @@ ${urlEntries.join('\n')}
 
     const allowedCategories = new Set(['public', 'blog', 'non_index']);
     const allowedFreq = new Set(['always', 'hourly', 'daily', 'weekly', 'monthly', 'yearly', 'never']);
+    const allowedSchema = new Set(['WebPage', 'WebApplication', 'Article', 'FAQPage', 'Organization']);
+    const cleanText = (value: unknown, max: number): string => String(value || '').replace(/[\r\n\0]/g, ' ').trim().slice(0, max);
+    const optionalText = (value: unknown, max: number): string | undefined => (typeof value === 'string' ? cleanText(value, max) : undefined);
 
-    const sanitizedPages: ServerSeoEntry[] = incomingPages
+    const sanitizedPages: SeoPageEntry[] = incomingPages
       .filter((item: any) => item && typeof item.id === 'string' && typeof item.path === 'string')
-      .map((item: any) => ({
-        id: String(item.id).slice(0, 100),
-        routeKey: String(item.routeKey || item.path).slice(0, 140),
+      .map((item: any): SeoPageEntry => ({
+        id: cleanText(item.id, 100),
+        routeKey: cleanText(item.routeKey || item.path, 140),
         path: sanitizePath(item.path),
+        labelFa: cleanText(item.labelFa, 160),
+        labelEn: cleanText(item.labelEn, 160),
         category: allowedCategories.has(item.category) ? item.category : 'public',
         noindex: Boolean(item.noindex),
-        title: String(item.title || '').replace(/[\r\n\0]/g, ' ').slice(0, 160),
-        description: String(item.description || '').replace(/[\r\n\0]/g, ' ').slice(0, 320),
-        keywords: String(item.keywords || '').replace(/[\r\n\0]/g, ' ').slice(0, 400),
+        title: cleanText(item.title, 160),
+        description: cleanText(item.description, 320),
+        keywords: cleanText(item.keywords, 400),
+        titleEn: optionalText(item.titleEn, 160),
+        descriptionEn: optionalText(item.descriptionEn, 320),
+        keywordsEn: optionalText(item.keywordsEn, 400),
+        ogTitle: cleanText(item.ogTitle || item.title, 160),
+        ogDescription: cleanText(item.ogDescription || item.description, 320),
+        ogTitleEn: optionalText(item.ogTitleEn, 160),
+        ogDescriptionEn: optionalText(item.ogDescriptionEn, 320),
         ogImage: sanitizeAssetOrHttpUrl(item.ogImage, ''),
-        ogImageAlt: String(item.ogImageAlt || '').replace(/[\r\n\0]/g, ' ').slice(0, 160),
+        ogImageAlt: cleanText(item.ogImageAlt, 160),
+        ogImageAltEn: optionalText(item.ogImageAltEn, 160),
+        ogType: item.ogType === 'article' ? 'article' : 'website',
+        twitterCard: item.twitterCard === 'summary' ? 'summary' : 'summary_large_image',
+        twitterTitle: cleanText(item.twitterTitle || item.ogTitle || item.title, 160),
+        twitterDescription: cleanText(item.twitterDescription || item.ogDescription || item.description, 320),
+        twitterTitleEn: optionalText(item.twitterTitleEn, 160),
+        twitterDescriptionEn: optionalText(item.twitterDescriptionEn, 320),
+        twitterImage: sanitizeAssetOrHttpUrl(item.twitterImage || item.ogImage, ''),
         canonicalPath: sanitizePath(item.canonicalPath || item.path),
+        schemaType: allowedSchema.has(item.schemaType) ? item.schemaType : 'WebPage',
         changefreq: allowedFreq.has(item.changefreq) ? item.changefreq : 'weekly',
         priority: /^(0\.\d|1\.0)$/.test(String(item.priority || '')) ? String(item.priority) : '0.7',
         lastmod: /^\d{4}-\d{2}-\d{2}$/.test(String(item.lastmod || '')) ? String(item.lastmod) : todayIso,
+        blogPostId: optionalText(item.blogPostId, 80),
         blogStatus: typeof item.blogStatus === 'string' ? item.blogStatus.slice(0, 30) : undefined
       }));
 
@@ -1487,9 +1717,7 @@ ${urlEntries.join('\n')}
   });
 
   app.post('/api/seo/upload-image', (req, res) => {
-    const authHeader = req.headers.authorization;
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    const verified = verifyAdminToken(token);
+    const verified = verifyAdminRequest(req);
     if (!verified) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
@@ -1546,8 +1774,18 @@ ${urlEntries.join('\n')}
   // ==========================================
   const EDUCATION_GATE_MESSAGE = 'برای دیدن محتوای این صفحه ورود کنید';
 
-  /** Resolves the logged-in member from their per-browser-profile session doc. */
-  const resolveEducationViewer = (clientId: string) => {
+  /** Resolves the logged-in member from the server-issued Bearer session. */
+  const resolveEducationViewer = (req: express.Request, clientId: string) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (token) {
+      const session = getAuthSession(token);
+      if (session) {
+        const user = getUserById(session.user_id);
+        if (user) return user;
+      }
+    }
+    // Legacy fallback: per-browser-profile session document.
     if (!clientId) return null;
     const session = getAllDocuments()[`auth_session_${clientId}`];
     const sessionUser = session?.user;
@@ -1580,7 +1818,7 @@ ${urlEntries.join('\n')}
   app.get('/api/education/content', (req, res) => {
     const headerId = req.headers['x-tgex-client-id'];
     const clientId = (typeof headerId === 'string' ? headerId : '') || String(req.query.clientId || '');
-    const viewer = resolveEducationViewer(clientId);
+    const viewer = resolveEducationViewer(req, clientId);
     if (!viewer) {
       return res.status(401).json({ success: false, message: EDUCATION_GATE_MESSAGE });
     }
@@ -1600,10 +1838,7 @@ ${urlEntries.join('\n')}
 
   // --- Admin: list every item (including all ranks) ---
   app.get('/api/admin/education', (req, res) => {
-    const token = (req.headers.authorization || '').startsWith('Bearer ')
-      ? (req.headers.authorization as string).slice(7)
-      : '';
-    if (!verifyAdminToken(token)) {
+    if (!verifyAdminRequest(req)) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
     return res.json({ success: true, data: listEducationContent() });
@@ -1611,18 +1846,20 @@ ${urlEntries.join('\n')}
 
   // --- Admin: create / update an item ---
   app.post('/api/admin/education', (req, res) => {
-    const token = (req.headers.authorization || '').startsWith('Bearer ')
-      ? (req.headers.authorization as string).slice(7)
-      : '';
-    if (!verifyAdminToken(token)) {
+    if (!verifyAdminRequest(req)) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
 
     const body = req.body || {};
-    const title = String(body.title || '').trim();
+    const title = String(body.title || '').trim().slice(0, 255);
+    const titleEn = String(body.titleEn || '').trim().slice(0, 255);
     const type = body.type === 'pdf' ? 'pdf' : body.type === 'video' ? 'video' : '';
     const source = body.source === 'upload' ? 'upload' : body.source === 'link' ? 'link' : '';
     const url = String(body.url || '').trim();
+    const description = String(body.description || '').trim().slice(0, 2000);
+    const descriptionEn = String(body.descriptionEn || '').trim().slice(0, 2000);
+    const rawCover = typeof body.coverImage === 'string' ? body.coverImage.trim() : '';
+    const coverImage = rawCover ? sanitizeAssetOrHttpUrl(rawCover, '') : '';
 
     if (!title) return res.status(400).json({ success: false, message: 'عنوان محتوا الزامی است.' });
     if (!type) return res.status(400).json({ success: false, message: 'نوع محتوا (ویدیو یا PDF) الزامی است.' });
@@ -1630,6 +1867,9 @@ ${urlEntries.join('\n')}
     if (!url) return res.status(400).json({ success: false, message: 'آدرس فایل یا لینک الزامی است.' });
     if (source === 'link' && !isHttpUrl(url)) {
       return res.status(400).json({ success: false, message: 'لینک وارد شده معتبر نیست. آدرس باید با http یا https شروع شود.' });
+    }
+    if (rawCover && !coverImage) {
+      return res.status(400).json({ success: false, message: 'آدرس تصویر کاور معتبر نیست. لطفاً تصویر را آپلود کنید یا لینک http/https وارد نمایید.' });
     }
 
     const rankIds = normalizeRankIds(body.rankIds);
@@ -1641,7 +1881,10 @@ ${urlEntries.join('\n')}
     const item: EducationContentRow = {
       id: existing?.id || `edu_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
       title,
-      description: String(body.description || '').trim(),
+      description,
+      titleEn,
+      descriptionEn,
+      coverImage,
       type,
       source,
       url,
@@ -1656,10 +1899,7 @@ ${urlEntries.join('\n')}
 
   // --- Admin: delete an item ---
   app.delete('/api/admin/education/:id', (req, res) => {
-    const token = (req.headers.authorization || '').startsWith('Bearer ')
-      ? (req.headers.authorization as string).slice(7)
-      : '';
-    if (!verifyAdminToken(token)) {
+    if (!verifyAdminRequest(req)) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
     const removed = deleteEducationContent(req.params.id);
@@ -1667,12 +1907,9 @@ ${urlEntries.join('\n')}
     return res.json({ success: true });
   });
 
-  // --- Admin: upload a video file or a PDF (base64, magic-byte validated) ---
+  // --- Admin: upload a video, PDF or 16:9 cover image (base64, magic-byte validated) ---
   app.post('/api/admin/education/upload', (req, res) => {
-    const token = (req.headers.authorization || '').startsWith('Bearer ')
-      ? (req.headers.authorization as string).slice(7)
-      : '';
-    if (!verifyAdminToken(token)) {
+    if (!verifyAdminRequest(req)) {
       return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
     }
 
@@ -1680,30 +1917,40 @@ ${urlEntries.join('\n')}
     if (typeof dataUrl !== 'string') {
       return res.status(400).json({ success: false, message: 'داده فایل معتبر نیست.' });
     }
-    if (kind !== 'video' && kind !== 'pdf') {
-      return res.status(400).json({ success: false, message: 'نوع فایل باید ویدیو یا PDF باشد.' });
+    if (kind !== 'video' && kind !== 'pdf' && kind !== 'image') {
+      return res.status(400).json({ success: false, message: 'نوع فایل باید ویدیو، PDF یا تصویر باشد.' });
     }
 
-    const match = kind === 'pdf'
-      ? /^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim())
-      : /^data:(video\/mp4|video\/webm|video\/ogg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
-    if (!match) {
-      return res.status(400).json({
-        success: false,
-        message: kind === 'pdf'
-          ? 'فرمت PDF مجاز نیست. فقط فایل application/pdf پشتیبانی می‌شود.'
-          : 'فرمت ویدیو مجاز نیست. فقط MP4، WEBM یا OGG پشتیبانی می‌شود.'
-      });
+    let buffer: Buffer;
+    if (kind === 'pdf') {
+      const match = /^data:application\/pdf;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+      if (!match) {
+        return res.status(400).json({ success: false, message: 'فرمت PDF مجاز نیست. فقط فایل application/pdf پشتیبانی می‌شود.' });
+      }
+      buffer = Buffer.from(match[1], 'base64');
+    } else if (kind === 'video') {
+      const match = /^data:(video\/mp4|video\/webm|video\/ogg);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+      if (!match) {
+        return res.status(400).json({ success: false, message: 'فرمت ویدیو مجاز نیست. فقط MP4، WEBM یا OGG پشتیبانی می‌شود.' });
+      }
+      buffer = Buffer.from(match[2], 'base64');
+    } else {
+      const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl.trim());
+      if (!match) {
+        return res.status(400).json({ success: false, message: 'فرمت تصویر مجاز نیست. فقط JPG، PNG یا WEBP پشتیبانی می‌شود.' });
+      }
+      buffer = Buffer.from(match[2], 'base64');
     }
 
-    const buffer = Buffer.from(kind === 'pdf' ? match[1] : match[2], 'base64');
-    const maxBytes = kind === 'pdf' ? 25 * 1024 * 1024 : 50 * 1024 * 1024;
+    const maxBytes = kind === 'pdf' ? 25 * 1024 * 1024 : kind === 'video' ? 50 * 1024 * 1024 : 5 * 1024 * 1024;
     if (buffer.length === 0 || buffer.length > maxBytes) {
       return res.status(400).json({
         success: false,
         message: kind === 'pdf'
           ? 'حجم فایل PDF باید کمتر از ۲۵ مگابایت باشد.'
-          : 'حجم ویدیو باید کمتر از ۵۰ مگابایت باشد. برای فایل‌های بزرگ‌تر از لینک استفاده کنید.'
+          : kind === 'video'
+            ? 'حجم ویدیو باید کمتر از ۵۰ مگابایت باشد. برای فایل‌های بزرگ‌تر از لینک استفاده کنید.'
+            : 'حجم تصویر کاور باید کمتر از ۵ مگابایت باشد.'
       });
     }
 
@@ -1711,24 +1958,38 @@ ${urlEntries.join('\n')}
     if (kind === 'pdf') {
       const isPdf = buffer.length >= 5 && buffer.subarray(0, 5).toString('ascii') === '%PDF-';
       if (isPdf) ext = 'pdf';
-    } else {
+    } else if (kind === 'video') {
       const isMp4 = buffer.length >= 12 && buffer.subarray(4, 8).toString('ascii') === 'ftyp';
       const isWebm = buffer.length >= 4 && buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
       const isOgg = buffer.length >= 4 && buffer.subarray(0, 4).toString('ascii') === 'OggS';
       if (isMp4) ext = 'mp4';
       else if (isWebm) ext = 'webm';
       else if (isOgg) ext = 'ogg';
+    } else {
+      const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+      const isPng = buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const isWebp = buffer.length >= 12 && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+      if (isJpeg) ext = 'jpg';
+      else if (isPng) ext = 'png';
+      else if (isWebp) ext = 'webp';
     }
     if (!ext) {
       return res.status(400).json({ success: false, message: 'امضای فایل با فرمت انتخاب‌شده مطابقت ندارد.' });
     }
 
     const safeBase = typeof filename === 'string'
-      ? filename.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40) || 'education'
-      : 'education';
+      ? filename.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40) || (kind === 'image' ? 'cover' : 'education')
+      : (kind === 'image' ? 'cover' : 'education');
     const finalName = `${safeBase}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
-    fs.writeFileSync(path.join(uploadsEducationDir, finalName), buffer);
-    return res.json({ success: true, url: `/uploads/education/${finalName}`, sizeBytes: buffer.length });
+    const kindDir = uploadsEducationSubdirs[kind];
+    fs.writeFileSync(path.join(kindDir, finalName), buffer);
+    return res.json({
+      success: true,
+      url: `/uploads/education/${kind}/${finalName}`,
+      folder: `uploads/education/${kind}`,
+      kind,
+      sizeBytes: buffer.length
+    });
   });
 
   app.get('/api/devops/status', (req, res) => {
@@ -1801,11 +2062,17 @@ ${urlEntries.join('\n')}
       if (!target) {
         return res.status(400).json({ success: false, message: 'شناسه بورد نامعتبر است.', board: null });
       }
-      if (!fs.existsSync(target.filePath)) {
+      // SQL documents table is authoritative; migrate a legacy file once if present.
+      let board = getAdBoard(target.safeId);
+      if (!board && fs.existsSync(target.filePath)) {
+        try {
+          board = JSON.parse(fs.readFileSync(target.filePath, 'utf-8'));
+          if (board) putAdBoard(target.safeId, board);
+        } catch { /* ignore corrupt legacy file */ }
+      }
+      if (!board) {
         return res.status(404).json({ success: false, message: 'بورد مورد نظر یافت نشد.', board: null });
       }
-      const raw = fs.readFileSync(target.filePath, 'utf-8');
-      const board = JSON.parse(raw);
       res.setHeader('Cache-Control', 'no-store');
       return res.json({ success: true, board });
     } catch (error: any) {
@@ -1829,7 +2096,7 @@ ${urlEntries.join('\n')}
         canvasImage: typeof canvasImage === 'string' && (canvasImage === '' || canvasImage.startsWith('data:image/')) ? canvasImage : '',
         updatedAt: typeof updatedAt === 'string' ? updatedAt : new Date().toISOString()
       };
-      fs.writeFileSync(target.filePath, JSON.stringify(boardData, null, 2), 'utf-8');
+      putAdBoard(target.safeId, boardData);
       return res.json({ success: true, board: boardData });
     } catch (error: any) {
       console.error('Save AdBoard error:', error);
@@ -1918,16 +2185,7 @@ ${urlEntries.join('\n')}
 
   app.get('/api/blog/engagement', (req, res) => {
     const visitorId = sanitizeVisitorId(req.query.visitorId);
-    const store = readBlogEngagementStore();
-    const stats: Record<string, { viewsCount: number; likesCount: number; likedByMe: boolean }> = {};
-    for (const slug of Object.keys(store)) {
-      const rec = store[slug];
-      stats[slug] = {
-        viewsCount: rec.viewedVisitors.length,
-        likesCount: rec.likedVisitors.length,
-        likedByMe: visitorId ? rec.likedVisitors.includes(visitorId) : false
-      };
-    }
+    const stats = getBlogEngagementStats(visitorId || undefined);
     res.setHeader('Cache-Control', 'no-store');
     return res.json({ success: true, stats });
   });
@@ -1942,30 +2200,15 @@ ${urlEntries.join('\n')}
       return res.status(400).json({ success: false, message: 'شناسه بازدیدکننده نامعتبر است.' });
     }
 
-    const store = readBlogEngagementStore();
-    const current = store[rawSlug] || { viewedVisitors: [], likedVisitors: [] };
-    let newlyRecorded = false;
-    if (!current.viewedVisitors.includes(visitorId)) {
-      current.viewedVisitors.push(visitorId);
-      if (current.viewedVisitors.length > MAX_STORED_VISITORS_PER_POST) {
-        current.viewedVisitors = current.viewedVisitors.slice(-MAX_STORED_VISITORS_PER_POST);
-      }
-      store[rawSlug] = current;
-      writeBlogEngagementStore(store);
-      newlyRecorded = true;
-    } else if (!store[rawSlug]) {
-      store[rawSlug] = current;
-      writeBlogEngagementStore(store);
-    }
-
+    const result = recordBlogView(rawSlug, visitorId);
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       success: true,
       slug: rawSlug,
-      viewsCount: current.viewedVisitors.length,
-      likesCount: current.likedVisitors.length,
-      likedByMe: current.likedVisitors.includes(visitorId),
-      newlyRecorded
+      viewsCount: result.viewsCount,
+      likesCount: result.likesCount,
+      likedByMe: result.likedByMe,
+      newlyRecorded: result.newlyRecorded
     });
   });
 
@@ -1979,32 +2222,14 @@ ${urlEntries.join('\n')}
       return res.status(400).json({ success: false, message: 'شناسه بازدیدکننده نامعتبر است.' });
     }
 
-    const store = readBlogEngagementStore();
-    const current = store[rawSlug] || { viewedVisitors: [], likedVisitors: [] };
-    const existingIndex = current.likedVisitors.indexOf(visitorId);
-    let likedByMe = false;
-
-    if (existingIndex >= 0) {
-      current.likedVisitors.splice(existingIndex, 1);
-      likedByMe = false;
-    } else {
-      current.likedVisitors.push(visitorId);
-      if (current.likedVisitors.length > MAX_STORED_VISITORS_PER_POST) {
-        current.likedVisitors = current.likedVisitors.slice(-MAX_STORED_VISITORS_PER_POST);
-      }
-      likedByMe = true;
-    }
-
-    store[rawSlug] = current;
-    writeBlogEngagementStore(store);
-
+    const result = toggleBlogLike(rawSlug, visitorId);
     res.setHeader('Cache-Control', 'no-store');
     return res.json({
       success: true,
       slug: rawSlug,
-      viewsCount: current.viewedVisitors.length,
-      likesCount: current.likedVisitors.length,
-      likedByMe
+      viewsCount: result.viewsCount,
+      likesCount: result.likesCount,
+      likedByMe: result.likedByMe
     });
   });
 

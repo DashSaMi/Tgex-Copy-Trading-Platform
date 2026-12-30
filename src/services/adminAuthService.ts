@@ -4,7 +4,8 @@
 import { AdminRoleType, AdminTab } from '../types';
 import { adminService } from './adminService';
 import { getDoc, setDoc } from './db/docStore';
-import { setAdminToken } from './db/dbClient';
+import { dbClient, setAdminToken } from './db/dbClient';
+import { hydrateDatabase } from './db/databaseService';
 
 export interface AdminAccount {
   id: string;
@@ -113,7 +114,9 @@ export const ROLE_PERMISSIONS: Record<AdminRoleType, { title: string; permission
 };
 
 export class AdminAuthService {
-  // Hold authenticated admin Bearer token strictly in memory (never localStorage/sessionStorage)
+  // Keep the active admin session/token in memory only. Persistence across
+  // page refresh is provided by the server-issued HttpOnly SameSite=Strict
+  // cookie; restoreSession() validates that cookie with /api/admin/session.
   private memorySession: AdminSession | null = null;
 
   constructor() {
@@ -122,6 +125,40 @@ export class AdminAuthService {
       localStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
       sessionStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
     } catch {}
+  }
+
+  /**
+   * Restore an existing admin session after a browser refresh by validating
+   * the HttpOnly session cookie on the server. The token is never persisted
+   * in localStorage/sessionStorage.
+   */
+  async restoreSession(): Promise<AdminSession | null> {
+    const existing = this.getSession();
+    if (existing) return existing;
+    try {
+      const res = await fetch('/api/admin/session', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' }
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success || !data?.token || !data?.admin) {
+        this.memorySession = null;
+        setAdminToken(null);
+        return null;
+      }
+      const session: AdminSession = {
+        token: data.token,
+        admin: data.admin,
+        loginTimestamp: new Date().toISOString(),
+        expiresAt: data.expiresAt || new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString()
+      };
+      this.memorySession = session;
+      setAdminToken(session.token);
+      return session;
+    } catch {
+      return null;
+    }
   }
 
   private getStoredAccounts(): AdminAccount[] {
@@ -140,6 +177,7 @@ export class AdminAuthService {
     try {
       const res = await fetch('/api/admin/login', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           identifier: emailOrUsername,
@@ -165,6 +203,10 @@ export class AdminAuthService {
 
       this.memorySession = session;
       setAdminToken(session.token);
+
+      // Upgrade the client cache from the public boot to the full admin SQL
+      // snapshot BEFORE any admin write or audit log is issued.
+      await hydrateDatabase();
 
       // Record Audit Log
       adminService.recordAuditLog({
@@ -204,11 +246,24 @@ export class AdminAuthService {
       });
     }
 
+    const token = session?.token || '';
     this.memorySession = null;
     setAdminToken(null);
     try {
+      await fetch('/api/admin/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+    } catch {
+      /* clearing local state still logs the browser out */
+    }
+    try {
       localStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
+      sessionStorage.removeItem(STORAGE_ADMIN_SESSION_KEY);
     } catch {}
+    // Drop the admin snapshot and return to public content mode.
+    await hydrateDatabase();
   }
 
   /**
@@ -256,7 +311,7 @@ export class AdminAuthService {
   }
 
   /**
-   * List all admin accounts
+   * List all admin accounts (cached registry; refreshed from SQL by refreshAdmins).
    */
   getAllAdmins(): AdminAccount[] {
     const current = this.getCurrentAdmin();
@@ -267,38 +322,74 @@ export class AdminAuthService {
     return stored;
   }
 
+  /** Load the admin accounts registry from SQL (admin_users table). */
+  async refreshAdmins(): Promise<AdminAccount[]> {
+    if (!this.getSession()) return this.getAllAdmins();
+    const res = await dbClient.getAdminAccounts();
+    if (res.ok && Array.isArray(res.body?.data)) {
+      const accounts = res.body.data as AdminAccount[];
+      this.saveAccounts(accounts);
+      return accounts;
+    }
+    return this.getAllAdmins();
+  }
+
   /**
    * Create new admin account
    */
-  createAdmin(
+  async createAdmin(
     email: string,
     fullName: string,
     username: string,
     role: AdminRoleType,
     creatorAdmin: AdminAccount,
-    _password?: string,
+    password?: string,
     allowedTabs?: AdminTab[],
     permissionLevel?: 'read' | 'write' | 'delete'
-  ): AdminAccount {
-    const accounts = this.getStoredAccounts();
-    const newAdmin: AdminAccount = {
-      id: `ADM-00${accounts.length + 2}`,
+  ): Promise<AdminAccount> {
+    const payload = {
       email,
+      password: password || '',
       fullName,
       username,
       role,
       roleTitle: ROLE_PERMISSIONS[role].title,
-      status: 'active',
-      lastLogin: 'هرگز',
-      createdAt: new Date().toISOString().slice(0, 10),
       permissions: ROLE_PERMISSIONS[role].permissions,
-      avatar: fullName.slice(0, 2).toUpperCase(),
       allowedTabs: allowedTabs || ['dashboard', 'users', 'withdrawals'],
-      permissionLevel: permissionLevel || 'write'
+      permissionLevel: permissionLevel || 'write',
+      avatar: fullName.slice(0, 2).toUpperCase()
     };
 
-    accounts.push(newAdmin);
-    this.saveAccounts(accounts);
+    let newAdmin: AdminAccount;
+    if (this.getSession()) {
+      const res = await dbClient.createAdminAccount(payload);
+      if (!res.ok || !res.body?.data) {
+        throw new Error(res.body?.message || 'ایجاد حساب مدیریتی در پایگاه داده ناموفق بود.');
+      }
+      newAdmin = res.body.data as AdminAccount;
+      const accounts = this.getStoredAccounts().filter(a => a.id !== newAdmin.id);
+      accounts.push(newAdmin);
+      this.saveAccounts(accounts);
+    } else {
+      const accounts = this.getStoredAccounts();
+      newAdmin = {
+        id: `ADM-00${accounts.length + 2}`,
+        email,
+        fullName,
+        username,
+        role,
+        roleTitle: ROLE_PERMISSIONS[role].title,
+        status: 'active',
+        lastLogin: 'هرگز',
+        createdAt: new Date().toISOString().slice(0, 10),
+        permissions: ROLE_PERMISSIONS[role].permissions,
+        avatar: fullName.slice(0, 2).toUpperCase(),
+        allowedTabs: allowedTabs || ['dashboard', 'users', 'withdrawals'],
+        permissionLevel: permissionLevel || 'write'
+      };
+      accounts.push(newAdmin);
+      this.saveAccounts(accounts);
+    }
 
     adminService.recordAuditLog({
       adminEmail: creatorAdmin.email,
@@ -338,13 +429,23 @@ export class AdminAuthService {
   /**
    * Toggle admin active status
    */
-  toggleAdminStatus(adminId: string, performerAdmin: AdminAccount): boolean {
+  async toggleAdminStatus(adminId: string, performerAdmin: AdminAccount): Promise<boolean> {
     const accounts = this.getStoredAccounts();
     const target = accounts.find(a => a.id === adminId);
     if (!target || target.role === 'super_admin') return false;
 
-    target.status = target.status === 'active' ? 'inactive' : 'active';
-    this.saveAccounts(accounts);
+    const nextStatus = target.status === 'active' ? 'inactive' : 'active';
+    if (this.getSession()) {
+      const res = await dbClient.setAdminAccountStatus(adminId, nextStatus);
+      if (!res.ok || !res.body?.data) return false;
+      const updated = res.body.data as AdminAccount;
+      const idx = accounts.findIndex(a => a.id === adminId);
+      if (idx >= 0) accounts[idx] = updated;
+      this.saveAccounts(accounts);
+    } else {
+      target.status = nextStatus;
+      this.saveAccounts(accounts);
+    }
 
     adminService.recordAuditLog({
       adminEmail: performerAdmin.email,
@@ -353,7 +454,7 @@ export class AdminAuthService {
       targetType: 'role',
       targetId: target.id,
       targetName: target.fullName,
-      details: `تغییر وضعیت حساب ادمین به: ${target.status === 'active' ? 'فعال' : 'غیرفعال'}`,
+      details: `تغییر وضعیت حساب ادمین به: ${nextStatus === 'active' ? 'فعال' : 'غیرفعال'}`,
       ipAddress: 'server-verified',
       status: 'warning'
     });

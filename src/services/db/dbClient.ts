@@ -34,19 +34,30 @@ export function setAdminToken(token: string | null): void {
 }
 
 export function getAuthToken(): string | null {
+  // Admin tokens take precedence so admin console calls work even if a member
+  // session is also present in this browser.
+  return adminToken || authToken;
+}
+
+/** Member-scoped token for endpoints that require the member's own identity. */
+export function getUserAuthToken(): string | null {
   return authToken || adminToken;
 }
 
-async function req<T = any>(path: string, init?: RequestInit): Promise<T | null> {
-  const res = await reqFull<T>(path, init);
+export function hasAdminToken(): boolean {
+  return !!adminToken;
+}
+
+async function req<T = any>(path: string, init?: RequestInit, tokenOverride?: string | null): Promise<T | null> {
+  const res = await reqFull<T>(path, init, tokenOverride);
   return res.ok ? res.body : null;
 }
 
 /** Like `req` but keeps the status + parsed error body for user-facing feedback. */
-async function reqFull<T = any>(path: string, init?: RequestInit): Promise<{ ok: boolean; status: number; body: any }> {
+async function reqFull<T = any>(path: string, init?: RequestInit, tokenOverride?: string | null): Promise<{ ok: boolean; status: number; body: any }> {
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(init?.headers as Record<string, string> | undefined) };
-    const token = getAuthToken();
+    const token = tokenOverride !== undefined ? tokenOverride : getAuthToken();
     if (token) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`${BASE}${path}`, { ...init, headers });
     let body: any = null;
@@ -67,11 +78,18 @@ async function reqFull<T = any>(path: string, init?: RequestInit): Promise<{ ok:
 
 export const dbClient = {
   health: () => req('/health'),
+  publicContent: () => reqFull('/public'),
   snapshot: () => req<DbSnapshotPayload>('/snapshot'),
   getUser: (id: string) => req(`/users/${encodeURIComponent(id)}`),
   pushUsers: (users: any[]) => req('/users', { method: 'PUT', body: JSON.stringify({ users }) }),
   pushUser: (user: any) => req('/users', { method: 'POST', body: JSON.stringify(user) }),
   deleteUser: (id: string) => req(`/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  adminUpdateUser: (id: string, patch: Record<string, any>) =>
+    reqFull(`/users/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  updateMe: (patch: Record<string, any>) =>
+    reqFull('/me', { method: 'PATCH', body: JSON.stringify(patch) }, getUserAuthToken()),
+  setMyRank: (rankId: string) =>
+    reqFull('/me/rank', { method: 'POST', body: JSON.stringify({ rankId }) }, getUserAuthToken()),
   restoreUsers: (keys: string[]) => req('/users/restore', { method: 'POST', body: JSON.stringify({ keys }) }),
   network: (id: string) => req(`/users/${encodeURIComponent(id)}/network`),
   ledger: (beneficiary?: string, period?: string) => {
@@ -87,12 +105,38 @@ export const dbClient = {
     req('/callex/resolve-pending', { method: 'POST', body: JSON.stringify({ email, action }) }),
   seedTestBalance: (payload: any) => req('/callex/test-seed', { method: 'POST', body: JSON.stringify(payload) }),
   getWithdrawals: () => req('/withdrawals'),
-  pushWithdrawal: (w: any) => req('/withdrawals', { method: 'POST', body: JSON.stringify(w) }),
+  pushWithdrawal: (w: any) => reqFull('/withdrawals', { method: 'POST', body: JSON.stringify(w) }, getUserAuthToken()),
   pushWithdrawals: (withdrawals: any[]) => req('/withdrawals', { method: 'PUT', body: JSON.stringify({ withdrawals }) }),
   getDocuments: () => req('/documents'),
   putDocument: (key: string, value: any) => req(`/documents/${encodeURIComponent(key)}`, { method: 'PUT', body: JSON.stringify({ value }) }),
   putDocuments: (documents: Record<string, any>) => req('/documents', { method: 'PUT', body: JSON.stringify({ documents }) }),
   setRankOverride: (key: string, rankId: string) => req('/rank-overrides', { method: 'PUT', body: JSON.stringify({ key, rankId }) }),
+
+  // ---- Commission levels / platform settings / ranks ----
+  updateCommissionLevel: (levelNumber: number, ratePercent: number) =>
+    reqFull(`/commission-levels/${encodeURIComponent(String(levelNumber))}`, { method: 'PUT', body: JSON.stringify({ ratePercent }) }),
+  getSettings: () => reqFull('/settings'),
+  saveSettings: (patch: Record<string, string>) =>
+    reqFull('/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  getRanks: () => reqFull('/ranks'),
+  saveRank: (id: string, patch: Record<string, any>) =>
+    reqFull(`/ranks/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(patch) }),
+
+  // ---- Support tickets ----
+  getTickets: () => reqFull('/tickets'),
+  createTicket: (payload: any) => reqFull('/tickets', { method: 'POST', body: JSON.stringify(payload) }, getUserAuthToken()),
+  createPublicTicket: (payload: any) => reqFull('/tickets/public', { method: 'POST', body: JSON.stringify(payload) }),
+  addTicketMessage: (id: string, message: string) =>
+    reqFull(`/tickets/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify({ message }) }),
+  endTicket: (id: string) => reqFull(`/tickets/${encodeURIComponent(id)}/end`, { method: 'POST', body: JSON.stringify({}) }),
+  rateTicket: (id: string, points: number) =>
+    reqFull(`/tickets/${encodeURIComponent(id)}/rate`, { method: 'POST', body: JSON.stringify({ points }) }),
+
+  // ---- Admin accounts registry ----
+  getAdminAccounts: () => reqFull('/admin-accounts'),
+  createAdminAccount: (payload: any) => reqFull('/admin-accounts', { method: 'POST', body: JSON.stringify(payload) }),
+  setAdminAccountStatus: (id: string, status: 'active' | 'inactive') =>
+    reqFull(`/admin-accounts/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ status }) }),
 
   // ---- User session foundation (server-issued Bearer token) ----
   createSession: async (email: string, password: string) => {
@@ -118,7 +162,7 @@ export const dbClient = {
     username?: string;
     sponsorId?: string;
     sponsorName?: string;
-  }) => {
+  }): Promise<{ ok: boolean; emailExists?: boolean; data?: { token: string; expiresAt: string; user: { id: string; email: string; role: string } } } | null> => {
     try {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
@@ -126,9 +170,41 @@ export const dbClient = {
         body: JSON.stringify(payload)
       });
       const body: any = await res.json().catch(() => null);
-      if (!res.ok || !body?.success) return null;
+      if (res.status === 409) return { ok: false, emailExists: true };
+      if (!res.ok || !body?.success) return { ok: false };
       setAuthToken(body.token);
-      return body as { token: string; expiresAt: string; user: { id: string; email: string; role: string } };
+      return { ok: true, data: body as { token: string; expiresAt: string; user: { id: string; email: string; role: string } } };
+    } catch {
+      return null;
+    }
+  },
+  /** Public signup pre-checks from SQL: email/username availability + sponsor lookup. */
+  checkSignup: async (params: { email?: string; username?: string; sponsorCode?: string }): Promise<{
+    emailRegistered?: boolean;
+    usernameTaken?: boolean;
+    sponsor?: {
+      found: boolean;
+      isAdminReferral?: boolean;
+      id?: string;
+      fullName?: string;
+      level?: string;
+      rank?: string;
+      placementStatus?: string;
+      globalPosition?: string;
+      placementDepth?: number | null;
+    };
+  } | null> => {
+    try {
+      const qs = new URLSearchParams();
+      if (params.email) qs.set('email', params.email);
+      if (params.username) qs.set('username', params.username);
+      if (params.sponsorCode) qs.set('sponsorCode', params.sponsorCode);
+      const q = qs.toString();
+      if (!q) return null;
+      const res = await fetch(`/api/auth/check-signup?${q}`);
+      const body: any = await res.json().catch(() => null);
+      if (!res.ok || !body?.success) return null;
+      return body;
     } catch {
       return null;
     }
@@ -147,7 +223,7 @@ export const dbClient = {
     }
   },
   changePassword: async (currentPassword: string, newPassword: string) => {
-    const token = getAuthToken();
+    const token = getUserAuthToken();
     if (!token) return false;
     try {
       const res = await fetch('/api/auth/password', {
@@ -174,9 +250,11 @@ export const dbClient = {
   },
 
   // ---- Positioning ----
-  placementOptions: () => reqFull('/placement/options'),
-  placementPending: () => reqFull('/placement/pending'),
+  placementOptions: () => reqFull('/placement/options', undefined, getUserAuthToken()),
+  placementPending: () => reqFull('/placement/pending', undefined, getUserAuthToken()),
   assignPlacement: (payload: { targetUserId: string; parentId?: string; level?: number; requestId: string; override?: boolean; reason?: string }) =>
+    reqFull('/placement/assign', { method: 'POST', body: JSON.stringify(payload) }, getUserAuthToken()),
+  adminAssignPlacement: (payload: { targetUserId: string; parentId?: string; level?: number; requestId: string; override?: boolean; reason?: string }) =>
     reqFull('/placement/assign', { method: 'POST', body: JSON.stringify(payload) }),
   placementHistory: (userId: string) => reqFull(`/placement/history/${encodeURIComponent(userId)}`),
   placementRules: () => reqFull('/placement/rules'),

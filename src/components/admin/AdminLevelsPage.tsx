@@ -10,6 +10,7 @@ import {
   defaultIsEligible,
   commissionableProfit
 } from '../../services/db/commissionEngine';
+import { formatGlobalPositionCode } from '../../services/db/positioning';
 import {
   Layers,
   Users,
@@ -70,7 +71,7 @@ export const AdminLevelsPage: React.FC<AdminLevelsPageProps> = () => {
     const byNumber = new Map<number, ReturnType<typeof databaseService.getUsers>>();
     let maxNumber = 26; // Always render the full A → Z position range.
     dbUsers.forEach((u) => {
-      const n = resolveGlobalPositionNumber({ globalPosition: u.globalPosition, level: u.level } as any);
+      const n = resolveGlobalPositionNumber({ globalPosition: u.globalPosition, placementDepth: u.placementDepth, placementStatus: u.placementStatus, level: u.level } as any);
       if (n <= 0) return; // Apex root has no position letter.
       if (n > maxNumber) maxNumber = n;
       const bucket = byNumber.get(n) || [];
@@ -283,8 +284,8 @@ export const AdminLevelsPage: React.FC<AdminLevelsPageProps> = () => {
                       <td className="p-3.5">
                         <div className="text-cyan-300 font-medium">
                           {(() => {
-                            const n = resolveGlobalPositionNumber({ globalPosition: user.globalPosition, level: user.level } as any);
-                            return n > 0 ? `${globalPositionLetterFromNumber(n)} (#${n})` : '—';
+                            const n = resolveGlobalPositionNumber({ globalPosition: user.globalPosition, placementDepth: user.placementDepth, placementStatus: user.placementStatus, level: user.level } as any);
+                            return n > 0 ? formatGlobalPositionCode(globalPositionLetterFromNumber(n), n) : '—';
                           })()}
                         </div>
                         <div className="text-[10px] text-slate-400 font-mono">{user.level}</div>

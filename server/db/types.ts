@@ -91,6 +91,20 @@ export interface RankRow {
   unlockedLevels: number;
   commissionMultiplier: number;
   leadershipPoolPercent: number;
+  badge?: string;
+  badgeBg?: string;
+  description?: string;
+  requiredCapital?: number;
+  requiredDirectActive?: number;
+  requiredLegRankId?: string | null;
+  requiredLegCount?: number;
+  requiresApproval?: boolean;
+  requiredTeamAum?: number;
+  maxLegVolumePercent?: number;
+  requiredLegRankName?: string;
+  requiredLegRankOrder?: number;
+  unlockedMatrixLevels?: string;
+  leadershipPoolPoints?: number;
 }
 
 export interface WithdrawalRow {
@@ -185,6 +199,9 @@ export interface EducationContentRow {
   id: string;
   title: string;
   description: string;
+  titleEn: string;
+  descriptionEn: string;
+  coverImage: string;
   type: 'video' | 'pdf';
   source: 'upload' | 'link';
   url: string;
