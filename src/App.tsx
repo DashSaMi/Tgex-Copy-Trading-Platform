@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, Suspense, lazy, useCallback } from 'react';
 import { PageId, User, DashboardTab } from './types';
 import { authService } from './services/authService';
 import { notificationService } from './services/notificationService';
@@ -11,13 +11,13 @@ import { LanguageLoadingOverlay } from './components/LanguageLoadingOverlay';
 import { TopLoadingBar } from './components/TopLoadingBar';
 
 // Pages
-// MainPage/HomePage stay eager for a fast first paint; every other route is
-// code-split via React.lazy so the initial bundle only ships what the landing
-// page needs. `HomePage` content is now served at the "همکاری در فروش" route.
+// MainPage stays eager because it is the `/` landing route. Every other route,
+// including the `/affiliate` HomePage, is code-split via React.lazy so the
+// initial bundle only ships what the landing page needs.
 import { MainPage } from './components/pages/MainPage';
-import { HomePage } from './components/pages/HomePage';
 
 // Public Pages (lazy)
+const HomePage = lazy(() => import('./components/pages/HomePage').then((m) => ({ default: m.HomePage })));
 const AboutPage = lazy(() => import('./components/pages/AboutPage').then((m) => ({ default: m.AboutPage })));
 const EducationPage = lazy(() => import('./components/pages/EducationPage').then((m) => ({ default: m.EducationPage })));
 const RanksPage = lazy(() => import('./components/pages/RanksPage').then((m) => ({ default: m.RanksPage })));
@@ -45,7 +45,6 @@ import { adminAuthService } from './services/adminAuthService';
 import { hydrateDatabase, isDatabaseHydrated } from './services/db/databaseService';
 import { dbClient } from './services/db/dbClient';
 import { useCmsContent } from './services/cmsService';
-import { seoService } from './services/seoService';
 import { Megaphone, ArrowLeft, ArrowRight } from 'lucide-react';
 import { MOCK_USER_AUTHENTICATED } from './services/authService';
 
@@ -112,6 +111,7 @@ function AppContent() {
   const [dbReady, setDbReady] = useState<boolean>(() => isDatabaseHydrated());
   const [adminSessionReady, setAdminSessionReady] = useState<boolean>(false);
   const [barActive, setBarActive] = useState<boolean>(true);
+  const [hasNavigated, setHasNavigated] = useState<boolean>(false);
 
   // Drive the transparent fixed top loading bar. It stays on while the SQL
   // snapshot is still hydrating, then completes and fades on every route
@@ -133,12 +133,19 @@ function AppContent() {
   useEffect(() => {
     let cancelled = false;
     const initialize = async () => {
-      try {
-        await adminAuthService.restoreSession();
-      } catch (e) {
-        console.warn('[admin-auth] session restore failed', e);
+      const initialRoutePage = resolveRouteFromPathname(window.location.pathname).page;
+      const needsAdminRestore =
+        initialRoutePage === 'admin' ||
+        initialRoutePage.startsWith('admin-') ||
+        initialRoutePage === SECRET_ADMIN_LOGIN_PATH;
+      if (needsAdminRestore) {
+        try {
+          await adminAuthService.restoreSession();
+        } catch (e) {
+          console.warn('[admin-auth] session restore failed', e);
+        }
+        if (cancelled) return;
       }
-      if (cancelled) return;
       if (!isDatabaseHydrated()) {
         try {
           await hydrateDatabase();
@@ -231,6 +238,7 @@ function AppContent() {
     // Listen to popstate for back/forward navigation
     const handlePopState = () => {
       const route = resolveRouteFromPathname(window.location.pathname);
+      setHasNavigated(true);
       setCurrentPage(route.page);
       if (route.blogSlug) {
         setSelectedBlogSlug(route.blogSlug);
@@ -273,24 +281,57 @@ function AppContent() {
     };
   }, []);
 
-  // Dynamically apply per-route SEO meta tags, OpenGraph, Twitter Cards & Schema.org JSON-LD
+  // Dynamically apply per-route SEO meta tags, OpenGraph, Twitter Cards & Schema.org JSON-LD.
+  // The SEO service (and its blog/SEO data) is loaded after first paint so it
+  // never competes with the LCP resource or delays the initial React commit.
   useEffect(() => {
-    seoService.applyPageSeoToDocument(currentPage, selectedBlogSlug, language);
-    const onSeoUpdated = () => {
-      seoService.applyPageSeoToDocument(currentPage, selectedBlogSlug, language);
+    let cancelled = false;
+    let removeListener: (() => void) | null = null;
+    const applySeo = () => {
+      if (cancelled) return;
+      void import('./services/seoService')
+        .then(({ seoService }) => {
+          if (cancelled) return;
+          seoService.applyPageSeoToDocument(currentPage, selectedBlogSlug, language);
+          const onSeoUpdated = () => {
+            seoService.applyPageSeoToDocument(currentPage, selectedBlogSlug, language);
+          };
+          window.addEventListener('tgex_seo_updated', onSeoUpdated);
+          removeListener = () => window.removeEventListener('tgex_seo_updated', onSeoUpdated);
+        })
+        .catch(() => {
+          // Non-critical enhancement: static HTML metadata remains in place.
+        });
     };
-    window.addEventListener('tgex_seo_updated', onSeoUpdated);
-    return () => window.removeEventListener('tgex_seo_updated', onSeoUpdated);
+    const idleWindow = window as typeof window & {
+      requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    let idleId: number | null = null;
+    let timeoutId: number | null = null;
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      idleId = idleWindow.requestIdleCallback(applySeo, { timeout: 200 });
+    } else {
+      timeoutId = window.setTimeout(applySeo, 1);
+    }
+    return () => {
+      cancelled = true;
+      if (idleId !== null && typeof idleWindow.cancelIdleCallback === 'function') {
+        idleWindow.cancelIdleCallback(idleId);
+      }
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (removeListener) removeListener();
+    };
   }, [currentPage, selectedBlogSlug, language]);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage(null);
     }, 4000);
-  };
+  }, []);
 
-  const handleNavigate = (page: PageId, userOverride?: User | null, blogSlugOverride?: string) => {
+  const handleNavigate = useCallback((page: PageId, userOverride?: User | null, blogSlugOverride?: string) => {
     let targetPage = page;
     if (targetPage === 'register') {
       targetPage = 'signup';
@@ -336,6 +377,7 @@ function AppContent() {
       setAuthTransitionDir(0);
     }
 
+    setHasNavigated(true);
     setCurrentPage(targetPage);
     const nextPath = targetPage === 'home'
       ? '/'
@@ -356,7 +398,7 @@ function AppContent() {
     if (window.scrollY > 24) {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  };
+  }, [currentPage, currentUser, language, selectedBlogSlug, showToast, t]);
 
   const handleLoginSuccess = (user: User) => {
     setCurrentUser(user);
@@ -532,7 +574,7 @@ function AppContent() {
           <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 overflow-hidden">
               <span className="px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 font-mono text-[10px] font-bold border border-blue-500/30 shrink-0">
-                {cms.announcement.badge || 'اعلان رسمی'}
+                {cms.announcement.badge || (language === 'fa' ? 'اعلان رسمی' : 'Official Announcement')}
               </span>
               <span className="truncate text-slate-200 font-medium text-[11px] sm:text-xs">
                 {cms.announcement.text}
@@ -616,7 +658,7 @@ function AppContent() {
                       }
                     }
             }}
-            initial="initial"
+            initial={hasNavigated ? 'initial' : false}
             animate="animate"
             exit="exit"
             className="w-full h-full"

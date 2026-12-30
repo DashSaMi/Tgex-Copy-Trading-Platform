@@ -77,7 +77,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         '',
         ticketEmail,
         ticketName,
-        'پشتیبانی عمومی',
+        isFa ? 'پشتیبانی عمومی' : 'General Support',
         ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
       );
       setTicketSubmittedId(created.id);
@@ -136,10 +136,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
         );
       } else {
         setErrorMessage(
-          credCheck.error ||
-            (isFa
-              ? 'اطلاعات ورود نادرست است. اگر هنوز حساب کاربری ایجاد نکرده‌اید، لطفاً از بخش «ثبت‌نام» اقدام نمایید.'
-              : 'Invalid login credentials. Please check your email and password or sign up.')
+          (isFa
+            ? credCheck.error ||
+              'اطلاعات ورود نادرست است. اگر هنوز حساب کاربری ایجاد نکرده‌اید، لطفاً از بخش «ثبت‌نام» اقدام نمایید.'
+            : 'Invalid login credentials. Please check your email and password or sign up.')
         );
       }
       return;
@@ -161,7 +161,17 @@ export const LoginPage: React.FC<LoginPageProps> = ({
           : 'Sending secure OTP verification code to email...'
       );
 
-      await emailService.sendOtp(targetEmail, 'signup' === 'signup' ? 'login' : 'login');
+      const otpResult = await emailService.sendOtp(targetEmail, 'login', language);
+      if (!otpResult.success) {
+        setIsSendingProgress(false);
+        setErrorMessage(
+          otpResult.message ||
+            (isFa
+              ? 'خطا در ارسال کد تأیید ایمیل. لطفاً مجدداً تلاش کنید.'
+              : 'Error sending verification email code. Please retry.')
+        );
+        return;
+      }
 
       await new Promise((r) => setTimeout(r, 500));
       setSendingStatusText(

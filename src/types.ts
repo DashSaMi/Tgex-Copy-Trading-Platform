@@ -226,6 +226,7 @@ export interface RegisterPayload {
 
 export interface ForgotPasswordPayload {
   email: string;
+  language?: 'fa' | 'en';
 }
 
 export interface ResetPasswordPayload {
@@ -233,11 +234,13 @@ export interface ResetPasswordPayload {
   token?: string;
   password: string;
   confirmPassword: string;
+  language?: 'fa' | 'en';
 }
 
 export interface VerifyEmailPayload {
   email: string;
   code: string;
+  language?: 'fa' | 'en';
 }
 
 export interface AuthResult {

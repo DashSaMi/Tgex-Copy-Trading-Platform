@@ -209,7 +209,7 @@ export const dbClient = {
       return null;
     }
   },
-  resetPassword: async (email: string, newPassword: string) => {
+  resetPasswordResult: async (email: string, newPassword: string): Promise<{ ok: boolean; status: number; body: any }> => {
     try {
       const res = await fetch('/api/auth/reset-password', {
         method: 'POST',
@@ -217,10 +217,14 @@ export const dbClient = {
         body: JSON.stringify({ email, newPassword })
       });
       const body: any = await res.json().catch(() => null);
-      return res.ok && !!body?.success;
+      return { ok: res.ok && !!body?.success, status: res.status, body };
     } catch {
-      return false;
+      return { ok: false, status: 0, body: null };
     }
+  },
+  resetPassword: async (email: string, newPassword: string) => {
+    const result = await dbClient.resetPasswordResult(email, newPassword);
+    return result.ok;
   },
   changePassword: async (currentPassword: string, newPassword: string) => {
     const token = getUserAuthToken();

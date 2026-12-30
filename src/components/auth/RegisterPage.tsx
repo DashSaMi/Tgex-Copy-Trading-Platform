@@ -231,7 +231,7 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
         '',
         ticketEmail,
         ticketName,
-        'پشتیبانی عمومی',
+        isFa ? 'پشتیبانی عمومی' : 'General Support',
         ticketSubject ? `${ticketSubject}\n\n${ticketMessage}` : ticketMessage
       );
       setTicketSubmittedId(created.id);
@@ -341,7 +341,17 @@ export const RegisterPage: React.FC<RegisterPageProps> = ({
       await new Promise((r) => setTimeout(r, 600));
       setSendingStatusText(isFa ? 'در حال صدور کد تأیید ایمیل (OTP)...' : 'Generating secure email verification OTP...');
 
-      await emailService.sendOtp(targetEmail, 'signup');
+      const otpResult = await emailService.sendOtp(targetEmail, 'signup', language);
+      if (!otpResult.success) {
+        setIsSendingProgress(false);
+        setErrorMessage(
+          otpResult.message ||
+            (isFa
+              ? 'خطا در ارسال کد تأیید ایمیل. لطفاً مجدداً تلاش کنید.'
+              : 'Error sending verification email code. Please retry.')
+        );
+        return;
+      }
 
       await new Promise((r) => setTimeout(r, 600));
       setSendingStatusText(isFa ? 'کد تأیید ارسال شد! در حال انتقال...' : 'OTP sent successfully! Redirecting...');

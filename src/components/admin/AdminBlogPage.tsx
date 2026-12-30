@@ -216,6 +216,7 @@ export const AdminBlogPage: React.FC = () => {
     const tagsArray = tagsInput.split(',').map(t => t.trim()).filter(Boolean);
     const generatedSlug = slug.trim() || title.trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-zA-Z0-9\u0600-\u06FF-]/g, '');
 
+    const existingAuthor = editingPostId ? posts.find((item) => item.id === editingPostId)?.author : undefined;
     const postData = {
       title,
       subtitle,
@@ -227,8 +228,12 @@ export const AdminBlogPage: React.FC = () => {
       tags: tagsArray.length ? tagsArray : ['عمومی'],
       author: {
         name: authorName,
+        nameEn: existingAuthor?.name === authorName ? existingAuthor.nameEn : undefined,
         role: authorRole,
-        avatar: authorAvatar
+        roleEn: existingAuthor?.role === authorRole ? existingAuthor.roleEn : undefined,
+        avatar: authorAvatar,
+        bio: existingAuthor?.bio,
+        bioEn: existingAuthor?.bioEn
       },
       readTimeMinutes: Number(readTime) || 5,
       status,

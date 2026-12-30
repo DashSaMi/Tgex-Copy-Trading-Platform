@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { PageId, AuthStateType } from '../../types';
 import { authService } from '../../services/authService';
+import { useLanguage } from '../../context/LanguageContext';
 import { 
   Lock, 
   KeyRound, 
@@ -24,6 +25,10 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
   onNavigate,
   onResetComplete
 }) => {
+  const { language, dir } = useLanguage();
+  const isFa = language === 'fa';
+  const L = (fa: string, en: string) => (isFa ? fa : en);
+
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -43,12 +48,22 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
     setSuccessMessage('');
 
     if (!passwordsMatch) {
-      setErrorMessage('کلمه عبور و تکرار آن با یکدیگر همخوانی ندارند.');
+      setErrorMessage(
+        L(
+          'کلمه عبور و تکرار آن با یکدیگر همخوانی ندارند.',
+          'Password and confirmation do not match.'
+        )
+      );
       return;
     }
 
     if (!email || !email.includes('@')) {
-      setErrorMessage('نشست بازیابی معتبر نیست. لطفاً فرایند بازیابی را از ابتدا آغاز فرمایید.');
+      setErrorMessage(
+        L(
+          'نشست بازیابی معتبر نیست. لطفاً فرایند بازیابی را از ابتدا آغاز فرمایید.',
+          'The reset session is invalid. Please restart the password reset process.'
+        )
+      );
       return;
     }
 
@@ -58,7 +73,8 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
       const result = await authService.resetPassword({
         email,
         password,
-        confirmPassword
+        confirmPassword,
+        language
       });
 
       setAuthState(result.state);
@@ -73,12 +89,14 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
       }
     } catch (err) {
       setAuthState('server_error');
-      setErrorMessage('تغییر رمز عبور با خطا مواجه شد.');
+      setErrorMessage(
+        L('تغییر رمز عبور با خطا مواجه شد.', 'Failed to change the password.')
+      );
     }
   };
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 relative overflow-hidden">
+    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 relative overflow-hidden" dir={dir}>
       {/* Background ambient lighting */}
       <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none -z-10"></div>
 
@@ -90,10 +108,13 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
             <Lock className="w-7 h-7" />
           </div>
           <h1 className="text-2xl font-extrabold text-white">
-            تنظیم کلمه عبور جدید
+            {L('تنظیم کلمه عبور جدید', 'Set a New Password')}
           </h1>
           <p className="text-xs text-slate-400">
-            کلمه عبور جدید و مستحکمی برای حساب آکادمی تیجکس (Tgex Academy) خود انتخاب فرمایید.
+            {L(
+              'کلمه عبور جدید و مستحکمی برای حساب آکادمی تیجکس (Tgex Academy) خود انتخاب فرمایید.',
+              'Choose a strong new password for your Tgex Academy account.'
+            )}
           </p>
           {email && (
             <p className="text-[11px] text-emerald-400 font-semibold" dir="ltr">{email}</p>
@@ -122,15 +143,15 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
           <form onSubmit={handleSubmit} className="space-y-4">
             
             {/* New Password */}
-            <div className="space-y-1.5 text-right">
+            <div className="space-y-1.5 text-start">
               <label className="text-xs font-semibold text-slate-300 block">
-                کلمه عبور جدید
+                {L('کلمه عبور جدید', 'New Password')}
               </label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  placeholder="حداقل ۸ کاراکتر"
+                  placeholder={L('حداقل ۸ کاراکتر', 'At least 8 characters')}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   dir="ltr"
@@ -148,15 +169,15 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
             </div>
 
             {/* Confirm Password */}
-            <div className="space-y-1.5 text-right">
+            <div className="space-y-1.5 text-start">
               <label className="text-xs font-semibold text-slate-300 block">
-                تکرار کلمه عبور جدید
+                {L('تکرار کلمه عبور جدید', 'Confirm New Password')}
               </label>
               <div className="relative">
                 <input
                   type={showPassword ? 'text' : 'password'}
                   required
-                  placeholder="تکرار کلمه عبور"
+                  placeholder={L('تکرار کلمه عبور', 'Confirm password')}
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   dir="ltr"
@@ -171,15 +192,15 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
               <div className="p-3 rounded-xl bg-slate-950/70 border border-white/5 grid grid-cols-2 gap-2 text-[11px]">
                 <div className={`flex items-center gap-1.5 ${hasMinLength ? 'text-emerald-400' : 'text-slate-500'}`}>
                   <Check className="w-3.5 h-3.5" />
-                  <span>حداقل ۸ کاراکتر</span>
+                  <span>{L('حداقل ۸ کاراکتر', 'At least 8 characters')}</span>
                 </div>
                 <div className={`flex items-center gap-1.5 ${hasNumber && hasLetter ? 'text-emerald-400' : 'text-slate-500'}`}>
                   <Check className="w-3.5 h-3.5" />
-                  <span>شامل حروف و اعداد</span>
+                  <span>{L('شامل حروف و اعداد', 'Includes letters and numbers')}</span>
                 </div>
                 <div className={`flex items-center gap-1.5 col-span-2 ${passwordsMatch ? 'text-emerald-400' : 'text-slate-500'}`}>
                   <Check className="w-3.5 h-3.5" />
-                  <span>تطابق هر دو فیلد کلمه عبور</span>
+                  <span>{L('تطابق هر دو فیلد کلمه عبور', 'Both password fields match')}</span>
                 </div>
               </div>
             )}
@@ -192,11 +213,11 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
               {authState === 'loading' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>در حال به‌روزرسانی کلمه عبور...</span>
+                  <span>{L('در حال به‌روزرسانی کلمه عبور...', 'Updating password...')}</span>
                 </>
               ) : (
                 <>
-                  <span>ذخیره کلمه عبور و بازگشت به ورود</span>
+                  <span>{L('ذخیره کلمه عبور و بازگشت به ورود', 'Save Password & Return to Sign In')}</span>
                   <ArrowLeft className="w-4 h-4" />
                 </>
               )}
@@ -210,7 +231,7 @@ export const ResetPasswordPage: React.FC<ResetPasswordPageProps> = ({
               onClick={() => onNavigate('login')}
               className="text-blue-400 hover:underline"
             >
-              انصراف و بازگشت به ورود
+              {L('انصراف و بازگشت به ورود', 'Cancel and Return to Sign In')}
             </button>
           </div>
 

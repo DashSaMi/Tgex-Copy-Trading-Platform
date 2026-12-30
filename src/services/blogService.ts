@@ -487,10 +487,15 @@ class BlogService {
             coverImage: localizeBlogUrl(p.coverImage, blogCoverMatrix),
             contentHtml: localizeHtmlImages(p.contentHtml) || p.contentHtml,
             contentHtmlEn: localizeHtmlImages(p.contentHtmlEn),
-            author: {
-              ...p.author,
-              avatar: localizeBlogUrl(p.author?.avatar, authorAria)
-            }
+            author: (() => {
+              const seedAuthor = INITIAL_BLOG_POSTS.find((sp) => sp.author.name === p.author?.name)?.author;
+              return {
+                ...p.author,
+                nameEn: p.author?.nameEn || seedAuthor?.nameEn,
+                roleEn: p.author?.roleEn || seedAuthor?.roleEn,
+                avatar: localizeBlogUrl(p.author?.avatar, authorAria)
+              };
+            })()
           };
         });
         if (needsSave) {

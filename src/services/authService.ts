@@ -27,7 +27,7 @@ export interface IAuthService {
   login(payload: LoginPayload): Promise<AuthResult>;
   register(payload: RegisterPayload): Promise<AuthResult>;
   verifyEmail(payload: VerifyEmailPayload): Promise<AuthResult>;
-  resendVerificationCode(email: string): Promise<AuthResult>;
+  resendVerificationCode(email: string, language?: 'fa' | 'en'): Promise<AuthResult>;
   forgotPassword(payload: ForgotPasswordPayload): Promise<AuthResult>;
   resetPassword(payload: ResetPasswordPayload): Promise<AuthResult>;
   googleAuth(): Promise<AuthResult>;
@@ -815,12 +815,14 @@ export class MockAuthService implements IAuthService {
     await this.simulateDelay(400);
     const email = normalizeEmailAddress(payload.email);
     const code = String(payload.code || '').trim();
+    const language = payload.language === 'en' ? 'en' : 'fa';
+    const L = (fa: string, en: string) => (language === 'en' ? en : fa);
 
     if (!isValidEmailAddress(email)) {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'لطفاً یک آدرس ایمیل معتبر وارد نمایید.'
+        message: L('لطفاً یک آدرس ایمیل معتبر وارد نمایید.', 'Please enter a valid email address.')
       };
     }
 
@@ -828,17 +830,17 @@ export class MockAuthService implements IAuthService {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'کد تأیید باید دقیقاً ۶ رقم باشد.'
+        message: L('کد تأیید باید دقیقاً ۶ رقم باشد.', 'The verification code must be exactly 6 digits.')
       };
     }
 
-    // Verify OTP through emailService (client cache + backend verification)
-    const otpVerification = await emailService.verifyOtp(email, code);
+    // Verify OTP through emailService (server-authoritative with fallback)
+    const otpVerification = await emailService.verifyOtp(email, code, language);
     if (!otpVerification.success) {
       return {
         success: false,
         state: 'server_error',
-        message: otpVerification.message || 'کد تأیید اشتباه است یا منقضی شده است.'
+        message: otpVerification.message || L('کد تأیید اشتباه است یا منقضی شده است.', 'The verification code is incorrect or has expired.')
       };
     }
 
@@ -1074,7 +1076,10 @@ export class MockAuthService implements IAuthService {
       return {
         success: true,
         state: 'success',
-        message: 'ایمیل شما با موفقیت تأیید شد و با موفقیت وارد حساب خود شدید.',
+        message: L(
+          'ایمیل شما با موفقیت تأیید شد و با موفقیت وارد حساب خود شدید.',
+          'Your email was verified and you signed in successfully.'
+        ),
         user: finalUser,
         session
       };
@@ -1083,67 +1088,113 @@ export class MockAuthService implements IAuthService {
     return {
       success: false,
       state: 'server_error',
-      message: 'حساب کاربری مورد نظر یافت نشد. لطفاً مجدداً ثبت‌نام فرمایید.'
+      message: L(
+        'حساب کاربری مورد نظر یافت نشد. لطفاً مجدداً ثبت‌نام فرمایید.',
+        'No account was found. Please sign up again.'
+      )
     };
   }
 
-  async resendVerificationCode(email: string): Promise<AuthResult> {
+  async resendVerificationCode(email: string, language: 'fa' | 'en' = 'fa'): Promise<AuthResult> {
     await this.simulateDelay(400);
-    const otpRes = await emailService.sendOtp(email, 'signup');
+    const L = (fa: string, en: string) => (language === 'en' ? en : fa);
+    const otpRes = await emailService.sendOtp(email, 'signup', language);
+    if (!otpRes.success) {
+      return {
+        success: false,
+        state: 'server_error',
+        message: otpRes.message || L('ارسال مجدد کد با خطا مواجه شد.', 'Failed to resend the verification code.')
+      };
+    }
     return {
       success: true,
       state: 'idle',
-      message: otpRes.message || `کد ۶ رقمی جدید به آدرس ${email} ارسال شد.`
+      message: otpRes.message || L(
+        `کد ۶ رقمی جدید به آدرس ${email} ارسال شد.`,
+        `A new 6-digit verification code was sent to ${email}.`
+      )
     };
   }
 
   async forgotPassword(payload: ForgotPasswordPayload): Promise<AuthResult> {
     await this.simulateDelay(500);
     const email = normalizeEmailAddress(payload.email);
+    const language = payload.language === 'en' ? 'en' : 'fa';
+    const L = (fa: string, en: string) => (language === 'en' ? en : fa);
 
     if (!isValidEmailAddress(email)) {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'لطفاً یک آدرس ایمیل معتبر وارد نمایید.'
+        message: L('لطفاً یک آدرس ایمیل معتبر وارد نمایید.', 'Please enter a valid email address.')
       };
     }
 
-    // Only registered emails may start a password reset
-    if (!this.isEmailRegistered(email)) {
+    // Only registered emails may start a password reset. On a server-backed
+    // deployment the public hydration payload deliberately omits the user
+    // roster, so SQL is asked directly; the local roster is only a fallback.
+    const serverCheck = await dbClient.checkSignup({ email });
+    const registered = serverCheck && typeof serverCheck.emailRegistered === 'boolean'
+      ? serverCheck.emailRegistered
+      : this.isEmailRegistered(email);
+    if (!registered) {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'این ایمیل در وب‌سایت ثبت‌نام نشده است. لطفاً ابتدا با این ایمیل ثبت‌نام کنید.'
+        message: L(
+          'این ایمیل در وب‌سایت ثبت‌نام نشده است. لطفاً ابتدا با این ایمیل ثبت‌نام کنید.',
+          'This email is not registered on the website. Please sign up with this email first.'
+        )
       };
     }
 
     // Dispatch a real OTP code to the user's inbox
-    const otpRes = await emailService.sendOtp(email, 'reset_password');
+    const otpRes = await emailService.sendOtp(email, 'reset_password', language);
     if (!otpRes.success) {
+      if (otpRes.codeType === 'EMAIL_NOT_REGISTERED') {
+        return {
+          success: false,
+          state: 'invalid_credentials',
+          message: L(
+            'این ایمیل در وب‌سایت ثبت‌نام نشده است. لطفاً ابتدا با این ایمیل ثبت‌نام کنید.',
+            'This email is not registered on the website. Please sign up with this email first.'
+          )
+        };
+      }
       return {
         success: false,
         state: 'server_error',
-        message: otpRes.message || 'ارسال کد بازیابی با خطا مواجه شد. لطفاً مجدداً تلاش فرمایید.'
+        message: otpRes.message || L(
+          'ارسال کد بازیابی با خطا مواجه شد. لطفاً مجدداً تلاش فرمایید.',
+          'Failed to send the reset code. Please try again.'
+        )
       };
     }
 
     return {
       success: true,
       state: 'success',
-      message: `کد ۶ رقمی بازیابی رمز عبور به ایمیل ${email} ارسال گردید. لطفاً صندوق ورودی و اسپم را بررسی کنید.`
+      message: L(
+        `کد ۶ رقمی بازیابی رمز عبور به ایمیل ${email} ارسال گردید. لطفاً صندوق ورودی و اسپم را بررسی کنید.`,
+        `A 6-digit password reset code was sent to ${email}. Please check your inbox and spam folder.`
+      )
     };
   }
 
   async resetPassword(payload: ResetPasswordPayload): Promise<AuthResult> {
     await this.simulateDelay(800);
     const email = normalizeEmailAddress(payload.email);
+    const language = payload.language === 'en' ? 'en' : 'fa';
+    const L = (fa: string, en: string) => (language === 'en' ? en : fa);
 
     if (!isValidEmailAddress(email)) {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'ایمیل بازیابی نامعتبر است. لطفاً فرایند را از ابتدا آغاز فرمایید.'
+        message: L(
+          'ایمیل بازیابی نامعتبر است. لطفاً فرایند را از ابتدا آغاز فرمایید.',
+          'The reset email is invalid. Please restart the password reset process.'
+        )
       };
     }
 
@@ -1151,7 +1202,10 @@ export class MockAuthService implements IAuthService {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'کلمه عبور جدید باید حداقل ۸ کاراکتر باشد.'
+        message: L(
+          'کلمه عبور جدید باید حداقل ۸ کاراکتر باشد.',
+          'The new password must be at least 8 characters.'
+        )
       };
     }
 
@@ -1159,7 +1213,10 @@ export class MockAuthService implements IAuthService {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'کلمه عبور جدید باید شامل حروف و اعداد باشد.'
+        message: L(
+          'کلمه عبور جدید باید شامل حروف و اعداد باشد.',
+          'The new password must include both letters and numbers.'
+        )
       };
     }
 
@@ -1167,27 +1224,68 @@ export class MockAuthService implements IAuthService {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'تکرار کلمه عبور با کلمه عبور اصلی همخوانی ندارد.'
+        message: L(
+          'تکرار کلمه عبور با کلمه عبور اصلی همخوانی ندارد.',
+          'Password confirmation does not match the new password.'
+        )
       };
     }
 
-    if (!this.isEmailRegistered(email)) {
+    const serverCheck = await dbClient.checkSignup({ email });
+    const registered = serverCheck && typeof serverCheck.emailRegistered === 'boolean'
+      ? serverCheck.emailRegistered
+      : this.isEmailRegistered(email);
+    if (!registered) {
       return {
         success: false,
         state: 'invalid_credentials',
-        message: 'کاربری با این ایمیل یافت نشد. لطفاً فرایند را از ابتدا آغاز فرمایید.'
+        message: L(
+          'کاربری با این ایمیل یافت نشد. لطفاً فرایند را از ابتدا آغاز فرمایید.',
+          'No account was found with this email. Please restart the password reset process.'
+        )
       };
     }
 
     // Server-side OTP-verified password reset updates the scrypt credential in
     // `user_credentials`. The local browser mirror is only for static hosting.
-    const serverReset = await dbClient.resetPassword(email, payload.password);
+    const serverReset = await dbClient.resetPasswordResult(email, payload.password);
+    if (!serverReset.ok && serverReset.status !== 0) {
+      if (serverReset.body?.code === 'OTP_REQUIRED') {
+        return {
+          success: false,
+          state: 'invalid_credentials',
+          message: L(
+            'نشست بازیابی منقضی شده است. لطفاً فرایند بازیابی را از ابتدا آغاز فرمایید.',
+            'The password reset session has expired. Please restart the password reset process.'
+          )
+        };
+      }
+      if (serverReset.status === 404) {
+        return {
+          success: false,
+          state: 'invalid_credentials',
+          message: L(
+            'کاربری با این ایمیل یافت نشد. لطفاً فرایند را از ابتدا آغاز فرمایید.',
+            'No account was found with this email. Please restart the password reset process.'
+          )
+        };
+      }
+      return {
+        success: false,
+        state: 'server_error',
+        message: L(
+          'به‌روزرسانی کلمه عبور با خطا مواجه شد. لطفاً مجدداً تلاش فرمایید.',
+          'Failed to update the password. Please try again.'
+        )
+      };
+    }
+    if (!serverReset.ok) {
+      console.warn('[auth] server password reset unavailable; updated local browser credentials only');
+    }
+
     saveStoredCredential(email, payload.password);
     if (MOCK_USERS[email]) {
       MOCK_USERS[email].passwordHash = payload.password;
-    }
-    if (!serverReset) {
-      console.warn('[auth] server password reset unavailable; updated local browser credentials only');
     }
 
     if (typeof window !== 'undefined') {
@@ -1198,7 +1296,10 @@ export class MockAuthService implements IAuthService {
     return {
       success: true,
       state: 'success',
-      message: 'کلمه عبور شما با موفقیت به‌روزرسانی شد. اکنون می‌توانید وارد شوید.'
+      message: L(
+        'کلمه عبور شما با موفقیت به‌روزرسانی شد. اکنون می‌توانید وارد شوید.',
+        'Your password was updated successfully. You can now sign in.'
+      )
     };
   }
 
@@ -1360,11 +1461,11 @@ export class ExchangeAuthService implements IAuthService {
     return res.json();
   }
 
-  async resendVerificationCode(email: string): Promise<AuthResult> {
+  async resendVerificationCode(email: string, language: 'fa' | 'en' = 'fa'): Promise<AuthResult> {
     const res = await fetch(`${this.apiBaseUrl}/resend-code`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email })
+      body: JSON.stringify({ email, language })
     });
     return res.json();
   }

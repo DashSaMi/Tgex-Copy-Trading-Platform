@@ -167,6 +167,7 @@ const KNOWN_SPA_STATIC_ROUTES = new Set<string>([
   '/auth-architecture',
   '/affiliate',
   '/education',
+  '/web3',
   '/dashboard',
   '/dashboard-network',
   '/dashboard-levels',
@@ -292,6 +293,15 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.set('etag', 'strong');
+  // Canonical host: avoid serving the SPA on both www and apex.
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const host = String(req.headers.host || '').split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
+    if (host === 'www.tgex.online') {
+      return res.redirect(301, `https://tgex.online${req.originalUrl || '/'}`);
+    }
+    next();
+  });
   app.use(compression({
     threshold: 1024,
     level: 6,
@@ -429,8 +439,8 @@ async function startServer() {
   // AUTHENTICATION & EMAIL OTP ROUTES
   // ==========================================
   
-  // In-memory OTP cache for verification (Key: email, Value: { code, expiresAt })
-  const otpCache = new Map<string, { code: string; expiresAt: number }>();
+  // In-memory OTP cache for verification (Key: email, Value: { code, expiresAt, purpose })
+  const otpCache = new Map<string, { code: string; expiresAt: number; purpose: 'signup' | 'login' | 'reset_password' }>();
   // Short-lived marker that this email passed OTP verification and may reset its scrypt password.
   const verifiedPasswordResets = new Map<string, number>();
 
@@ -488,21 +498,39 @@ async function startServer() {
   });
 
   // Send OTP Email Route
-  app.post('/api/auth/send-otp', rateLimit(60_000, 10), async (req, res) => {    try {
-      const { email, purpose } = req.body;
+  app.post('/api/auth/send-otp', rateLimit(60_000, 10), async (req, res) => {
+    const isEnglish = req.body?.language === 'en';
+    try {
+      const { email, purpose } = req.body || {};
       if (!email || typeof email !== 'string') {
-        return res.status(400).json({ success: false, message: 'آدرس ایمیل الزامی است.' });
+        return res.status(400).json({ success: false, message: isEnglish ? 'Email address is required.' : 'آدرس ایمیل الزامی است.' });
       }
 
       const cleanEmail = normalizeEmailAddress(email);
       if (!isValidEmailAddress(cleanEmail)) {
-        return res.status(400).json({ success: false, message: 'آدرس ایمیل وارد شده معتبر نیست. لطفاً ایمیل کامل خود را وارد نمایید.' });
+        return res.status(400).json({
+          success: false,
+          message: isEnglish
+            ? 'The email address is invalid. Please enter your complete email address.'
+            : 'آدرس ایمیل وارد شده معتبر نیست. لطفاً ایمیل کامل خود را وارد نمایید.'
+        });
+      }
+      const otpPurpose: 'signup' | 'login' | 'reset_password' =
+        purpose === 'reset_password' ? 'reset_password' : purpose === 'login' ? 'login' : 'signup';
+      if (otpPurpose === 'reset_password' && !getUserByEmail(cleanEmail)) {
+        return res.status(404).json({
+          success: false,
+          code: 'EMAIL_NOT_REGISTERED',
+          message: isEnglish
+            ? 'This email is not registered on the website. Please sign up with this email first.'
+            : 'این ایمیل در وب‌سایت ثبت‌نام نشده است. لطفاً ابتدا با این ایمیل ثبت‌نام کنید.'
+        });
       }
       // Generate a 6-digit numeric OTP
       const code = Math.floor(100000 + Math.random() * 900000).toString();
       const expiresAt = Date.now() + 5 * 60 * 1000; // 5 minutes expiration
 
-      otpCache.set(cleanEmail, { code, expiresAt });
+      otpCache.set(cleanEmail, { code, expiresAt, purpose: otpPurpose });
 
       // Check if external email provider credentials are provided (e.g. Resend, SendGrid, SMTP)
       const resendApiKey = process.env.RESEND_API_KEY;
@@ -512,7 +540,42 @@ async function startServer() {
       let liveSent = false;
       let sendProvider = 'mock';
 
-      const emailHtml = `
+      const emailSubject = isEnglish
+        ? `🔐 Tgex Academy verification code: ${code}`
+        : `🔐 کد تأیید آکادمی تیجکس: ${code}`;
+      const emailText = isEnglish
+        ? `Your Tgex Academy verification code: ${code} (valid for 5 minutes)`
+        : `کد تأیید ورود شما به آکادمی تیجکس (Tgex Academy): ${code} (معتبر تا ۵ دقیقه)`;
+      const emailHtml = isEnglish
+        ? `
+        <div dir="ltr" style="font-family: Tahoma, 'Segoe UI', Arial, sans-serif; padding: 32px 20px; background-color: #0b0f19; color: #f8fafc; max-width: 520px; margin: 0 auto; border-radius: 20px; border: 1px solid #1e293b; text-align: left;">
+          <div style="text-align: center; margin-bottom: 24px;">
+            <div style="display: inline-block; background: linear-gradient(135deg, #2563eb, #4f46e5); padding: 10px 18px; border-radius: 12px; font-weight: 900; font-size: 18px; color: #ffffff; letter-spacing: 1px;">
+              Tgex Academy
+            </div>
+            <h2 style="color: #ffffff; font-size: 20px; margin-top: 18px; margin-bottom: 6px;">Sign-in &amp; Account Verification Code</h2>
+            <p style="color: #94a3b8; font-size: 13px; margin: 0;">Enter the code below to complete verification and sign in:</p>
+          </div>
+
+          <div style="background-color: #111827; border: 1px solid #2563eb40; border-radius: 16px; padding: 24px; text-align: center; margin: 24px 0;">
+            <div style="font-size: 12px; color: #38bdf8; font-weight: bold; margin-bottom: 8px; text-transform: uppercase; letter-spacing: 1px;">One-Time Password (OTP)</div>
+            <div style="font-family: 'Courier New', Courier, monospace; font-size: 36px; font-weight: 900; letter-spacing: 10px; color: #38bdf8; text-shadow: 0 0 15px rgba(56,189,248,0.3);">
+              ${code}
+            </div>
+            <div style="color: #64748b; font-size: 12px; margin-top: 10px;">⏰ Code validity: 5 minutes</div>
+          </div>
+
+          <div style="background-color: #1e293b50; border-radius: 12px; padding: 14px; margin-bottom: 20px; font-size: 12px; color: #cbd5e1; line-height: 1.6;">
+            🔒 <strong>Security note:</strong> Never share this code with anyone. Tgex Academy support will never ask you for your verification code.
+          </div>
+
+          <div style="text-align: center; border-top: 1px solid #1e293b; padding-top: 16px; font-size: 11px; color: #64748b;">
+            This email was sent to <span style="color: #94a3b8;">${cleanEmail}</span> at your request.<br/>
+            © Tgex Academy — Copy Trading Education &amp; Analysis
+          </div>
+        </div>
+      `
+        : `
         <div dir="rtl" style="font-family: Tahoma, 'Segoe UI', Arial, sans-serif; padding: 32px 20px; background-color: #0b0f19; color: #f8fafc; max-width: 520px; margin: 0 auto; border-radius: 20px; border: 1px solid #1e293b;">
           <div style="text-align: center; margin-bottom: 24px;">
             <div style="display: inline-block; background: linear-gradient(135deg, #2563eb, #4f46e5); padding: 10px 18px; border-radius: 12px; font-weight: 900; font-size: 18px; color: #ffffff; letter-spacing: 1px;">
@@ -547,8 +610,8 @@ async function startServer() {
           await mailTransporter.sendMail({
             from: `"Tgex Academy Security" <${smtpUser}>`,
             to: cleanEmail,
-            subject: `🔐 کد تأیید آکادمی تیجکس: ${code}`,
-            text: `کد تأیید ورود شما به آکادمی تیجکس (Tgex Academy): ${code} (معتبر تا ۵ دقیقه)`,
+            subject: emailSubject,
+            text: emailText,
             html: emailHtml
           });
           liveSent = true;
@@ -571,7 +634,8 @@ async function startServer() {
             body: JSON.stringify({
               from: emailFrom,
               to: [cleanEmail],
-              subject: `🔐 کد تأیید آکادمی تیجکس: ${code}`,
+              subject: emailSubject,
+              text: emailText,
               html: emailHtml
             })
           });
@@ -596,16 +660,23 @@ async function startServer() {
 
       res.json({
         success: true,
-        message: liveSent 
-          ? `کد ۶ رقمی تأیید امن با موفقیت به ایمیل ${cleanEmail} ارسال شد.`
-          : `کد ۶ رقمی تأیید به آدرس ایمیل ${cleanEmail} ارسال گردید.`,
-        code: code,
+        message: isEnglish
+          ? (liveSent
+              ? `A secure 6-digit verification code was sent to ${cleanEmail}.`
+              : `A 6-digit verification code was generated for ${cleanEmail}.`)
+          : (liveSent
+              ? `کد ۶ رقمی تأیید امن با موفقیت به ایمیل ${cleanEmail} ارسال شد.`
+              : `کد ۶ رقمی تأیید به آدرس ایمیل ${cleanEmail} ارسال گردید.`),
+        ...(liveSent ? {} : { code }),
         expiresInSeconds: 300,
         provider: sendProvider
       });
     } catch (err: any) {
       console.error('[API SEND OTP ERROR]', err);
-      res.status(500).json({ success: false, message: 'خطا در پردازش ارسال ایمیل.' });
+      res.status(500).json({
+        success: false,
+        message: isEnglish ? 'Failed to process the email request.' : 'خطا در پردازش ارسال ایمیل.'
+      });
     }
   });
 
@@ -633,9 +704,11 @@ async function startServer() {
       return res.status(400).json({ success: false, message: 'کد تأیید وارد شده نادرست است.' });
     }
 
-    // Success
+    // Success: only password-reset OTPs unlock the password reset endpoint.
     otpCache.delete(cleanEmail);
-    verifiedPasswordResets.set(cleanEmail, Date.now() + 15 * 60 * 1000);
+    if (cached.purpose === 'reset_password') {
+      verifiedPasswordResets.set(cleanEmail, Date.now() + 15 * 60 * 1000);
+    }
     res.json({ success: true, message: 'ایمیل با موفقیت تأیید گردید.' });
   });
 
@@ -2245,6 +2318,8 @@ async function startServer() {
   } else {
     // Serve hashed static assets with long-lived immutable cache
     const distPath = path.join(process.cwd(), 'dist');
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    const homeIndexHtmlPath = path.join(distPath, 'index-home.html');
     app.use(precompressedStatic(distPath));
     app.use('/assets', express.static(path.join(distPath, 'assets'), {
       maxAge: '1y',
@@ -2252,11 +2327,24 @@ async function startServer() {
       index: false
     }));
     app.use(express.static(distPath, {
-      maxAge: '1h',
-      index: false
+      maxAge: '7d',
+      index: false,
+      setHeaders: (res, filePath) => {
+        const base = path.basename(filePath);
+        if (/\.html?$/i.test(base)) {
+          res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+        } else if (/\.avif$/i.test(base)) {
+          res.setHeader('Content-Type', 'image/avif');
+          if (/^neon-trading-dashboard-.*-v2\.avif$/i.test(base)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        } else if (/^neon-trading-dashboard-.*-v2\.webp$/i.test(base)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      }
     }));
-    
-    // SPA Fallback with no-cache on index.html.
+
+    // SPA Fallback with a short shared-cache window on the static HTML shell.
     // Real client routes get the SPA shell; unknown URLs get a genuine HTTP 404
     // (with X-Robots-Tag noindex) instead of a soft-404 returning 200.
     app.get('*', (req, res) => {
@@ -2266,8 +2354,10 @@ async function startServer() {
         res.status(404).setHeader('Content-Type', 'text/html; charset=utf-8');
         return res.send(NOT_FOUND_HTML);
       }
-      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-      res.sendFile(path.join(distPath, 'index.html'));
+      const isHome = req.path === '/';
+      const htmlPath = isHome && fs.existsSync(homeIndexHtmlPath) ? homeIndexHtmlPath : indexHtmlPath;
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=60');
+      res.sendFile(htmlPath);
     });
   }
 

@@ -68,6 +68,8 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
   const getPostSummary = (p: BlogPost) => (isFa ? p.summary : p.summaryEn || p.summary);
   const getPostCategory = (p: BlogPost) => (isFa ? p.category : p.categoryEn || p.category);
   const getPostTags = (p: BlogPost) => (isFa ? p.tags : p.tagsEn || p.tags);
+  const getAuthorName = (p: BlogPost) => (isFa ? p.author.name : p.author.nameEn || 'Tgex Academy Editorial Team');
+  const getAuthorRole = (p: BlogPost) => (isFa ? p.author.role : p.author.roleEn || 'Tgex Academy Research & Editorial Desk');
 
   const filteredPosts = posts.filter((post) => {
     const title = getPostTitle(post).toLowerCase();
@@ -230,14 +232,14 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                   <div className="flex items-center gap-3">
                     <img
                       src={featuredPost.author.avatar}
-                      alt={featuredPost.author.name}
+                      alt={getAuthorName(featuredPost)}
                       referrerPolicy="no-referrer"
                       loading="lazy"
                       className="w-10 h-10 rounded-xl object-cover border border-white/10"
                     />
                     <div>
-                      <div className="text-xs font-bold text-white">{featuredPost.author.name}</div>
-                      <div className="text-[11px] text-slate-400">{featuredPost.author.role}</div>
+                      <div className="text-xs font-bold text-white">{getAuthorName(featuredPost)}</div>
+                      <div className="text-[11px] text-slate-400">{getAuthorRole(featuredPost)}</div>
                     </div>
                   </div>
 
@@ -347,12 +349,12 @@ export const BlogPage: React.FC<BlogPageProps> = ({ onNavigate, onSelectPost }) 
                     <div className="flex items-center gap-2">
                       <img
                         src={post.author.avatar}
-                        alt={post.author.name}
+                        alt={getAuthorName(post)}
                         referrerPolicy="no-referrer"
                         loading="lazy"
                         className="w-7 h-7 rounded-full object-cover border border-white/10"
                       />
-                      <span className="text-[11px] font-medium text-slate-300">{post.author.name}</span>
+                      <span className="text-[11px] font-medium text-slate-300">{getAuthorName(post)}</span>
                     </div>
 
                     <div className="flex items-center gap-3 text-[11px] font-mono text-slate-400 tabular-nums">

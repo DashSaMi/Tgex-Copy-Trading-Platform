@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { PageId, AuthStateType } from '../../types';
 import { authService } from '../../services/authService';
 import { emailService, isValidEmailAddress, normalizeEmailAddress } from '../../services/emailService';
+import { useLanguage } from '../../context/LanguageContext';
 import { 
   KeyRound, 
   Mail, 
@@ -23,6 +24,10 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
   onNavigate,
   onVerified
 }) => {
+  const { language, dir } = useLanguage();
+  const isFa = language === 'fa';
+  const L = (fa: string, en: string) => (isFa ? fa : en);
+
   const [step, setStep] = useState<ResetStep>('email');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
@@ -44,7 +49,14 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
     setAuthState('loading');
 
     try {
-      const result = await authService.forgotPassword({ email });
+      const normalizedEmail = normalizeEmailAddress(email);
+      if (!isValidEmailAddress(normalizedEmail)) {
+        setAuthState('invalid_credentials');
+        setErrorMessage(L('لطفاً یک آدرس ایمیل معتبر وارد نمایید.', 'Please enter a valid email address.'));
+        return;
+      }
+
+      const result = await authService.forgotPassword({ email: normalizedEmail, language });
       setAuthState(result.state);
 
       if (result.success) {
@@ -60,7 +72,12 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
       }
     } catch (err) {
       setAuthState('server_error');
-      setErrorMessage('ارسال کد بازیابی با خطا مواجه شد. لطفاً بعداً مجدداً امتحان کنید.');
+      setErrorMessage(
+        L(
+          'ارسال کد بازیابی با خطا مواجه شد. لطفاً بعداً مجدداً امتحان کنید.',
+          'Failed to send the reset code. Please try again later.'
+        )
+      );
     }
   };
 
@@ -76,35 +93,57 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
 
     if (!/^\d{6}$/.test(code.trim())) {
       setAuthState('invalid_credentials');
-      setErrorMessage('کد تأیید باید دقیقاً ۶ رقم باشد.');
+      setErrorMessage(L('کد تأیید باید دقیقاً ۶ رقم باشد.', 'The verification code must be exactly 6 digits.'));
       return;
     }
 
     setAuthState('loading');
     try {
-      const res = await emailService.verifyOtp(email, code.trim());
+      const res = await emailService.verifyOtp(email, code.trim(), language);
       if (res.success) {
         setAuthState('success');
-        setSuccessMessage('ایمیل با موفقیت تأیید شد. در حال انتقال به تنظیم کلمه عبور جدید...');
+        setSuccessMessage(
+          L(
+            'ایمیل با موفقیت تأیید شد. در حال انتقال به تنظیم کلمه عبور جدید...',
+            'Email verified. Redirecting to set your new password...'
+          )
+        );
         setTimeout(() => onVerified(email.trim().toLowerCase()), 900);
       } else {
         setAuthState('invalid_credentials');
-        setErrorMessage(res.message || 'کد تأیید وارد شده نادرست یا منقضی شده است.');
+        setErrorMessage(
+          res.message ||
+            L(
+              'کد تأیید وارد شده نادرست یا منقضی شده است.',
+              'The verification code is incorrect or has expired.'
+            )
+        );
       }
     } catch (err) {
       setAuthState('server_error');
-      setErrorMessage('تأیید کد با خطا مواجه شد. لطفاً مجدداً تلاش فرمایید.');
+      setErrorMessage(
+        L(
+          'تأیید کد با خطا مواجه شد. لطفاً مجدداً تلاش فرمایید.',
+          'Failed to verify the code. Please try again.'
+        )
+      );
     }
   };
 
   const promptText = step === 'email'
-    ? 'ایمیل متصل به حساب کاربری آکادمی تیجکس (Tgex Academy) خود را وارد کنید تا کد ۶ رقمی بازیابی برایتان ارسال گردد.'
-    : 'کد ۶ رقمی ارسال‌شده به ایمیل خود را وارد نمایید تا امکان تنظیم کلمه عبور جدید فراهم شود.';
+    ? L(
+        'ایمیل متصل به حساب کاربری آکادمی تیجکس (Tgex Academy) خود را وارد کنید تا کد ۶ رقمی بازیابی برایتان ارسال گردد.',
+        'Enter the email address linked to your Tgex Academy account and we will send you a 6-digit reset code.'
+      )
+    : L(
+        'کد ۶ رقمی ارسال‌شده به ایمیل خود را وارد نمایید تا امکان تنظیم کلمه عبور جدید فراهم شود.',
+        'Enter the 6-digit code sent to your email to continue setting a new password.'
+      );
 
   const handleSubmit = step === 'email' ? handleEmailSubmit : handleVerifySubmit;
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 relative overflow-hidden">
+    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 relative overflow-hidden" dir={dir}>
       {/* Background ambient lighting */}
       <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] bg-blue-600/10 rounded-full blur-[140px] pointer-events-none -z-10"></div>
 
@@ -116,7 +155,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
             {step === 'email' ? <KeyRound className="w-7 h-7" /> : <ShieldCheck className="w-7 h-7" />}
           </div>
           <h1 className="text-2xl font-extrabold text-white">
-            {step === 'email' ? 'بازیابی کلمه عبور' : 'تأیید کد بازیابی'}
+            {step === 'email' ? L('بازیابی کلمه عبور', 'Reset Password') : L('تأیید کد بازیابی', 'Verify Reset Code')}
           </h1>
           <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
             {promptText}
@@ -145,9 +184,9 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
           <form onSubmit={handleSubmit} className="space-y-4">
             
             {step === 'email' ? (
-              <div className="space-y-1.5 text-right">
+              <div className="space-y-1.5 text-start">
                 <label className="text-xs font-semibold text-slate-300 block">
-                  آدرس ایمیل ثبت‌شده
+                  {L('آدرس ایمیل ثبت‌شده', 'Registered Email Address')}
                 </label>
                 <div className="relative">
                   <input
@@ -168,7 +207,10 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
                 </div>
                 {email.trim().toLowerCase().endsWith('.co') && (
                   <p className="text-[10px] text-amber-300 leading-relaxed pt-1">
-                    آیا منظور شما دامنه .com است؟ اگر بله، حرف m را کامل وارد کنید.
+                    {L(
+                      'آیا منظور شما دامنه .com است؟ اگر بله، حرف m را کامل وارد کنید.',
+                      'Did you mean the .com domain? If so, please type the full "m".'
+                    )}
                   </p>
                 )}
               </div>
@@ -186,13 +228,13 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
                     }}
                     className="text-blue-400 hover:text-blue-300 font-semibold whitespace-nowrap"
                   >
-                    تغییر ایمیل
+                    {L('تغییر ایمیل', 'Change email')}
                   </button>
                 </div>
 
-                <div className="space-y-1.5 text-right">
+                <div className="space-y-1.5 text-start">
                   <label className="text-xs font-semibold text-slate-300 block">
-                    کد تأیید ۶ رقمی
+                    {L('کد تأیید ۶ رقمی', '6-Digit Verification Code')}
                   </label>
                   <div className="relative">
                     <input
@@ -211,14 +253,16 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-slate-400">
-                  <span>کد را دریافت نکردید؟</span>
+                  <span>{L('کد را دریافت نکردید؟', "Didn't receive the code?")}</span>
                   <button
                     type="button"
                     disabled={resendIn > 0 || authState === 'loading'}
                     onClick={dispatchOtp}
                     className="text-blue-400 hover:text-blue-300 font-semibold disabled:text-slate-500 disabled:cursor-not-allowed"
                   >
-                    {resendIn > 0 ? `ارسال مجدد در ${resendIn} ثانیه` : 'ارسال مجدد کد'}
+                    {resendIn > 0
+                      ? L(`ارسال مجدد در ${resendIn} ثانیه`, `Resend in ${resendIn}s`)
+                      : L('ارسال مجدد کد', 'Resend code')}
                   </button>
                 </div>
               </>
@@ -232,11 +276,19 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
               {authState === 'loading' ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>{step === 'email' ? 'در حال ارسال کد بازیابی...' : 'در حال تأیید کد...'}</span>
+                  <span>
+                    {step === 'email'
+                      ? L('در حال ارسال کد بازیابی...', 'Sending reset code...')
+                      : L('در حال تأیید کد...', 'Verifying code...')}
+                  </span>
                 </>
               ) : (
                 <>
-                  <span>{step === 'email' ? 'ارسال کد بازیابی رمز عبور' : 'تأیید کد و ادامه'}</span>
+                  <span>
+                    {step === 'email'
+                      ? L('ارسال کد بازیابی رمز عبور', 'Send Password Reset Code')
+                      : L('تأیید کد و ادامه', 'Verify Code & Continue')}
+                  </span>
                   <ArrowLeft className="w-4 h-4" />
                 </>
               )}
@@ -251,7 +303,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
               onClick={() => onNavigate('login')}
               className="text-blue-400 hover:text-blue-300 font-semibold"
             >
-              بازگشت به صفحه ورود
+              {L('بازگشت به صفحه ورود', 'Back to Sign In')}
             </button>
             {step === 'otp' && (
               <button
@@ -260,7 +312,7 @@ export const ForgotPasswordPage: React.FC<ForgotPasswordPageProps> = ({
                 disabled={resendIn > 0 || authState === 'loading'}
                 className="text-slate-500 hover:text-slate-300 text-[11px] disabled:opacity-50"
               >
-                ارسال مجدد کد
+                {L('ارسال مجدد کد', 'Resend code')}
               </button>
             )}
           </div>

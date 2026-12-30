@@ -263,7 +263,7 @@ export const DashboardPreviewMock: React.FC<{ isFa: boolean; dir: 'rtl' | 'ltr' 
                 {L('رتبه', 'Rank')}: <span className="font-mono text-slate-300">—</span>
               </span>
               <span>
-                {L('جایگاه‌ها', 'Slots')}: <span className="font-mono text-slate-300">—/۲۰</span>
+                {L('جایگاه‌ها', 'Slots')}: <span className="font-mono text-slate-300">{L('—/۲۰', '—/20')}</span>
               </span>
             </div>
           </div>

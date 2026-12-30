@@ -92,6 +92,8 @@ export const BlogDetailPage: React.FC<BlogDetailPageProps> = ({ slug, onNavigate
   const getPostCategory = (p: BlogPost) => (isFa ? p.category : p.categoryEn || p.category);
   const getPostTags = (p: BlogPost) => (isFa ? p.tags : p.tagsEn || p.tags);
   const getPostHtml = (p: BlogPost) => (isFa ? p.contentHtml : p.contentHtmlEn || p.contentHtml);
+  const getAuthorName = (p: BlogPost) => (isFa ? p.author.name : p.author.nameEn || 'Tgex Academy Editorial Team');
+  const getAuthorRole = (p: BlogPost) => (isFa ? p.author.role : p.author.roleEn || 'Tgex Academy Research & Editorial Desk');
 
   const handleCopyLink = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -186,14 +188,14 @@ export const BlogDetailPage: React.FC<BlogDetailPageProps> = ({ slug, onNavigate
             <div className="flex items-center gap-3.5">
               <img
                 src={post.author.avatar}
-                alt={post.author.name}
+                alt={getAuthorName(post)}
                 referrerPolicy="no-referrer"
                 loading="lazy"
                 className="w-11 h-11 rounded-xl object-cover border border-white/10"
               />
               <div>
-                <div className="text-sm font-bold text-white">{post.author.name}</div>
-                <div className="text-xs text-slate-400">{post.author.role}</div>
+                <div className="text-sm font-bold text-white">{getAuthorName(post)}</div>
+                <div className="text-xs text-slate-400">{getAuthorRole(post)}</div>
               </div>
             </div>
 

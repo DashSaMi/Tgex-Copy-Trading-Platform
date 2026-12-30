@@ -8,7 +8,7 @@ import {
   WithdrawalRequest,
   UplineUser
 } from '../../types';
-import { dbClient, hasAdminToken } from './dbClient';
+import { dbClient, hasAdminToken, getAuthToken } from './dbClient';
 import { hydrateDocuments, replaceDocuments, getDoc, setDoc, clearSessionsForUser } from './docStore';
 import { notificationService } from '../notificationService';
 import {
@@ -267,10 +267,12 @@ export function hydrateDatabaseFromPublic(payload: {
  * browser-persisted cache so the site remains fully usable.
  */
 export async function hydrateDatabase(): Promise<boolean> {
-  const snap = await dbClient.snapshot();
-  if (snap && Array.isArray(snap.users)) {
-    hydrateDatabaseFromSnapshot(snap);
-    return true;
+  if (getAuthToken()) {
+    const snap = await dbClient.snapshot();
+    if (snap && Array.isArray(snap.users)) {
+      hydrateDatabaseFromSnapshot(snap);
+      return true;
+    }
   }
   // No authenticated snapshot: load public content from SQL when available.
   const pub = await dbClient.publicContent();

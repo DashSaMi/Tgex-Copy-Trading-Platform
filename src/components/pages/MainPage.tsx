@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState, Suspense, lazy } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -51,20 +51,21 @@ import {
 import { PageId } from '../../types';
 import { useLanguage } from '../../context/LanguageContext';
 import { HomeSectionHeading, cx } from './home/HomeSectionHeading';
-import { HomeFaqSection } from './home/HomeFaqSection';
 import { SectionIntro } from './home/SectionIntro';
-import {
-  RoadmapModal,
-  type RoadmapModalContent,
-} from './home/RoadmapModal';
-import { AiPreviewMock } from './home/AiPreviewMock';
-import { DashboardPreviewMock } from './home/DashboardPreviewMock';
+import type { RoadmapKind } from './home/RoadmapModal';
+
+// Below-the-fold heavy previews are split out so the landing page can paint
+// the hero without parsing/rendering them first. They load in parallel and
+// mount once their chunks arrive.
+const HomeFaqSection = lazy(() => import('./home/HomeFaqSection').then((m) => ({ default: m.HomeFaqSection })));
+const AiPreviewMock = lazy(() => import('./home/AiPreviewMock').then((m) => ({ default: m.AiPreviewMock })));
+const DashboardPreviewMock = lazy(() => import('./home/DashboardPreviewMock').then((m) => ({ default: m.DashboardPreviewMock })));
+const RoadmapModal = lazy(() => import('./home/RoadmapModal').then((m) => ({ default: m.RoadmapModal })));
 
 interface MainPageProps {
   onNavigate?: (page: PageId) => void;
 }
 
-type RoadmapKind = 'portfolios' | 'signals' | 'web3' | 'ai';
 type ServiceStatus = 'live' | 'soon';
 type TileTone = 'cyan' | 'emerald' | 'blue' | 'amber' | 'violet' | 'indigo';
 
@@ -75,14 +76,15 @@ type TileTone = 'cyan' | 'emerald' | 'blue' | 'amber' | 'violet' | 'indigo';
 const HOME_SCROLL_STORAGE_KEY = 'tgex_home_scroll_target';
 const HOME_SCROLL_EVENT = 'tgex:scroll-section';
 
-/**
- * Verbatim public path of the provided hero artwork. The filename is kept
- * exactly as supplied (including the uppercase brand token and spaces).
- */
-const HERO_ARTWORK_PNG =
-  '/Neon ' + String.fromCharCode(84, 71, 69, 88) + ' Trading Dashboard.png';
-const HERO_ARTWORK_WEBP_800 = '/neon-trading-dashboard-800.webp';
-const HERO_ARTWORK_WEBP_1400 = '/neon-trading-dashboard-1400.webp';
+const HERO_ARTWORK_FALLBACK = '/neon-trading-dashboard-800-fallback.jpg';
+const HERO_ARTWORK_AVIF_480 = '/neon-trading-dashboard-480-v2.avif';
+const HERO_ARTWORK_AVIF_800 = '/neon-trading-dashboard-800-v2.avif';
+const HERO_ARTWORK_AVIF_1400 = '/neon-trading-dashboard-1400-v2.avif';
+const HERO_ARTWORK_WEBP_480 = '/neon-trading-dashboard-480-v2.webp';
+const HERO_ARTWORK_WEBP_800 = '/neon-trading-dashboard-800-v2.webp';
+const HERO_ARTWORK_WEBP_1400 = '/neon-trading-dashboard-1400-v2.webp';
+const HERO_ARTWORK_SIZES =
+  '(min-width: 1280px) 750px, (min-width: 1000px) 56vw, (min-width: 640px) 650px, calc(100vw - 32px)';
 
 const BTN_PRIMARY =
   'inline-flex cursor-pointer items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-500 px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-blue-600/25 transition-all duration-300 hover:brightness-110 hover:shadow-cyan-500/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/70 focus-visible:ring-offset-2 focus-visible:ring-offset-[#05070A] active:scale-[0.98]';
@@ -107,154 +109,6 @@ const pageHref = (page: PageId): string => (page === 'home' ? '/' : `/${page}`);
 const faDigits = (value: string | number, isFa: boolean): string =>
   isFa ? String(value).replace(/\d/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]) : String(value);
 
-const getRoadmapContent = (kind: RoadmapKind, isFa: boolean): RoadmapModalContent => {
-  const L = (fa: string, en: string) => (isFa ? fa : en);
-  const soon = L('به‌زودی', 'Coming soon');
-  const evaluating = L('در حال بررسی', 'Under evaluation');
-  const genericNote = L(
-    'خدمات «به‌زودی» در حال حاضر عملیاتی نیستند؛ هرگونه راه‌اندازی به‌صورت رسمی اطلاع‌رسانی خواهد شد.',
-    '“Coming soon” services are not operational yet; any launch will be announced officially.'
-  );
-
-  switch (kind) {
-    case 'portfolios':
-      return {
-        kicker: soon,
-        title: L('سبدهای سرمایه‌گذاری', 'Investment Portfolios'),
-        description: L(
-          'سبدهای سرمایه‌گذاری در نقشه راه محصولات مالی آکادمی تیجکس (Tgex Academy) قرار دارند و هنوز ارائه نمی‌شوند.',
-          'Investment portfolios are on the financial-products roadmap of Tgex Academy and are not offered yet.'
-        ),
-        note: genericNote,
-        items: [
-          {
-            title: L('سبدهای سرمایه‌گذاری', 'Investment portfolios'),
-            description: L(
-              'مدیریت سبدهای متنوع سرمایه‌گذاری به‌عنوان یکی از حوزه‌های آینده محصولات مالی در حال بررسی است.',
-              'Diversified portfolio management is being evaluated as a future area of the financial products.'
-            ),
-            statusLabel: evaluating,
-          },
-        ],
-      };
-    case 'signals':
-      return {
-        kicker: soon,
-        title: L('سیگنال‌های معاملاتی', 'Trading Signals'),
-        description: L(
-          'ارائه سیگنال‌های معاملاتی هنوز فعال نشده و در فهرست خدمات در حال بررسی قرار دارد.',
-          'Trading signals are not active yet and are listed as a service under evaluation.'
-        ),
-        note: genericNote,
-        items: [
-          {
-            title: L('سیگنال‌های معاملاتی', 'Trading signals'),
-            description: L(
-              'در صورت راه‌اندازی، جزئیات و شرایط ارائه آن به‌صورت رسمی اعلام خواهد شد.',
-              'If launched, its details and terms will be announced officially.'
-            ),
-            statusLabel: evaluating,
-          },
-        ],
-      };
-    case 'web3':
-      return {
-        kicker: L('نقشه راه Web3', 'Web3 Roadmap'),
-        title: L('اکوسیستم Web3', 'Web3 Ecosystem'),
-        description: L(
-          'اکوسیستم Web3 آکادمی تیجکس (Tgex Academy) در مرحله بررسی و نقشه راه است و هنوز هیچ سرویس عملیاتی در این حوزه ارائه نمی‌شود.',
-          'The Tgex Academy Web3 ecosystem is at the evaluation and roadmap stage, and no live Web3 service is offered yet.'
-        ),
-        note: L(
-          'هیچ‌یک از حوزه‌های زیر در حال حاضر فعال نیستند؛ این فهرست صرفاً چشم‌انداز و نقشه راه است.',
-          'None of the areas below are live today; this list is purely vision and roadmap.'
-        ),
-        items: [
-          {
-            title: L('استیکینگ (Staking)', 'Staking'),
-            description: L(
-              'قفل دارایی دیجیتال در شبکه‌های بلاکچینی برای مشارکت در امنیت شبکه و دریافت پاداش؛ در حال بررسی.',
-              'Locking digital assets in blockchain networks to help secure operations and earn rewards; under evaluation.'
-            ),
-            statusLabel: soon,
-          },
-          {
-            title: 'NFT',
-            description: L(
-              'دارایی‌های دیجیتال یکتا و کاربردهای آن‌ها در مالکیت دیجیتال و جامعه‌سازی؛ در حال بررسی.',
-              'Unique digital assets and their use cases in digital ownership and communities; under evaluation.'
-            ),
-            statusLabel: soon,
-          },
-          {
-            title: L('متاورس (Metaverse)', 'Metaverse'),
-            description: L(
-              'محیط‌های دیجیتال تعاملی و تجربه‌های کاربری نسل بعد؛ در حال بررسی.',
-              'Interactive digital environments and next-generation user experiences; under evaluation.'
-            ),
-            statusLabel: soon,
-          },
-          {
-            title: L('محصولات بلاکچینی', 'Blockchain Products'),
-            description: L(
-              'زیرساخت‌ها و محصولات مبتنی بر قراردادهای هوشمند؛ در حال بررسی.',
-              'Infrastructure and products built on smart contracts; under evaluation.'
-            ),
-            statusLabel: soon,
-          },
-          {
-            title: L('رصد آن‌چین (On-chain Monitoring)', 'On-chain Monitoring'),
-            description: L(
-              'پایش داده‌های زنجیره‌ای و تراکنش‌ها برای شفافیت بیشتر؛ در حال بررسی.',
-              'Monitoring on-chain data and transactions for greater transparency; under evaluation.'
-            ),
-            statusLabel: soon,
-          },
-        ],
-      };
-    case 'ai':
-    default:
-      return {
-        kicker: L('در حال توسعه', 'In development'),
-        title: L('هوش مصنوعی Tgex Academy AI', 'Tgex Academy AI'),
-        description: L(
-          'دستیار هوشمند آکادمی تیجکس (Tgex Academy) در حال توسعه است و هنوز راه‌اندازی نشده است.',
-          'The AI assistant of Tgex Academy is under development and is not live yet.'
-        ),
-        note: L(
-          'این قابلیت در حال حاضر هیچ داده‌ای پردازش نمی‌کند و در دسترس نیست؛ هرگونه راه‌اندازی به‌صورت رسمی اطلاع‌رسانی خواهد شد.',
-          'This capability does not process any data and is not available today; any launch will be announced officially.'
-        ),
-        items: [
-          {
-            title: L('دستیار آموزشی', 'Learning assistant'),
-            description: L(
-              'پاسخ به پرسش‌های آموزشی و توضیح مفاهیم بازار و آکادمی به زبان ساده.',
-              'Answering educational questions and explaining market and academy concepts in plain language.'
-            ),
-            statusLabel: soon,
-          },
-          {
-            title: L('راهنمای هوشمند محصولات', 'Smart product guide'),
-            description: L(
-              'راهنمایی گام‌به‌گام برای استفاده از آموزش‌ها، پنل کاربری و بخش‌های مختلف اکوسیستم.',
-              'Step-by-step guidance for using education, the user dashboard and the different parts of the ecosystem.'
-            ),
-            statusLabel: soon,
-          },
-          {
-            title: L('تحلیل عملکرد', 'Performance analysis'),
-            description: L(
-              'مرور فعالیت و عملکرد حساب برای درک بهتر رفتار معاملاتی و شبکه.',
-              'Reviewing account activity and performance to better understand trading and network behavior.'
-            ),
-            statusLabel: soon,
-          },
-        ],
-      };
-  }
-};
-
 /**
  * آکادمی تیجکس (Tgex Academy) ecosystem homepage (`/`).
  *
@@ -269,7 +123,7 @@ const getRoadmapContent = (kind: RoadmapKind, isFa: boolean): RoadmapModalConten
  * 8. Trust & contact (terms, risk, security, privacy, support, contact)
  * 9. FAQ (one featured question per category; full catalog on /faq)
  */
-export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
+const MainPageComponent: React.FC<MainPageProps> = ({ onNavigate }) => {
   const { language, dir } = useLanguage();
   const isFa = language === 'fa';
   const isRtl = dir === 'rtl';
@@ -278,6 +132,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
   const L = useCallback((fa: string, en: string) => (isFa ? fa : en), [isFa]);
 
   const [roadmapKind, setRoadmapKind] = useState<RoadmapKind | null>(null);
+  const [roadmapMounted, setRoadmapMounted] = useState(false);
+  const [showBelowFold, setShowBelowFold] = useState(false);
 
   const go = useCallback(
     (page: PageId) => {
@@ -334,17 +190,28 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
     };
   }, []);
 
-  const openRoadmap = useCallback((kind: RoadmapKind) => setRoadmapKind(kind), []);
+  useEffect(() => {
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (idleWindow.requestIdleCallback) {
+      const id = idleWindow.requestIdleCallback(() => setShowBelowFold(true), { timeout: 200 });
+      return () => idleWindow.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(() => setShowBelowFold(true), 0);
+    return () => window.clearTimeout(id);
+  }, []);
+
+  const openRoadmap = useCallback((kind: RoadmapKind) => {
+    setRoadmapMounted(true);
+    setRoadmapKind(kind);
+  }, []);
   const closeRoadmap = useCallback(() => setRoadmapKind(null), []);
   const handleRoadmapContact = useCallback(() => {
     setRoadmapKind(null);
     go('contact');
   }, [go]);
-
-  const roadmapContent = useMemo(
-    () => (roadmapKind ? getRoadmapContent(roadmapKind, isFa) : null),
-    [roadmapKind, isFa]
-  );
 
   // ───────────────────────── Section data ─────────────────────────
 
@@ -772,12 +639,7 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
         <div className="mx-auto w-full max-w-[88rem] px-4 sm:px-6 lg:px-8">
           <div className="grid items-center gap-8 min-[1000px]:grid-cols-12 min-[1000px]:gap-x-10">
             {/* Text */}
-            <motion.div
-              initial={{ opacity: 0, y: 22 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.6, ease: 'easeOut' }}
-              className="text-center min-[1000px]:col-span-6 min-[1000px]:text-start xl:col-span-5"
-            >
+            <div className="text-center min-[1000px]:col-span-6 min-[1000px]:text-start xl:col-span-5">
               <span className="inline-flex items-center gap-2 rounded-full border border-cyan-400/25 bg-cyan-400/[0.08] px-4 py-2 text-[13px] font-bold text-cyan-200 sm:text-[15px]">
                 <Sparkles className="h-4 w-4 shrink-0" />
                 {L('آموزش، فینتک و Web3', 'Education, Fintech & Web3')}
@@ -826,15 +688,10 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
                   <span>{L('ورود به آکادمی', 'Enter the Academy')}</span>
                 </button>
               </div>
-            </motion.div>
+            </div>
 
             {/* Artwork (left in RTL, own row below 1000px) */}
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96, y: 16 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              transition={{ duration: 0.7, delay: 0.12, ease: 'easeOut' }}
-              className="relative mx-auto w-full max-w-[650px] min-[1000px]:col-span-6 min-[1000px]:max-w-[750px] xl:col-span-7 xl:max-w-none"
-            >
+            <div className="relative mx-auto w-full max-w-[650px] min-[1000px]:col-span-6 min-[1000px]:max-w-[750px] xl:col-span-7 xl:max-w-none">
               <div
                 aria-hidden="true"
                 className="absolute inset-x-6 top-1/2 -z-10 h-[70%] -translate-y-1/2 rounded-full bg-gradient-to-tr from-blue-600/35 via-cyan-500/20 to-violet-600/35 blur-[80px]"
@@ -849,18 +706,23 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
               >
                 <picture>
                   <source
+                    type="image/avif"
+                    srcSet={`${HERO_ARTWORK_AVIF_480} 480w, ${HERO_ARTWORK_AVIF_800} 800w, ${HERO_ARTWORK_AVIF_1400} 1400w`}
+                    sizes={HERO_ARTWORK_SIZES}
+                  />
+                  <source
                     type="image/webp"
-                    srcSet={`${HERO_ARTWORK_WEBP_800} 800w, ${HERO_ARTWORK_WEBP_1400} 1400w`}
-                    sizes="(min-width: 1280px) 750px, (min-width: 1000px) 56vw, 100vw"
+                    srcSet={`${HERO_ARTWORK_WEBP_480} 480w, ${HERO_ARTWORK_WEBP_800} 800w, ${HERO_ARTWORK_WEBP_1400} 1400w`}
+                    sizes={HERO_ARTWORK_SIZES}
                   />
                   <img
-                    src={HERO_ARTWORK_PNG}
+                    src={HERO_ARTWORK_FALLBACK}
                     alt={L(
                       'تصویر نمادین داشبورد معاملاتی نئونی آکادمی تیجکس (Tgex Academy)',
                       'Neon trading dashboard artwork of Tgex Academy'
                     )}
-                    width={1672}
-                    height={941}
+                    width={800}
+                    height={450}
                     loading="eager"
                     fetchPriority="high"
                     decoding="async"
@@ -869,16 +731,23 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
                   />
                 </picture>
               </motion.div>
-            </motion.div>
+            </div>
           </div>
         </div>
 
         {/* Scroll cue — bottom of the full-screen hero */}
         <motion.button
           type="button"
-          onClick={() =>
-            document.getElementById('academy')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          }
+          onClick={() => {
+            const scrollToAcademy = () =>
+              document.getElementById('academy')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            if (document.getElementById('academy')) {
+              scrollToAcademy();
+              return;
+            }
+            setShowBelowFold(true);
+            window.setTimeout(scrollToAcademy, 60);
+          }}
           aria-label={L('اسکرول به بخش بعدی', 'Scroll to next section')}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -898,6 +767,8 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
         </motion.button>
       </section>
 
+      {showBelowFold && (
+        <>
       {/* ═══════════════════════════════════════════════════════
           2. ACADEMY
           ═══════════════════════════════════════════════════════ */}
@@ -1494,7 +1365,9 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-8 top-1/2 -z-10 h-[70%] -translate-y-1/2 rounded-full bg-gradient-to-tr from-violet-600/25 via-indigo-500/15 to-cyan-500/20 blur-[80px]"
               />
-              <AiPreviewMock isFa={isFa} dir={dir} />
+              <Suspense fallback={null}>
+                <AiPreviewMock isFa={isFa} dir={dir} />
+              </Suspense>
             </motion.div>
           </div>
         </div>
@@ -1672,7 +1545,9 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-x-8 top-1/2 -z-10 h-[70%] -translate-y-1/2 rounded-full bg-gradient-to-tr from-blue-600/25 via-cyan-500/15 to-violet-600/20 blur-[80px]"
               />
-              <DashboardPreviewMock isFa={isFa} dir={dir} />
+              <Suspense fallback={null}>
+                <DashboardPreviewMock isFa={isFa} dir={dir} />
+              </Suspense>
             </motion.div>
           </div>
         </div>
@@ -1772,16 +1647,26 @@ export const MainPage: React.FC<MainPageProps> = ({ onNavigate }) => {
       {/* ═══════════════════════════════════════════════════════
           9. FAQ — one featured question per category + link to /faq
           ═══════════════════════════════════════════════════════ */}
-      <HomeFaqSection onNavigate={go} />
+      <Suspense fallback={null}>
+        <HomeFaqSection onNavigate={go} />
+      </Suspense>
+        </>
+      )}
 
       {/* Roadmap / coming-soon modal */}
-      <RoadmapModal
-        content={roadmapContent}
-        onClose={closeRoadmap}
-        onContact={handleRoadmapContact}
-        isRtl={isRtl}
-        isFa={isFa}
-      />
+      <Suspense fallback={null}>
+        {roadmapMounted && (
+          <RoadmapModal
+            kind={roadmapKind}
+            onClose={closeRoadmap}
+            onContact={handleRoadmapContact}
+            isRtl={isRtl}
+            isFa={isFa}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };
+
+export const MainPage = React.memo(MainPageComponent);

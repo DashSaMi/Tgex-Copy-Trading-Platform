@@ -131,12 +131,13 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
 
       const result = await authService.verifyEmail({
         email: targetEmail,
-        code: codeToVerify
+        code: codeToVerify,
+        language
       });
 
       if (!result.success || !result.user) {
         setIsVerifyingProgress(false);
-        setErrorMessage(!isFa && result.message ? result.message : (result.message || L('کد وارد شده نادرست است یا منقضی شده است.', 'The code is incorrect or has expired.')));
+        setErrorMessage(result.message || L('کد وارد شده نادرست است یا منقضی شده است.', 'The code is incorrect or has expired.'));
         return;
       }
 
@@ -170,9 +171,16 @@ export const VerifyEmailPage: React.FC<VerifyEmailPageProps> = ({
     setResendSuccessMessage(L('در حال ارسال مجدد کد...', 'Resending code...'));
     
     try {
-      const res = await authService.resendVerificationCode(targetEmail);
+      const res = await authService.resendVerificationCode(targetEmail, language);
+      if (!res.success) {
+        setCanResend(true);
+        setResendSuccessMessage('');
+        setErrorMessage(res.message || L('ارسال مجدد کد با خطا مواجه شد.', 'Failed to resend the code.'));
+        return;
+      }
       setResendSuccessMessage(isFa ? res.message : L('کد تأیید مجدداً ارسال شد.', 'Verification code resent successfully.'));
     } catch (err) {
+      setCanResend(true);
       setErrorMessage(L('ارسال مجدد کد با خطا مواجه شد.', 'Failed to resend the code.'));
     }
   };

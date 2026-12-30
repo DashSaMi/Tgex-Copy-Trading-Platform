@@ -9,6 +9,8 @@ export interface RoadmapModalItem {
   statusLabel: string;
 }
 
+export type RoadmapKind = 'portfolios' | 'signals' | 'web3' | 'ai';
+
 export interface RoadmapModalContent {
   kicker: string;
   title: string;
@@ -17,8 +19,156 @@ export interface RoadmapModalContent {
   items: RoadmapModalItem[];
 }
 
+const getRoadmapContent = (kind: RoadmapKind, isFa: boolean): RoadmapModalContent => {
+  const L = (fa: string, en: string) => (isFa ? fa : en);
+  const soon = L('به‌زودی', 'Coming soon');
+  const evaluating = L('در حال بررسی', 'Under evaluation');
+  const genericNote = L(
+    'خدمات «به‌زودی» در حال حاضر عملیاتی نیستند؛ هرگونه راه‌اندازی به‌صورت رسمی اطلاع‌رسانی خواهد شد.',
+    '“Coming soon” services are not operational yet; any launch will be announced officially.'
+  );
+
+  switch (kind) {
+    case 'portfolios':
+      return {
+        kicker: soon,
+        title: L('سبدهای سرمایه‌گذاری', 'Investment Portfolios'),
+        description: L(
+          'سبدهای سرمایه‌گذاری در نقشه راه محصولات مالی آکادمی تیجکس (Tgex Academy) قرار دارند و هنوز ارائه نمی‌شوند.',
+          'Investment portfolios are on the financial-products roadmap of Tgex Academy and are not offered yet.'
+        ),
+        note: genericNote,
+        items: [
+          {
+            title: L('سبدهای سرمایه‌گذاری', 'Investment portfolios'),
+            description: L(
+              'مدیریت سبدهای متنوع سرمایه‌گذاری به‌عنوان یکی از حوزه‌های آینده محصولات مالی در حال بررسی است.',
+              'Diversified portfolio management is being evaluated as a future area of the financial products.'
+            ),
+            statusLabel: evaluating,
+          },
+        ],
+      };
+    case 'signals':
+      return {
+        kicker: soon,
+        title: L('سیگنال‌های معاملاتی', 'Trading Signals'),
+        description: L(
+          'ارائه سیگنال‌های معاملاتی هنوز فعال نشده و در فهرست خدمات در حال بررسی قرار دارد.',
+          'Trading signals are not active yet and are listed as a service under evaluation.'
+        ),
+        note: genericNote,
+        items: [
+          {
+            title: L('سیگنال‌های معاملاتی', 'Trading signals'),
+            description: L(
+              'در صورت راه‌اندازی، جزئیات و شرایط ارائه آن به‌صورت رسمی اعلام خواهد شد.',
+              'If launched, its details and terms will be announced officially.'
+            ),
+            statusLabel: evaluating,
+          },
+        ],
+      };
+    case 'web3':
+      return {
+        kicker: L('نقشه راه Web3', 'Web3 Roadmap'),
+        title: L('اکوسیستم Web3', 'Web3 Ecosystem'),
+        description: L(
+          'اکوسیستم Web3 آکادمی تیجکس (Tgex Academy) در مرحله بررسی و نقشه راه است و هنوز هیچ سرویس عملیاتی در این حوزه ارائه نمی‌شود.',
+          'The Tgex Academy Web3 ecosystem is at the evaluation and roadmap stage, and no live Web3 service is offered yet.'
+        ),
+        note: L(
+          'هیچ‌یک از حوزه‌های زیر در حال حاضر فعال نیستند؛ این فهرست صرفاً چشم‌انداز و نقشه راه است.',
+          'None of the areas below are live today; this list is purely vision and roadmap.'
+        ),
+        items: [
+          {
+            title: L('استیکینگ (Staking)', 'Staking'),
+            description: L(
+              'قفل دارایی دیجیتال در شبکه‌های بلاکچینی برای مشارکت در امنیت شبکه و دریافت پاداش؛ در حال بررسی.',
+              'Locking digital assets in blockchain networks to help secure operations and earn rewards; under evaluation.'
+            ),
+            statusLabel: soon,
+          },
+          {
+            title: 'NFT',
+            description: L(
+              'دارایی‌های دیجیتال یکتا و کاربردهای آن‌ها در مالکیت دیجیتال و جامعه‌سازی؛ در حال بررسی.',
+              'Unique digital assets and their use cases in digital ownership and communities; under evaluation.'
+            ),
+            statusLabel: soon,
+          },
+          {
+            title: L('متاورس (Metaverse)', 'Metaverse'),
+            description: L(
+              'محیط‌های دیجیتال تعاملی و تجربه‌های کاربری نسل بعد؛ در حال بررسی.',
+              'Interactive digital environments and next-generation user experiences; under evaluation.'
+            ),
+            statusLabel: soon,
+          },
+          {
+            title: L('محصولات بلاکچینی', 'Blockchain Products'),
+            description: L(
+              'زیرساخت‌ها و محصولات مبتنی بر قراردادهای هوشمند؛ در حال بررسی.',
+              'Infrastructure and products built on smart contracts; under evaluation.'
+            ),
+            statusLabel: soon,
+          },
+          {
+            title: L('رصد آن‌چین (On-chain Monitoring)', 'On-chain Monitoring'),
+            description: L(
+              'پایش داده‌های زنجیره‌ای و تراکنش‌ها برای شفافیت بیشتر؛ در حال بررسی.',
+              'Monitoring on-chain data and transactions for greater transparency; under evaluation.'
+            ),
+            statusLabel: soon,
+          },
+        ],
+      };
+    case 'ai':
+    default:
+      return {
+        kicker: L('در حال توسعه', 'In development'),
+        title: L('هوش مصنوعی Tgex Academy AI', 'Tgex Academy AI'),
+        description: L(
+          'دستیار هوشمند آکادمی تیجکس (Tgex Academy) در حال توسعه است و هنوز راه‌اندازی نشده است.',
+          'The AI assistant of Tgex Academy is under development and is not live yet.'
+        ),
+        note: L(
+          'این قابلیت در حال حاضر هیچ داده‌ای پردازش نمی‌کند و در دسترس نیست؛ هرگونه راه‌اندازی به‌صورت رسمی اطلاع‌رسانی خواهد شد.',
+          'This capability does not process any data and is not available today; any launch will be announced officially.'
+        ),
+        items: [
+          {
+            title: L('دستیار آموزشی', 'Learning assistant'),
+            description: L(
+              'پاسخ به پرسش‌های آموزشی و توضیح مفاهیم بازار و آکادمی به زبان ساده.',
+              'Answering educational questions and explaining market and academy concepts in plain language.'
+            ),
+            statusLabel: soon,
+          },
+          {
+            title: L('راهنمای هوشمند محصولات', 'Smart product guide'),
+            description: L(
+              'راهنمایی گام‌به‌گام برای استفاده از آموزش‌ها، پنل کاربری و بخش‌های مختلف اکوسیستم.',
+              'Step-by-step guidance for using education, the user dashboard and the different parts of the ecosystem.'
+            ),
+            statusLabel: soon,
+          },
+          {
+            title: L('تحلیل عملکرد', 'Performance analysis'),
+            description: L(
+              'مرور فعالیت و عملکرد حساب برای درک بهتر رفتار معاملاتی و شبکه.',
+              'Reviewing account activity and performance to better understand trading and network behavior.'
+            ),
+            statusLabel: soon,
+          },
+        ],
+      };
+  }
+};
+
 interface RoadmapModalProps {
-  content: RoadmapModalContent | null;
+  kind: RoadmapKind | null;
   onClose: () => void;
   onContact: () => void;
   isRtl: boolean;
@@ -32,12 +182,13 @@ interface RoadmapModalProps {
  * feature is live.
  */
 export const RoadmapModal: React.FC<RoadmapModalProps> = ({
-  content,
+  kind,
   onClose,
   onContact,
   isRtl,
   isFa,
 }) => {
+  const content = kind ? getRoadmapContent(kind, isFa) : null;
   const isOpen = Boolean(content);
 
   useEffect(() => {
