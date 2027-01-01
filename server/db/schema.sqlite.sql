@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS users (
   -- ISO-week key of the last weekly sync and the delta since that sync.
   callex_week_key               TEXT,
   callex_weekly_profit_usdt     REAL NOT NULL DEFAULT 0,
+  -- Cumulative weekly profit (week 1 + week 2 + ...), updated by admin Callex sync only.
+  callex_weekly_total_profit_usdt REAL NOT NULL DEFAULT 0,
   -- Callex sync boundary classification: 'ok' | 'initial' | 'carryover' | 'gap_review'.
   -- 'gap_review' means the observed cumulative delta spanned an unknown number of
   -- calendar months, so it was NOT silently attributed to the current month.

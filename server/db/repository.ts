@@ -10,6 +10,7 @@ import {
   computeUserNetwork,
   computeSystemCommissions,
   computePeriodProfit,
+  computeCumulativeWeeklyProfit,
   buildAuthoritativeEngineConfig,
   settlementPeriodKey,
   settlementWeekKey,
@@ -105,6 +106,7 @@ function rowToUser(row: any): DbUser {
     callexLastPeriodKey: row.callex_last_period_key || null,
     callexWeekKey: row.callex_week_key || null,
     callexWeeklyProfitUsdt: row.callex_weekly_profit_usdt ?? 0,
+    callexWeeklyTotalProfitUsdt: row.callex_weekly_total_profit_usdt ?? 0,
     callexSyncStatus: row.callex_sync_status || null,
     callexPendingReviewProfitUsdt: row.callex_pending_review_profit_usdt ?? 0,
     registrationDate: row.registration_date || '',
@@ -517,6 +519,7 @@ export function upsertUser(
     callex_last_period_key: serverField('callexLastPeriodKey', null) ?? null,
     callex_week_key: serverField('callexWeekKey', null) ?? null,
     callex_weekly_profit_usdt: serverField('callexWeeklyProfitUsdt', 0),
+    callex_weekly_total_profit_usdt: serverField('callexWeeklyTotalProfitUsdt', 0),
     callex_sync_status: serverField('callexSyncStatus', null) ?? null,
     callex_pending_review_profit_usdt: serverField('callexPendingReviewProfitUsdt', 0),
     registration_date: user.registrationDate || existing?.registrationDate || new Date().toISOString(),
@@ -531,7 +534,7 @@ export function upsertUser(
       profit_usdt, total_earnings_usdt, current_month_earnings_usdt, token_balance, wallet_address, two_factor_enabled,
       callex_deposits_usdt, callex_copy_profit_usdt, callex_total_balance_usdt, callex_synced_at, callex_registered,
       callex_cumulative_profit_usdt, callex_week_profit_usdt, callex_prev_cumulative_usdt, callex_last_period_key,
-      callex_week_key, callex_weekly_profit_usdt,
+      callex_week_key, callex_weekly_profit_usdt, callex_weekly_total_profit_usdt,
       callex_sync_status, callex_pending_review_profit_usdt,
       registration_date, last_login)
     VALUES (@id, @full_name, @username, @email, @phone, @country, @role, @is_verified, @referral_code,
@@ -541,7 +544,7 @@ export function upsertUser(
       @profit_usdt, @total_earnings_usdt, @current_month_earnings_usdt, @token_balance, @wallet_address, @two_factor_enabled,
       @callex_deposits_usdt, @callex_copy_profit_usdt, @callex_total_balance_usdt, @callex_synced_at, @callex_registered,
       @callex_cumulative_profit_usdt, @callex_week_profit_usdt, @callex_prev_cumulative_usdt, @callex_last_period_key,
-      @callex_week_key, @callex_weekly_profit_usdt,
+      @callex_week_key, @callex_weekly_profit_usdt, @callex_weekly_total_profit_usdt,
       @callex_sync_status, @callex_pending_review_profit_usdt,
       @registration_date, @last_login)
     ON CONFLICT(id) DO UPDATE SET
@@ -565,6 +568,7 @@ export function upsertUser(
       callex_cumulative_profit_usdt=excluded.callex_cumulative_profit_usdt, callex_week_profit_usdt=excluded.callex_week_profit_usdt,
       callex_prev_cumulative_usdt=excluded.callex_prev_cumulative_usdt, callex_last_period_key=excluded.callex_last_period_key,
       callex_week_key=excluded.callex_week_key, callex_weekly_profit_usdt=excluded.callex_weekly_profit_usdt,
+      callex_weekly_total_profit_usdt=excluded.callex_weekly_total_profit_usdt,
       callex_sync_status=excluded.callex_sync_status, callex_pending_review_profit_usdt=excluded.callex_pending_review_profit_usdt,
       registration_date=excluded.registration_date, last_login=excluded.last_login, updated_at=datetime('now')`
   ).run(values);
@@ -1707,6 +1711,14 @@ export function applyCallexSummary(
     user.callexWeekKey,
     weekKey
   );
+  const sameWeek = !!user.callexWeekKey && user.callexWeekKey === weekKey;
+  const previousWeeklyProfit = sameWeek ? (user.callexWeeklyProfitUsdt ?? 0) : 0;
+  const weeklyTotalProfit = computeCumulativeWeeklyProfit(
+    user.callexWeeklyTotalProfitUsdt ?? 0,
+    previousWeeklyProfit,
+    computedWeekly.periodProfit,
+    sameWeek
+  );
 
   let periodProfit: number;
   let pendingReview = round2(user.callexPendingReviewProfitUsdt || 0);
@@ -1733,13 +1745,13 @@ export function applyCallexSummary(
     `UPDATE users SET account_mode='live', volume_usdt=?, profit_usdt=?, callex_deposits_usdt=?,
       callex_copy_profit_usdt=?, callex_total_balance_usdt=?, callex_synced_at=?, callex_registered=?,
       callex_cumulative_profit_usdt=?, callex_week_profit_usdt=?, callex_prev_cumulative_usdt=?, callex_last_period_key=?,
-      callex_week_key=?, callex_weekly_profit_usdt=?,
+      callex_week_key=?, callex_weekly_profit_usdt=?, callex_weekly_total_profit_usdt=?,
       callex_sync_status=?, callex_pending_review_profit_usdt=?,
       updated_at=datetime('now')
      WHERE id=?`
   ).run(deposits, periodProfit, deposits, computed.cumulative, totalBalance, syncedAt, summary.registered ? 1 : 0,
     computed.cumulative, periodProfit, prevCumulative, periodKey,
-    weekKey, computedWeekly.periodProfit,
+    weekKey, computedWeekly.periodProfit, weeklyTotalProfit,
     syncStatus, pendingReview, user.id);
 
   db.prepare(
@@ -1748,6 +1760,48 @@ export function applyCallexSummary(
   ).run(email.toLowerCase(), summary.registered ? 1 : 0, deposits, computed.cumulative, totalBalance, periodKey, syncStatus);
 
   recalculateAllNetworkEarnings(periodKey);
+  return getUserById(email);
+}
+
+/**
+ * Live account snapshot sync (dashboard visit / login / register).
+ * Updates only deposit, total account balance, registration status and sync
+ * timestamp. Copy-trading profit, weekly/monthly profit and commissions are
+ * intentionally left untouched — those are refreshed exclusively by the
+ * admin «همگام‌سازی کلکس» weekly sync.
+ */
+export function applyCallexLiveSnapshot(
+  email: string,
+  summary: { total_deposits: number; total_balance?: number; registered?: boolean; syncedAt?: string }
+): DbUser | null {
+  const db = getDb();
+  const user = getUserById(email);
+  if (!user) return null;
+  if (user.accountMode === 'test') return user;
+  if (summary.registered === false) return user;
+
+  if (summary.syncedAt && user.callexSyncedAt) {
+    const incomingMs = Date.parse(summary.syncedAt);
+    const existingMs = Date.parse(user.callexSyncedAt);
+    if (Number.isFinite(incomingMs) && Number.isFinite(existingMs) && incomingMs < existingMs) {
+      return user;
+    }
+  }
+
+  const deposits = round2(Math.max(0, Number(summary.total_deposits) || 0));
+  const storedCopyProfit = user.callexCumulativeProfitUsdt ?? user.callexCopyProfitUsdt ?? 0;
+  const totalBalance = summary.total_balance !== undefined
+    ? round2(Number(summary.total_balance) || 0)
+    : round2(deposits + storedCopyProfit);
+  const syncedAt = summary.syncedAt || new Date().toISOString();
+
+  db.prepare(
+    `UPDATE users SET account_mode='live', volume_usdt=?, callex_deposits_usdt=?,
+      callex_total_balance_usdt=?, callex_synced_at=?, callex_registered=?,
+      updated_at=datetime('now')
+     WHERE id=?`
+  ).run(deposits, deposits, totalBalance, syncedAt, summary.registered ? 1 : 0, user.id);
+
   return getUserById(email);
 }
 

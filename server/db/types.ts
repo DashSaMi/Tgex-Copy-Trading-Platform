@@ -67,6 +67,8 @@ export interface DbUser {
   callexWeekKey?: string | null;
   /** This week's Callex profit delta (cumulative now − cumulative at last weekly sync). */
   callexWeeklyProfitUsdt?: number;
+  /** Cumulative weekly Callex profit (week 1 + week 2 + ...), admin-sync only. */
+  callexWeeklyTotalProfitUsdt?: number;
   /** Callex sync boundary classification: 'ok' | 'initial' | 'carryover' | 'gap_review'. */
   callexSyncStatus?: string | null;
   /** Cumulative delta held out of the period on a 'gap_review' boundary (admin review). */

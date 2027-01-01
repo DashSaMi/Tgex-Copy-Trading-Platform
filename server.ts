@@ -16,6 +16,7 @@ import {
   getRankApprovalRecords,
   recordRankApproval,
   applyCallexSummary,
+  applyCallexLiveSnapshot,
   recalculateAllNetworkEarnings,
   verifyAdminAccountPassword,
   listAdminAccounts,
@@ -1311,9 +1312,11 @@ async function startServer() {
     });
   });
 
-  // Single user Callex summary lookup
+  // Single user Callex summary lookup.
+  // Default mode is LIVE: updates only deposit/account balance/registration info.
+  // mode='weekly' requires admin auth and performs the full profit/weekly sync.
   app.post('/api/exchange/user-summary', async (req, res) => {
-    const { email } = req.body || {};
+    const { email, mode } = req.body || {};
     if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
       return res.status(400).json({
         success: false,
@@ -1323,23 +1326,38 @@ async function startServer() {
       });
     }
 
+    const syncMode: 'live' | 'weekly' = mode === 'weekly' ? 'weekly' : 'live';
+    if (syncMode === 'weekly' && !verifyAdminRequest(req)) {
+      return res.status(401).json({ success: false, message: 'احراز هویت مدیریت نامعتبر است.' });
+    }
+
     const cleanEmail = email.trim().toLowerCase();
     const summary = await fetchCallexUserSummary(cleanEmail);
     const syncedAt = new Date().toISOString();
     lastCallexSyncAt = syncedAt;
     lastCallexSyncCount += 1;
 
-    // Persist the authoritative Callex values to SQL (and recalculate the ledger)
-    // so a member's dashboard sync survives reloads and reaches the admin panel.
+    // Persist the authoritative Callex values to SQL. Live visits only refresh
+    // deposits/account balance; only the admin weekly sync updates copy-trading
+    // profit, weekly profit and the commission ledger.
     if (summary.registered) {
       try {
-        applyCallexSummary(cleanEmail, {
-          total_deposits: summary.total_deposits,
-          total_copytrade_profit: summary.total_copytrade_profit,
-          total_balance: summary.total_balance,
-          registered: summary.registered,
-          syncedAt
-        });
+        if (syncMode === 'weekly') {
+          applyCallexSummary(cleanEmail, {
+            total_deposits: summary.total_deposits,
+            total_copytrade_profit: summary.total_copytrade_profit,
+            total_balance: summary.total_balance,
+            registered: summary.registered,
+            syncedAt
+          });
+        } else {
+          applyCallexLiveSnapshot(cleanEmail, {
+            total_deposits: summary.total_deposits,
+            total_balance: summary.total_balance,
+            registered: summary.registered,
+            syncedAt
+          });
+        }
       } catch (e) {
         console.warn('[exchange/user-summary] persist failed:', e);
       }
@@ -1348,7 +1366,7 @@ async function startServer() {
     pushCallexEvent(
       'POST /api/exchange/user-summary',
       summary.registered
-        ? `Synced ${cleanEmail} ($${summary.total_balance.toLocaleString()})`
+        ? `${syncMode === 'weekly' ? 'Weekly' : 'Live'} synced ${cleanEmail} ($${summary.total_balance.toLocaleString()})`
         : `Checked ${cleanEmail} (Not registered / $0.00)`,
       summary.configured ? 'success' : 'warning'
     );
@@ -1357,6 +1375,7 @@ async function startServer() {
       success: true,
       configured: summary.configured,
       registered: summary.registered,
+      mode: syncMode,
       syncedAt,
       data: {
         email: summary.email,

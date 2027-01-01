@@ -92,6 +92,7 @@ function ensureMysqlColumns(db: SqlDatabase): void {
         ['callex_last_period_key', 'VARCHAR(16) DEFAULT NULL'],
         ['callex_week_key', 'VARCHAR(16) DEFAULT NULL'],
         ['callex_weekly_profit_usdt', 'DECIMAL(14,2) NOT NULL DEFAULT 0.00'],
+        ['callex_weekly_total_profit_usdt', 'DECIMAL(14,2) NOT NULL DEFAULT 0.00'],
         ['callex_sync_status', 'VARCHAR(24) DEFAULT NULL'],
         ['callex_pending_review_profit_usdt', 'DECIMAL(14,2) NOT NULL DEFAULT 0.00'],
         ['global_position', 'VARCHAR(8) DEFAULT NULL'],
@@ -156,6 +157,16 @@ function ensureMysqlColumns(db: SqlDatabase): void {
         db.exec(`ALTER TABLE ${group.table} ADD COLUMN ${name} ${def}`);
       }
     }
+  }
+  // Existing members predate the cumulative weekly column: seed it from their
+  // already-synced cumulative copy-trading profit so prior weeks are preserved.
+  try {
+    db.exec(
+      'UPDATE users SET callex_weekly_total_profit_usdt = callex_copy_profit_usdt ' +
+      'WHERE callex_weekly_total_profit_usdt = 0 AND callex_copy_profit_usdt > 0'
+    );
+  } catch {
+    // Column/table may not exist on a fresh or partial schema.
   }
 }
 
@@ -259,6 +270,7 @@ function ensureNewColumns(db: SqlDatabase): void {
       ['callex_last_period_key', 'TEXT'],
       ['callex_week_key', 'TEXT'],
       ['callex_weekly_profit_usdt', 'REAL NOT NULL DEFAULT 0'],
+      ['callex_weekly_total_profit_usdt', 'REAL NOT NULL DEFAULT 0'],
       ['callex_sync_status', 'TEXT'],
       ['callex_pending_review_profit_usdt', 'REAL NOT NULL DEFAULT 0'],
       ['global_position', 'TEXT'],
@@ -272,6 +284,16 @@ function ensureNewColumns(db: SqlDatabase): void {
       if (!existing.has(name)) {
         db.exec(`ALTER TABLE users ADD COLUMN ${name} ${def}`);
       }
+    }
+    // Existing members predate the cumulative weekly column: seed it from their
+    // already-synced cumulative copy-trading profit so prior weeks are preserved.
+    try {
+      db.prepare(
+        'UPDATE users SET callex_weekly_total_profit_usdt = callex_copy_profit_usdt ' +
+        'WHERE callex_weekly_total_profit_usdt = 0 AND callex_copy_profit_usdt > 0'
+      ).run();
+    } catch {
+      // Column/table may not exist on a fresh or partial schema.
     }
   } catch {
     // Fresh database: schema exec already created the table with all columns.

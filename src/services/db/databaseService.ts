@@ -31,6 +31,7 @@ import {
   settlementPeriodKey,
   settlementWeekKey,
   classifyPeriodBoundary,
+  computeCumulativeWeeklyProfit,
   resolvePlacementParent,
   getPlacementChildren,
   capOverridesByManagementApproval,
@@ -371,6 +372,7 @@ export interface DbUserEntity {
   callexLastPeriodKey?: string | null; // ISO week key of the last applied refresh
   callexWeekKey?: string | null;       // ISO-week key (YYYY-Www) of the last WEEKLY Callex sync
   callexWeeklyProfitUsdt?: number;     // This week's profit delta (cumulative now - cumulative at last weekly sync)
+  callexWeeklyTotalProfitUsdt?: number; // Cumulative weekly profit (week 1 + week 2 + ...)
   callexSyncStatus?: string | null;    // boundary classification: ok|initial|carryover|gap_review
   callexPendingReviewProfitUsdt?: number; // delta held out of the period on gap_review
 }
@@ -1945,6 +1947,7 @@ class DatabaseService {
         callexWeekProfitUsdt: u.callexWeekProfitUsdt ?? u.profitUsdt ?? 0,
         callexWeekKey: u.callexWeekKey ?? null,
         callexWeeklyProfitUsdt: u.callexWeeklyProfitUsdt ?? 0,
+        callexWeeklyTotalProfitUsdt: u.callexWeeklyTotalProfitUsdt ?? 0,
         callexTotalBalanceUsdt: u.callexTotalBalanceUsdt ?? ((u.volumeUsdt || 0) + (u.profitUsdt || 0)),
         callexSyncedAt: u.callexSyncedAt,
         callexRegistered: u.callexRegistered,
@@ -2030,6 +2033,14 @@ class DatabaseService {
       users[idx].callexWeekKey,
       weekKey
     );
+    const sameWeek = !!users[idx].callexWeekKey && users[idx].callexWeekKey === weekKey;
+    const previousWeeklyProfit = sameWeek ? (users[idx].callexWeeklyProfitUsdt ?? 0) : 0;
+    const weeklyTotalProfit = computeCumulativeWeeklyProfit(
+      users[idx].callexWeeklyTotalProfitUsdt ?? users[idx].callexCopyProfitUsdt ?? 0,
+      previousWeeklyProfit,
+      weeklyProfit,
+      sameWeek
+    );
 
     users[idx] = {
       ...users[idx],
@@ -2042,6 +2053,7 @@ class DatabaseService {
       callexWeekProfitUsdt: periodProfit,
       callexWeekKey: weekKey,
       callexWeeklyProfitUsdt: weeklyProfit,
+      callexWeeklyTotalProfitUsdt: weeklyTotalProfit,
       callexPrevCumulativeUsdt: prevCumulative,
       callexLastPeriodKey: periodKey,
       callexSyncStatus: syncStatus,
@@ -2054,6 +2066,59 @@ class DatabaseService {
     this.saveUsers(users);
     this.recalculateAllNetworkEarnings();
     this.syncServerRecalculate();
+    return this.getUserByEmail(cleanEmail) || users[idx];
+  }
+
+  /**
+   * Live account snapshot sync (dashboard visit / login / register).
+   * Mirrors the server: updates deposits, total Callex balance, registration
+   * status and sync timestamp only. Copy-trading profit, weekly profit and
+   * commissions are refreshed exclusively by the admin weekly Callex sync.
+   */
+  applyCallexLiveSnapshot(
+    email: string,
+    summary: {
+      total_deposits: number;
+      total_balance?: number;
+      registered?: boolean;
+      syncedAt?: string;
+    }
+  ): DbUserEntity | null {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) return null;
+
+    const users = this.getUsers();
+    const idx = users.findIndex(u => u.email.toLowerCase() === cleanEmail);
+    if (idx === -1) return null;
+    if (users[idx].accountMode === 'test') return users[idx];
+    if (summary.registered === false) return users[idx];
+
+    if (summary.syncedAt && users[idx].callexSyncedAt) {
+      const incomingMs = Date.parse(summary.syncedAt);
+      const existingMs = Date.parse(users[idx].callexSyncedAt);
+      if (Number.isFinite(incomingMs) && Number.isFinite(existingMs) && incomingMs < existingMs) {
+        return users[idx];
+      }
+    }
+
+    const deposits = Math.round((Number(summary.total_deposits) || 0) * 100) / 100;
+    const storedCopyProfit = users[idx].callexCumulativeProfitUsdt ?? users[idx].callexCopyProfitUsdt ?? 0;
+    const totalBalance =
+      summary.total_balance !== undefined
+        ? Math.round((Number(summary.total_balance) || 0) * 100) / 100
+        : Math.round((deposits + storedCopyProfit) * 100) / 100;
+
+    users[idx] = {
+      ...users[idx],
+      accountMode: 'live',
+      volumeUsdt: deposits,
+      callexDepositsUsdt: deposits,
+      callexTotalBalanceUsdt: totalBalance,
+      callexSyncedAt: summary.syncedAt || new Date().toISOString(),
+      callexRegistered: summary.registered ?? true
+    };
+
+    this.saveUsers(users, false);
     return this.getUserByEmail(cleanEmail) || users[idx];
   }
 
@@ -2128,6 +2193,14 @@ class DatabaseService {
         users[idx].callexWeekKey,
         weekKey
       );
+      const sameWeek = !!users[idx].callexWeekKey && users[idx].callexWeekKey === weekKey;
+      const previousWeeklyProfit = sameWeek ? (users[idx].callexWeeklyProfitUsdt ?? 0) : 0;
+      const weeklyTotalProfit = computeCumulativeWeeklyProfit(
+        users[idx].callexWeeklyTotalProfitUsdt ?? users[idx].callexCopyProfitUsdt ?? 0,
+        previousWeeklyProfit,
+        weeklyProfit,
+        sameWeek
+      );
 
       users[idx] = {
         ...users[idx],
@@ -2140,6 +2213,7 @@ class DatabaseService {
         callexWeekProfitUsdt: periodProfit,
         callexWeekKey: weekKey,
         callexWeeklyProfitUsdt: weeklyProfit,
+        callexWeeklyTotalProfitUsdt: weeklyTotalProfit,
         callexPrevCumulativeUsdt: prevCumulative,
         callexLastPeriodKey: periodKey,
         callexSyncStatus: syncStatus,

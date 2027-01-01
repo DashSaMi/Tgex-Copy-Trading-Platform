@@ -119,7 +119,7 @@ export const AdminApiPage: React.FC<{ onNavigate?: (page: PageId) => void }> = (
         const applied = Number((res as any).applied ?? res.results.filter(r => r.registered).length);
         const registeredCount = res.results.filter(r => r.registered).length;
         await loadGatewayStatus();
-        showToast(`بروزرسانی سود ماهانه انجام شد: ${applied} کاربر به‌روزرسانی شد و کمیسیون‌ها بازمحاسبه گردید (${registeredCount} حساب فعال در کلکس).`);
+        showToast(`بروزرسانی سود کپی‌ترید و سود هفتگی انجام شد: ${applied} کاربر به‌روزرسانی شد و کمیسیون‌ها بازمحاسبه گردید (${registeredCount} حساب فعال در کلکس).`);
       } else {
         showToast(res.message || 'خطا در همگام‌سازی با کلکس.');
       }

@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS users (
   -- Weekly Callex "سود هفته" tracking (independent of the monthly commission basis).
   callex_week_key               VARCHAR(16)   DEFAULT NULL,
   callex_weekly_profit_usdt     DECIMAL(14,2) NOT NULL DEFAULT 0.00,
+  -- Cumulative weekly profit (week 1 + week 2 + ...), updated by admin Callex sync only.
+  callex_weekly_total_profit_usdt DECIMAL(14,2) NOT NULL DEFAULT 0.00,
   -- Callex sync boundary classification: 'ok' | 'initial' | 'carryover' | 'gap_review'.
   callex_sync_status            VARCHAR(24)   DEFAULT NULL,
   -- Cumulative delta held out of the current settlement period on a 'gap_review'.

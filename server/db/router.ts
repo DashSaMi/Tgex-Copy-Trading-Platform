@@ -644,6 +644,34 @@ export function createDbRouter(options: DbRouterOptions = {}): Router {
         safe.userId.toLowerCase() === actor.user.id.toLowerCase() ||
         (!!safe.userEmail && safe.userEmail.toLowerCase() === actor.user.email.toLowerCase());
       if (!owns) return forbidden(res, 'NOT_AUTHORIZED', 'Cannot submit a withdrawal for another user');
+
+      // Members may only create new requests; existing records (including
+      // approved/pending ones) cannot be overwritten via a replayed id.
+      if (listWithdrawals().some(w => w.id === safe.id)) {
+        return res.status(409).json({
+          success: false,
+          code: 'WITHDRAWAL_ALREADY_EXISTS',
+          message: 'A withdrawal request with this id already exists.'
+        });
+      }
+
+      // Withdrawals are limited to withdrawable commission / network-building
+      // earnings (total_earnings_usdt), minus pending/approved requests.
+      // Callex deposits and copy-trading profit are never withdrawable here.
+      const lockedCommission = getWithdrawalsForUser(actor.user.id, actor.user.email)
+        .filter(w => w.id !== safe.id && (w.status === 'pending' || w.status === 'approved'))
+        .reduce((acc, w) => acc + (Number(w.amountUsdt) || 0), 0);
+      const availableCommission = Math.max(
+        0,
+        Math.round(((actor.user.totalEarningsUsdt || 0) - lockedCommission) * 100) / 100
+      );
+      if (safe.amountUsdt > availableCommission) {
+        return res.status(400).json({
+          success: false,
+          code: 'INSUFFICIENT_WITHDRAWABLE_BALANCE',
+          message: `Requested amount ($${safe.amountUsdt.toFixed(2)}) exceeds available commission balance ($${availableCommission.toFixed(2)}). Only commission and network-building earnings are withdrawable.`
+        });
+      }
     }
     return res.json({ success: true, data: upsertWithdrawal(safe) });
   });

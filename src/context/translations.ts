@@ -565,7 +565,9 @@ export const translations: {
 
     // Dashboard Withdrawals Tab
     'dash.withdraw.title': 'مدیریت واریز و برداشت (USDT)',
-    'dash.withdraw.balance_label': 'موجودی قابل برداشت:',
+    'dash.withdraw.balance_label': 'موجودی قابل برداشت (کمیسیون):',
+    'dash.withdraw.commission_only_title': 'فقط درآمد کمیسیون و شبکه‌سازی قابل برداشت است',
+    'dash.withdraw.commission_only_desc': 'تنها موجودی قابل برداشت بالا (کمیسیون و پورسانت شبکه‌سازی) قابل برداشت است. مبلغ واریز اولیه و سود کپی‌ترید شما در کلکس (موجودی کلکس) از این وب‌سایت قابل برداشت نیست.',
     'dash.withdraw.pending_label': 'در انتظار تسویه:',
     'dash.withdraw.address_title': 'تنظیم آدرس ولت مقصد (USDT - TRC20)',
     'dash.withdraw.address_desc': 'کمیسیون‌ها به صورت خودکار یا دستی به این آدرس واریز می‌گردند.',
@@ -1054,7 +1056,9 @@ export const translations: {
 
     // Dashboard Withdrawals Tab
     'dash.withdraw.title': 'Manage Deposits & Withdrawals (USDT)',
-    'dash.withdraw.balance_label': 'Available for Withdrawal:',
+    'dash.withdraw.balance_label': 'Available for Withdrawal (Commission):',
+    'dash.withdraw.commission_only_title': 'Only commission and network-building earnings are withdrawable',
+    'dash.withdraw.commission_only_desc': 'Only the available commission balance above can be withdrawn. Your initial deposit and copy-trading profit held at Callex (Callex Balance) cannot be withdrawn from this website.',
     'dash.withdraw.pending_label': 'Pending Settlement:',
     'dash.withdraw.address_title': 'Destination Wallet Setup (USDT - TRC20)',
     'dash.withdraw.address_desc': 'Commissions are deposited to this address automatically or manually.',

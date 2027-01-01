@@ -456,7 +456,10 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
     }
     setSyncingUserId(u.id);
     try {
-      const res = await callexService.fetchUserSummary(u.email);
+      const adminToken = adminAuthService.getSession()?.token || '';
+      // Admin sync performs the full weekly profit update (not the live
+      // deposit-only snapshot used by member visits).
+      const res = await callexService.fetchUserSummary(u.email, { mode: 'weekly', adminToken });
       if (res.success && res.data) {
         // The server endpoint persists the Callex values to SQL; re-hydrate the
         // admin snapshot so the table shows the authoritative row.
@@ -464,7 +467,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
         await loadUsers();
         showToast(
           res.registered
-            ? `موجودی کلکس ${u.fullName} به‌روزرسانی شد: $${res.data.total_balance.toFixed(2)}`
+            ? `موجودی و سود هفتگی کلکس ${u.fullName} به‌روزرسانی شد: $${res.data.total_balance.toFixed(2)}`
             : `ایمیل ${u.email} در کلکس ثبت نشده است ($0.00)`
         );
       } else {
@@ -521,7 +524,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
   };
 
   const exportCSV = () => {
-    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Account Mode', 'Callex Deposits', 'Weekly Profit', 'Monthly Profit', 'Copy-Trade Profit (Cumulative)', 'Callex Balance', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Global Position', 'Level', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
+    const headers = ['User ID', 'Full Name', 'Username', 'Email', 'Account Mode', 'Callex Deposits', 'Weekly Profit', 'Cumulative Weekly Profit', 'Monthly Profit', 'Copy-Trade Profit (Cumulative)', 'Callex Balance', 'Phone', 'Registration Date', 'Sponsor', 'Placement', 'Rank', 'Global Position', 'Level', 'Account Status', 'Network Size', 'Generated Profit', 'Total Earnings'];
     const rows = filteredUsers.map(u => [
       u.id,
       `"${u.fullName}"`,
@@ -530,6 +533,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
       u.accountMode || 'live',
       u.callexDepositsUsdt ?? 0,
       u.callexWeeklyProfitUsdt ?? 0,
+      u.callexWeeklyTotalProfitUsdt ?? 0,
       u.callexWeekProfitUsdt ?? 0,
       u.callexCopyProfitUsdt ?? 0,
       u.callexTotalBalanceUsdt ?? 0,
@@ -827,7 +831,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                       <td className="py-3.5 px-4 font-mono text-emerald-400 whitespace-nowrap" dir="ltr">
                         <div title="سود هفته (سود کل − سود کل تا هفتهٔ گذشته)">+${(u.callexWeeklyProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div>
                         <div className="text-[10px] text-slate-400 font-normal">
-                          M: +${(u.callexWeekProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Cum: ${(u.callexCopyProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          WΣ: ${(u.callexWeeklyTotalProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · M: +${(u.callexWeekProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} · Cum: ${(u.callexCopyProfitUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </div>
                         {u.callexSyncStatus === 'gap_review' && (u.callexPendingReviewProfitUsdt ?? 0) > 0 && (
                           <div className="mt-1 flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
@@ -1153,7 +1157,7 @@ export const AdminUsersPage: React.FC<AdminUsersPageProps> = ({
                     ${(selectedUser.callexTotalBalanceUsdt ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDT
                   </div>
                   <div className="text-[11px] text-slate-400 font-mono" dir="ltr">
-                    Dep: ${(selectedUser.callexDepositsUsdt ?? 0).toFixed(2)} · Week: +${(selectedUser.callexWeeklyProfitUsdt ?? 0).toFixed(2)} · Month: +${(selectedUser.callexWeekProfitUsdt ?? 0).toFixed(2)} · Cum: +${(selectedUser.callexCopyProfitUsdt ?? 0).toFixed(2)}
+                    Dep: ${(selectedUser.callexDepositsUsdt ?? 0).toFixed(2)} · Week: +${(selectedUser.callexWeeklyProfitUsdt ?? 0).toFixed(2)} · WeekΣ: ${(selectedUser.callexWeeklyTotalProfitUsdt ?? 0).toFixed(2)} · Month: +${(selectedUser.callexWeekProfitUsdt ?? 0).toFixed(2)} · Cum: +${(selectedUser.callexCopyProfitUsdt ?? 0).toFixed(2)}
                   </div>
                   {selectedUser.callexSyncStatus && selectedUser.callexSyncStatus !== 'ok' && (
                     <div className="flex items-center gap-1.5 pt-0.5">

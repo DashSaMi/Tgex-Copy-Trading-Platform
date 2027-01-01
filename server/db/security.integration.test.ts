@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import net from 'node:net';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import express from 'express';
 
@@ -386,6 +387,50 @@ test('S-4 #8: unauthorized Callex operations cannot inject profit', async () => 
 });
 
 // ============================================================
+// 8b. Withdrawals are limited to commission / network-building earnings.
+// ============================================================
+test('S-4 #8b: withdrawals cannot touch Callex deposits or copy-trading profit', async () => {
+  reset();
+  const u = addActive({ id: 'WD1', email: 'wd1@sec.test', profitUsdt: 1000 });
+  const token = tokenFor(u.id);
+  getDb().prepare('DELETE FROM withdrawals WHERE user_id = ?').run(u.id);
+  // Only $10 commission is withdrawable, despite $50k deposit + $50k copy profit.
+  getDb().prepare(
+    'UPDATE users SET total_earnings_usdt = ?, callex_deposits_usdt = ?, callex_copy_profit_usdt = ?, callex_total_balance_usdt = ? WHERE id = ?'
+  ).run(10, 50000, 50000, 100000, u.id);
+
+  const body = (id: string, amountUsdt: number) => ({
+    id,
+    userId: u.id,
+    walletAddress: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+    amountUsdt,
+    networkType: 'USDT (TRC20)'
+  });
+
+  const over = await call('POST', '/withdrawals', body('wreq_over', 100), token);
+  assert.equal(over.status, 400, 'deposit/copy profit is not withdrawable');
+  assert.equal(over.body?.code, 'INSUFFICIENT_WITHDRAWABLE_BALANCE');
+
+  const first = await call('POST', '/withdrawals', body('wreq_1', 6), token);
+  assert.equal(first.status, 200);
+  assert.equal(first.body?.data?.amountUsdt, 6);
+
+  const replay = await call('POST', '/withdrawals', body('wreq_1', 6), token);
+  assert.equal(replay.status, 409, 'a member cannot overwrite an existing withdrawal by replaying its id');
+
+  const second = await call('POST', '/withdrawals', body('wreq_2', 5), token);
+  assert.equal(second.status, 400, 'pending withdrawal locks the remaining commission balance');
+
+  const remaining = await call('POST', '/withdrawals', body('wreq_3', 4), token);
+  assert.equal(remaining.status, 200);
+
+  const exhausted = await call('POST', '/withdrawals', body('wreq_4', 1), token);
+  assert.equal(exhausted.status, 400);
+
+  getDb().prepare('DELETE FROM withdrawals WHERE user_id = ?').run(u.id);
+});
+
+// ============================================================
 // 9. Cross-actor placement request replay is rejected.
 // ============================================================
 test('S-3 #9: placement requestId is bound to actor and target; same-actor retry still works', async () => {
@@ -630,5 +675,136 @@ test('admin session persists via HttpOnly cookie across refresh, validates on re
   } finally {
     child.kill('SIGTERM');
     await new Promise(r => { child.once('exit', r); setTimeout(r, 2000); });
+  }
+});
+
+// ============================================================
+// 13. Real /api/exchange/user-summary split: live visit vs admin weekly sync.
+// ============================================================
+test('exchange user-summary: live visits refresh deposits/balance only; weekly mode requires admin and updates profit', async () => {
+  reset();
+  const liveUser = addActive({ id: 'EXLIVE', email: 'live-route@sec.test', profitUsdt: 1100 });
+  getDb().prepare(
+    `UPDATE users SET callex_deposits_usdt = 500, callex_copy_profit_usdt = 1100,
+      callex_cumulative_profit_usdt = 1100, callex_total_balance_usdt = 1600,
+      callex_week_profit_usdt = 1100, profit_usdt = 1100,
+      callex_prev_cumulative_usdt = 1100, callex_last_period_key = ?,
+      callex_week_key = '2000-W01', callex_weekly_profit_usdt = 500,
+      callex_weekly_total_profit_usdt = 1100, callex_synced_at = '2026-12-31T00:00:00.000Z'
+     WHERE id = ?`
+  ).run(new Date().toISOString().slice(0, 7), liveUser.id);
+
+  const mockCallex = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true,
+      data: {
+        email: 'live-route@sec.test',
+        total_deposits: 750,
+        total_copytrade_profit: 5000,
+        total_balance: 5750
+      }
+    }));
+  });
+  await new Promise<void>((resolve) => mockCallex.listen(0, '127.0.0.1', () => resolve()));
+  const mockPort = (mockCallex.address() as any).port;
+
+  const livePort = await getFreePort();
+  const adminEmail = 'exchange-admin@sec.test';
+  const adminPassword = 'ExchangeAdminPass1!';
+  const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      DB_FILE: STAGING_DB,
+      PORT: String(livePort),
+      ADMIN_SESSION_SECRET: 'test-exchange-secret',
+      ADMIN_EMAIL: adminEmail,
+      ADMIN_PASSWORD: adminPassword,
+      EXCHANGE_API_KEY: 'test-callex-token',
+      EXCHANGE_API_URL: `http://127.0.0.1:${mockPort}/summary`
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let stderr = '';
+  child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
+  const liveBase = `http://127.0.0.1:${livePort}`;
+  const waitUntilReady = async () => {
+    for (let i = 0; i < 100; i++) {
+      try {
+        const r = await fetch(`${liveBase}/api/health`);
+        if (r.ok) return;
+      } catch { /* not listening yet */ }
+      await new Promise(r => setTimeout(r, 100));
+    }
+    throw new Error(`server did not start: ${stderr.slice(-1000)}`);
+  };
+
+  try {
+    await waitUntilReady();
+
+    // Member visit / dashboard live sync: no admin auth, deposit + balance only.
+    const liveRes = await fetch(`${liveBase}/api/exchange/user-summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'live-route@sec.test' })
+    });
+    assert.equal(liveRes.status, 200);
+    const liveBody: any = await liveRes.json();
+    assert.equal(liveBody.mode, 'live');
+    assert.equal(liveBody.registered, true);
+
+    const adminLogin = await fetch(`${liveBase}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: adminEmail, password: adminPassword })
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = (await adminLogin.json()).token;
+    assert.ok(adminToken);
+
+    const fetchStoredUser = async () => {
+      const r = await fetch(`${liveBase}/api/db/users/${liveUser.id}`, {
+        headers: { Authorization: `Bearer ${adminToken}` }
+      });
+      assert.equal(r.status, 200);
+      return (await r.json()).data;
+    };
+
+    const afterLive = await fetchStoredUser();
+    assert.equal(afterLive.callexDepositsUsdt, 750, 'live sync updates deposits');
+    assert.equal(afterLive.callexTotalBalanceUsdt, 5750, 'live sync updates account balance');
+    assert.equal(afterLive.callexCopyProfitUsdt, 1100, 'live sync preserves copy-trading profit');
+    assert.equal(afterLive.callexWeeklyProfitUsdt, 500, 'live sync preserves current-week profit');
+    assert.equal(afterLive.callexWeeklyTotalProfitUsdt, 1100, 'live sync preserves cumulative weekly profit');
+    assert.equal(afterLive.callexWeekProfitUsdt, 1100, 'live sync preserves monthly commission basis');
+
+    // Weekly profit mode is rejected without an admin token.
+    const unauthWeekly = await fetch(`${liveBase}/api/exchange/user-summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'live-route@sec.test', mode: 'weekly' })
+    });
+    assert.equal(unauthWeekly.status, 401);
+
+    // Admin weekly sync updates copy-trading profit, current-week and cumulative weekly profit.
+    const weeklyRes = await fetch(`${liveBase}/api/exchange/user-summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+      body: JSON.stringify({ email: 'live-route@sec.test', mode: 'weekly' })
+    });
+    assert.equal(weeklyRes.status, 200);
+    const weeklyBody: any = await weeklyRes.json();
+    assert.equal(weeklyBody.mode, 'weekly');
+
+    const afterWeekly = await fetchStoredUser();
+    assert.equal(afterWeekly.callexCopyProfitUsdt, 5000);
+    assert.equal(afterWeekly.callexWeeklyProfitUsdt, 3900, '5000 − 1100 = 3900 current week');
+    assert.equal(afterWeekly.callexWeeklyTotalProfitUsdt, 5000, '1100 + 3900 = 5000 cumulative weekly');
+    assert.equal(afterWeekly.callexWeekProfitUsdt, 5000, 'monthly period accumulation updated');
+  } finally {
+    child.kill('SIGTERM');
+    await new Promise(r => { child.once('exit', r); setTimeout(r, 2000); });
+    await new Promise<void>((resolve) => mockCallex.close(() => resolve()));
   }
 });

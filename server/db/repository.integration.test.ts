@@ -75,6 +75,13 @@ function addUser(o: {
   callexWeekProfitUsdt?: number;
   callexWeekKey?: string | null;
   callexWeeklyProfitUsdt?: number;
+  callexWeeklyTotalProfitUsdt?: number;
+  callexDepositsUsdt?: number;
+  callexCopyProfitUsdt?: number;
+  callexCumulativeProfitUsdt?: number;
+  callexTotalBalanceUsdt?: number;
+  callexSyncedAt?: string;
+  totalEarningsUsdt?: number;
 }) {
   seq += 1;
   const id = o.id || `TST-${seq}`;
@@ -96,11 +103,18 @@ function addUser(o: {
     activeCapitalUsdt: o.activeCapitalUsdt ?? 100,
     volumeUsdt: o.volumeUsdt ?? 0,
     profitUsdt: o.profitUsdt ?? 0,
+    totalEarningsUsdt: o.totalEarningsUsdt ?? 0,
+    callexDepositsUsdt: o.callexDepositsUsdt ?? 0,
+    callexCopyProfitUsdt: o.callexCopyProfitUsdt ?? 0,
+    callexCumulativeProfitUsdt: o.callexCumulativeProfitUsdt ?? 0,
+    callexTotalBalanceUsdt: o.callexTotalBalanceUsdt ?? 0,
+    callexSyncedAt: o.callexSyncedAt,
     callexLastPeriodKey: o.callexLastPeriodKey ?? null,
     callexPrevCumulativeUsdt: o.callexPrevCumulativeUsdt ?? 0,
     callexWeekProfitUsdt: o.callexWeekProfitUsdt ?? 0,
     callexWeekKey: o.callexWeekKey ?? null,
-    callexWeeklyProfitUsdt: o.callexWeeklyProfitUsdt ?? 0
+    callexWeeklyProfitUsdt: o.callexWeeklyProfitUsdt ?? 0,
+    callexWeeklyTotalProfitUsdt: o.callexWeeklyTotalProfitUsdt ?? 0
   }, { trustedPlacementWrite: true });
 }
 
@@ -348,6 +362,99 @@ test('integration: pressing the weekly Callex sync twice in the same week is a n
   // More profit earned later the SAME week: the weekly figure only grows by the new delta.
   const third = repo.applyCallexSummary('w2@staging.test', { total_deposits: 0, total_copytrade_profit: 1900 })!;
   assert.equal(third.callexWeeklyProfitUsdt, 900, 'weekly accumulates 800 + (1900 − 1800) = 900 within the week');
+});
+
+test('integration: cumulative weekly Callex profit = week 1 + week 2 + week 3 ...', () => {
+  resetStaging();
+  // Week 1: first admin sync records the initial profit as week 1.
+  addUser({ id: 'TST-WT1', email: 'wt1@staging.test' });
+  const week1 = repo.applyCallexSummary('wt1@staging.test', { total_deposits: 1000, total_copytrade_profit: 600 })!;
+  assert.equal(week1.callexWeeklyProfitUsdt, 600);
+  assert.equal(week1.callexWeeklyTotalProfitUsdt, 600);
+
+  // Week 2: previous week had $600 cumulative; new cumulative $1100 => +$500.
+  resetStaging();
+  addUser({
+    id: 'TST-WT2',
+    email: 'wt2@staging.test',
+    callexLastPeriodKey: PERIOD,
+    callexPrevCumulativeUsdt: 600,
+    callexWeekProfitUsdt: 600,
+    callexCumulativeProfitUsdt: 600,
+    callexCopyProfitUsdt: 600,
+    callexWeekKey: '2000-W01',
+    callexWeeklyProfitUsdt: 600,
+    callexWeeklyTotalProfitUsdt: 600
+  });
+  const week2 = repo.applyCallexSummary('wt2@staging.test', { total_deposits: 1000, total_copytrade_profit: 1100 })!;
+  assert.equal(week2.callexWeeklyProfitUsdt, 500);
+  assert.equal(week2.callexWeeklyTotalProfitUsdt, 1100, 'week 1 ($600) + week 2 ($500) = $1100');
+
+  // Pressing again in the same week with the same cumulative must not double-count.
+  const repeat = repo.applyCallexSummary('wt2@staging.test', { total_deposits: 1000, total_copytrade_profit: 1100 })!;
+  assert.equal(repeat.callexWeeklyProfitUsdt, 500);
+  assert.equal(repeat.callexWeeklyTotalProfitUsdt, 1100);
+
+  // Profit grows later in the same week: only the new increment is added.
+  const grown = repo.applyCallexSummary('wt2@staging.test', { total_deposits: 1000, total_copytrade_profit: 1200 })!;
+  assert.equal(grown.callexWeeklyProfitUsdt, 600);
+  assert.equal(grown.callexWeeklyTotalProfitUsdt, 1200);
+
+  // Simulate a new week boundary while keeping the stored previous cumulative ($1200).
+  getDb().prepare("UPDATE users SET callex_week_key = '2000-W01' WHERE id = 'TST-WT2'").run();
+  const week3 = repo.applyCallexSummary('wt2@staging.test', { total_deposits: 1000, total_copytrade_profit: 1350 })!;
+  assert.equal(week3.callexWeeklyProfitUsdt, 150);
+  assert.equal(week3.callexWeeklyTotalProfitUsdt, 1350, 'week 1 + week 2 + week 3 = $1350');
+});
+
+test('integration: live Callex snapshot updates deposit/balance only and preserves weekly profit', () => {
+  resetStaging();
+  addUser({
+    id: 'TST-LIVE',
+    email: 'live@staging.test',
+    profitUsdt: 1100,
+    totalEarningsUsdt: 42,
+    volumeUsdt: 500,
+    callexDepositsUsdt: 500,
+    callexCopyProfitUsdt: 1100,
+    callexCumulativeProfitUsdt: 1100,
+    callexTotalBalanceUsdt: 1600,
+    callexLastPeriodKey: PERIOD,
+    callexPrevCumulativeUsdt: 1100,
+    callexWeekProfitUsdt: 1100,
+    callexWeekKey: '2000-W01',
+    callexWeeklyProfitUsdt: 500,
+    callexWeeklyTotalProfitUsdt: 1100,
+    callexSyncedAt: '2027-01-01T00:00:00.000Z'
+  });
+
+  const live = repo.applyCallexLiveSnapshot('live@staging.test', {
+    total_deposits: 750,
+    total_balance: 5000,
+    registered: true,
+    syncedAt: '2027-01-02T00:00:00.000Z'
+  })!;
+  assert.equal(live.callexDepositsUsdt, 750, 'deposit updates live');
+  assert.equal(live.volumeUsdt, 750, 'volume mirrors the live deposit');
+  assert.equal(live.callexTotalBalanceUsdt, 5000, 'account balance updates live');
+  assert.equal(live.callexSyncedAt, '2027-01-02T00:00:00.000Z');
+  assert.equal(live.callexCopyProfitUsdt, 1100, 'copy-trading profit stays at the weekly-synced value');
+  assert.equal(live.callexCumulativeProfitUsdt, 1100);
+  assert.equal(live.callexWeekProfitUsdt, 1100, 'monthly commission basis untouched');
+  assert.equal(live.profitUsdt, 1100);
+  assert.equal(live.callexWeeklyProfitUsdt, 500, 'current-week profit untouched');
+  assert.equal(live.callexWeeklyTotalProfitUsdt, 1100, 'cumulative weekly profit untouched');
+  assert.equal(live.totalEarningsUsdt, 42, 'commissions untouched');
+
+  const unlinked = repo.applyCallexLiveSnapshot('live@staging.test', {
+    total_deposits: 0,
+    total_balance: 0,
+    registered: false,
+    syncedAt: '2027-01-03T00:00:00.000Z'
+  })!;
+  assert.equal(unlinked.callexDepositsUsdt, 750, 'an unregistered lookup never zeros stored deposits');
+  assert.equal(unlinked.callexTotalBalanceUsdt, 5000);
+  assert.equal(unlinked.callexCopyProfitUsdt, 1100);
 });
 
 // ============================================================

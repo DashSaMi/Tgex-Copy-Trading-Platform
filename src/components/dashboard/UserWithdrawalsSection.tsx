@@ -136,7 +136,18 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
       setAmountInput('');
       loadUserRequests();
     } catch (err) {
-      showNotification(isRtl ? 'خطا در ثبت درخواست. لطفاً دوباره تلاش فرمایید.' : 'Error submitting request. Please try again.', 'error');
+      const serverMessage = err instanceof Error ? err.message : '';
+      const isBalanceError = /available commission balance|INSUFFICIENT_WITHDRAWABLE_BALANCE/i.test(serverMessage);
+      showNotification(
+        isBalanceError
+          ? isRtl
+            ? `مبلغ درخواستی بیشتر از موجودی قابل برداشت کمیسیون شماست. ${serverMessage}`
+            : serverMessage
+          : isRtl
+            ? 'خطا در ثبت درخواست. لطفاً دوباره تلاش فرمایید.'
+            : 'Error submitting request. Please try again.',
+        'error'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -203,6 +214,17 @@ export const UserWithdrawalsSection: React.FC<UserWithdrawalsSectionProps> = ({ 
               </div>
             );
           })()}
+        </div>
+      </div>
+
+      {/* Commission-only withdrawal notice */}
+      <div className="p-4 rounded-2xl bg-amber-950/25 border border-amber-500/30 text-xs text-amber-100 flex items-start gap-3">
+        <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        <div className="space-y-1">
+          <div className="font-bold text-amber-300">{t('dash.withdraw.commission_only_title')}</div>
+          <p className="text-[11px] leading-relaxed text-amber-100/85">
+            {t('dash.withdraw.commission_only_desc')}
+          </p>
         </div>
       </div>
 

@@ -230,6 +230,26 @@ export function computePeriodProfit(
   };
 }
 
+/**
+ * Cumulative weekly Callex profit (week 1 + week 2 + ...).
+ * Within the same week only the increase over the already-recorded weekly
+ * profit is added; on a new week the fresh weekly delta is appended.
+ */
+export function computeCumulativeWeeklyProfit(
+  existingWeeklyTotal: number,
+  previousWeeklyProfit: number,
+  newWeeklyProfit: number,
+  sameWeek: boolean
+): number {
+  const baseCents = Math.max(0, toCentsExact(existingWeeklyTotal));
+  const prevCents = Math.max(0, toCentsExact(previousWeeklyProfit));
+  const nextCents = Math.max(0, toCentsExact(newWeeklyProfit));
+  const totalCents = sameWeek
+    ? Math.max(0, baseCents + (nextCents - prevCents))
+    : baseCents + nextCents;
+  return totalCents / 100;
+}
+
 // ------------------------------------------------------------
 // Minimal structural user shape required by the engine.
 // Both `DbUser` (server) and `DbUserEntity` (browser) satisfy it.

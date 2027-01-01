@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   User,
@@ -129,6 +129,12 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   // «سود هفته»: تفاضل سود تجمعیِ کلکس از هفتهٔ گذشته تاکنون (سود کل الان − سود کل تا هفتهٔ گذشته).
   const callexWeeklyProfit =
     relationalData?.user?.callexWeeklyProfitUsdt ?? user.callexWeeklyProfitUsdt ?? callexWeekProfit ?? 0;
+  // «سود هفتگی تجمعی»: مجموع سود همه هفته‌های ثبت‌شده (هفته ۱ + هفته ۲ + ...).
+  const callexWeeklyTotalProfit =
+    relationalData?.user?.callexWeeklyTotalProfitUsdt ??
+    user.callexWeeklyTotalProfitUsdt ??
+    callexProfit ??
+    0;
   const callexBalance =
     relationalData?.user?.callexTotalBalanceUsdt ??
     user.callexTotalBalanceUsdt ??
@@ -178,6 +184,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
     callexCopyProfitUsdt: callexProfit,
     callexWeekProfitUsdt: callexWeekProfit,
     callexWeeklyProfitUsdt: callexWeeklyProfit,
+    callexWeeklyTotalProfitUsdt: callexWeeklyTotalProfit,
     callexTotalBalanceUsdt: callexBalance,
     callexRegistered,
     callexSyncedAt
@@ -196,6 +203,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isSyncingCallex, setIsSyncingCallex] = useState(false);
   const [callexSyncFeedback, setCallexSyncFeedback] = useState<string | null>(null);
+  const liveSyncInFlightRef = useRef(false);
 
   // Listen for real-time user updates triggered by admin actions
   useEffect(() => {
@@ -219,17 +227,17 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   }, [user, onUserUpdate]);
 
   const handleSyncCallex = async (silent = false) => {
-    if (!activeUser.email || activeUser.accountMode === 'test' || isSyncingCallex) return;
-    if (!silent) {
-      setIsSyncingCallex(true);
-      setCallexSyncFeedback(null);
-    }
+    if (!activeUser.email || activeUser.accountMode === 'test' || liveSyncInFlightRef.current) return;
+    liveSyncInFlightRef.current = true;
+    setIsSyncingCallex(true);
+    if (!silent) setCallexSyncFeedback(null);
     try {
+      // Live mode: refresh deposits / Callex account balance only. Copy-trading
+      // profit and weekly profit are updated solely by the admin weekly sync.
       const res = await callexService.fetchUserSummary(activeUser.email);
-      if (res.success && res.data) {
-        const updatedDb = databaseService.applyCallexSummary(activeUser.email, {
+      if (res.success && res.data && res.registered) {
+        const updatedDb = databaseService.applyCallexLiveSnapshot(activeUser.email, {
           total_deposits: res.data.total_deposits,
-          total_copytrade_profit: res.data.total_copytrade_profit,
           total_balance: res.data.total_balance,
           registered: res.registered,
           syncedAt: res.syncedAt
@@ -238,11 +246,17 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
           ...user,
           accountMode: 'live',
           networkVolumeUsdt: updatedDb?.volumeUsdt ?? res.data.total_deposits,
-          networkProfitUsdt: updatedDb?.profitUsdt ?? res.data.total_copytrade_profit,
-          callexDepositsUsdt: res.data.total_deposits,
-          callexCopyProfitUsdt: res.data.total_copytrade_profit,
-          callexWeekProfitUsdt: updatedDb?.callexWeekProfitUsdt ?? updatedDb?.profitUsdt ?? 0,
-          callexTotalBalanceUsdt: res.data.total_balance,
+          callexDepositsUsdt: updatedDb?.callexDepositsUsdt ?? res.data.total_deposits,
+          callexCopyProfitUsdt:
+            updatedDb?.callexCumulativeProfitUsdt ??
+            updatedDb?.callexCopyProfitUsdt ??
+            user.callexCopyProfitUsdt ??
+            0,
+          callexWeekProfitUsdt: updatedDb?.callexWeekProfitUsdt ?? user.callexWeekProfitUsdt ?? 0,
+          callexWeeklyProfitUsdt: updatedDb?.callexWeeklyProfitUsdt ?? user.callexWeeklyProfitUsdt ?? 0,
+          callexWeeklyTotalProfitUsdt:
+            updatedDb?.callexWeeklyTotalProfitUsdt ?? user.callexWeeklyTotalProfitUsdt ?? 0,
+          callexTotalBalanceUsdt: updatedDb?.callexTotalBalanceUsdt ?? res.data.total_balance,
           callexRegistered: res.registered,
           callexSyncedAt: res.syncedAt,
           totalEarningsUsdt: updatedDb?.totalEarningsUsdt ?? user.totalEarningsUsdt,
@@ -252,31 +266,40 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         setDbTick((prev) => prev + 1);
         if (!silent) {
           setCallexSyncFeedback(
-            res.registered
-              ? isFa
-                ? 'موجودی واقعی با کلکس همگام‌سازی شد'
-                : 'Synced with Callex'
-              : isFa
-                ? 'حساب در کلکس ثبت نشده (موجودی $0.00)'
-                : 'Not registered on Callex ($0.00)'
+            isFa
+              ? 'اطلاعات حساب و واریز از کلکس همگام‌سازی شد (سود کپی‌ترید هفتگی توسط مدیریت به‌روزرسانی می‌شود)'
+              : 'Account and deposit info synced from Callex (copy-trading profit updates weekly via admin sync)'
           );
           setTimeout(() => setCallexSyncFeedback(null), 4000);
         }
+      } else if (!silent) {
+        setCallexSyncFeedback(
+          res.success && !res.registered
+            ? isFa
+              ? 'حساب در کلکس ثبت نشده است'
+              : 'Not registered on Callex'
+            : res.message || (isFa ? 'خطا در ارتباط با کلکس' : 'Callex sync failed')
+        );
+        setTimeout(() => setCallexSyncFeedback(null), 4000);
       }
     } catch {
       if (!silent) {
         setCallexSyncFeedback(isFa ? 'خطا در ارتباط با کلکس' : 'Callex sync failed');
+        setTimeout(() => setCallexSyncFeedback(null), 4000);
       }
     } finally {
-      if (!silent) setIsSyncingCallex(false);
+      liveSyncInFlightRef.current = false;
+      setIsSyncingCallex(false);
     }
   };
 
+  // Every dashboard visit refreshes live deposit/account info from Callex.
+  // Profit fields stay untouched until the admin weekly sync runs.
   useEffect(() => {
-    if (accountMode !== 'test' && user.email && !callexSyncedAt) {
-      handleSyncCallex(true);
+    if (accountMode !== 'test' && user.email) {
+      void handleSyncCallex(true);
     }
-  }, [user.email]);
+  }, [user.email, accountMode]);
 
   const referralCode = activeUser.referralCode;
   const placementCode = activeUser.placementParentId;
@@ -678,13 +701,9 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                             {isFa ? 'واریز اولیه:' : 'Dep:'} ${callexDeposits.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono tabular-nums text-emerald-400 font-semibold" dir="ltr" title={isFa ? 'سود کل (سود تجمعی کپی‌ترید از کلکس)' : 'All profit (cumulative copy-trade profit)'}>
-                            {isFa ? 'سود کل:' : 'All Profit:'} ${callexProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </span>
-                          <span className="font-mono tabular-nums text-cyan-300 font-semibold" dir="ltr" title={isFa ? 'سود هفته (سود کل − سود کل تا هفتهٔ گذشته)' : 'Weekly profit (all profit − all profit up to last week)'}>
-                            {isFa ? 'سود هفته:' : 'Week Profit:'} +${callexWeeklyProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                          </span>
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                          <span>{isFa ? 'واریز و موجودی: همگام‌سازی زنده' : 'Deposit & balance: live sync'}</span>
+                          <span>{isFa ? 'سود کپی‌ترید: همگام‌سازی هفتگی' : 'Copy profit: weekly sync'}</span>
                         </div>
                       </div>
                       {callexSyncFeedback && (
@@ -768,6 +787,63 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                         <span className="font-mono tabular-nums text-slate-300 shrink-0">
                           {directNet}/20 {isFa ? 'جایگاه' : 'slots'}
                         </span>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Callex Copy-Trading Profit Breakdown: total, cumulative weekly, current week */}
+                  <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {/* Total Copy-Trading Profit */}
+                    <div className="p-5 rounded-2xl bg-[#0B0F17] border border-white/[0.08] flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between text-xs text-slate-400">
+                        <span className="truncate">
+                          {isFa ? 'سود کل کپی‌ترید' : 'Total Copy-Trading Profit'}
+                        </span>
+                        <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
+                      </div>
+                      <div className="text-2xl sm:text-[26px] font-bold text-emerald-400 font-mono tabular-nums" dir="ltr">
+                        ${callexProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                      <div className="text-[11px] text-slate-400 border-t border-white/[0.06] pt-2.5 leading-relaxed">
+                        {isFa
+                          ? 'سود تجمعی کپی‌ترید کلکس — با همگام‌سازی هفتگی مدیریت به‌روزرسانی می‌شود.'
+                          : 'Cumulative Callex copy-trading profit — updated by the admin weekly sync.'}
+                      </div>
+                    </div>
+
+                    {/* Cumulative Weekly Profit */}
+                    <div className="p-5 rounded-2xl bg-[#0B0F17] border border-white/[0.08] flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between text-xs text-slate-400">
+                        <span className="truncate">
+                          {isFa ? 'سود هفتگی تجمعی' : 'Cumulative Weekly Profit'}
+                        </span>
+                        <Layers className="w-4 h-4 text-cyan-400 shrink-0" />
+                      </div>
+                      <div className="text-2xl sm:text-[26px] font-bold text-cyan-300 font-mono tabular-nums" dir="ltr">
+                        ${callexWeeklyTotalProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                      <div className="text-[11px] text-slate-400 border-t border-white/[0.06] pt-2.5 leading-relaxed">
+                        {isFa
+                          ? 'مجموع سود هفته‌های ثبت‌شده (هفته ۱ + هفته ۲ + هفته ۳ + ...)'
+                          : 'Sum of recorded weeks (Week 1 + Week 2 + Week 3 + ...)'}
+                      </div>
+                    </div>
+
+                    {/* Current Week Profit */}
+                    <div className="p-5 rounded-2xl bg-[#0B0F17] border border-white/[0.08] flex flex-col justify-between gap-3">
+                      <div className="flex items-center justify-between text-xs text-slate-400">
+                        <span className="truncate">
+                          {isFa ? 'سود هفته جاری' : 'Current Week Profit'}
+                        </span>
+                        <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                      </div>
+                      <div className="text-2xl sm:text-[26px] font-bold text-amber-300 font-mono tabular-nums" dir="ltr">
+                        +${callexWeeklyProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                      <div className="text-[11px] text-slate-400 border-t border-white/[0.06] pt-2.5 leading-relaxed">
+                        {isFa
+                          ? 'سود ثبت‌شده در هفته جاری (از آخرین همگام‌سازی هفتگی)'
+                          : 'Profit recorded in the current week (since the last weekly sync)'}
                       </div>
                     </div>
                   </section>

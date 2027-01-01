@@ -192,6 +192,7 @@ export interface User {
   callexWeekProfitUsdt?: number;
   callexWeekKey?: string | null;
   callexWeeklyProfitUsdt?: number;
+  callexWeeklyTotalProfitUsdt?: number;
   callexRegistered?: boolean;
 }
 
@@ -643,6 +644,7 @@ export interface AdminUserItem {
   callexWeekProfitUsdt?: number;
   callexWeekKey?: string | null;
   callexWeeklyProfitUsdt?: number;
+  callexWeeklyTotalProfitUsdt?: number;
   callexRegistered?: boolean;
   callexSyncStatus?: string | null;
   callexPendingReviewProfitUsdt?: number;

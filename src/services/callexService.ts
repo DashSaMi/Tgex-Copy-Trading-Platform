@@ -11,6 +11,7 @@ export interface CallexSummaryResponse {
   success: boolean;
   configured: boolean;
   registered: boolean;
+  mode?: 'live' | 'weekly';
   syncedAt: string;
   data: CallexUserSummary;
   message?: string;
@@ -72,7 +73,10 @@ class CallexService {
     }
   }
 
-  async fetchUserSummary(email: string): Promise<CallexSummaryResponse> {
+  async fetchUserSummary(
+    email: string,
+    options?: { mode?: 'live' | 'weekly'; adminToken?: string }
+  ): Promise<CallexSummaryResponse> {
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       return {
@@ -91,10 +95,15 @@ class CallexService {
     }
 
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (options?.adminToken) headers.Authorization = `Bearer ${options.adminToken}`;
       const res = await fetch(PLATFORM_MODE_CONFIG.CALLEX_PROXY_SUMMARY_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail })
+        headers,
+        body: JSON.stringify({
+          email: cleanEmail,
+          ...(options?.mode ? { mode: options.mode } : {})
+        })
       });
       const json = await res.json();
       if (!res.ok) {

@@ -277,6 +277,10 @@ function buildUserFromDbEntity(dbUser: DbUserEntity, overrides?: Partial<User>):
     accountMode: dbUser.accountMode || 'live',
     callexDepositsUsdt: deposits,
     callexCopyProfitUsdt: copyProfit,
+    callexWeekProfitUsdt: dbUser.callexWeekProfitUsdt ?? dbUser.profitUsdt ?? 0,
+    callexWeekKey: dbUser.callexWeekKey ?? null,
+    callexWeeklyProfitUsdt: dbUser.callexWeeklyProfitUsdt ?? 0,
+    callexWeeklyTotalProfitUsdt: dbUser.callexWeeklyTotalProfitUsdt ?? copyProfit,
     callexTotalBalanceUsdt: totalBal,
     callexSyncedAt: dbUser.callexSyncedAt,
     callexRegistered: dbUser.callexRegistered,
@@ -500,14 +504,14 @@ export class MockAuthService implements IAuthService {
       databaseService.upsertUser(dbUser);
     }
 
-    // Sync real Callex balance & copytrade profit for live accounts
+    // Live-sync Callex account/deposit info only; copy-trading profit and
+    // weekly profit are refreshed exclusively by the admin Callex sync.
     if ((dbUser?.accountMode || updatedUser.accountMode || 'live') !== 'test') {
       const callexRes = await callexService.fetchUserSummary(email);
-      if (callexRes.success && callexRes.data) {
+      if (callexRes.success && callexRes.data && callexRes.registered) {
         if (dbUser) {
-          dbUser = databaseService.applyCallexSummary(email, {
+          dbUser = databaseService.applyCallexLiveSnapshot(email, {
             total_deposits: callexRes.data.total_deposits,
-            total_copytrade_profit: callexRes.data.total_copytrade_profit,
             total_balance: callexRes.data.total_balance,
             registered: callexRes.registered,
             syncedAt: callexRes.syncedAt
@@ -518,9 +522,7 @@ export class MockAuthService implements IAuthService {
             ...updatedUser,
             accountMode: 'live',
             networkVolumeUsdt: callexRes.data.total_deposits,
-            networkProfitUsdt: callexRes.data.total_copytrade_profit,
             callexDepositsUsdt: callexRes.data.total_deposits,
-            callexCopyProfitUsdt: callexRes.data.total_copytrade_profit,
             callexTotalBalanceUsdt: callexRes.data.total_balance,
             callexSyncedAt: callexRes.syncedAt,
             callexRegistered: callexRes.registered
@@ -760,10 +762,9 @@ export class MockAuthService implements IAuthService {
       dbUser = databaseService.seedTestAccountBalance(email, payload.testBalanceUsdt ?? 0, 0) || dbUser;
     } else {
       const callexRes = await callexService.fetchUserSummary(email);
-      if (callexRes.success && callexRes.data) {
-        dbUser = databaseService.applyCallexSummary(email, {
+      if (callexRes.success && callexRes.data && callexRes.registered) {
+        dbUser = databaseService.applyCallexLiveSnapshot(email, {
           total_deposits: callexRes.data.total_deposits,
-          total_copytrade_profit: callexRes.data.total_copytrade_profit,
           total_balance: callexRes.data.total_balance,
           registered: callexRes.registered,
           syncedAt: callexRes.syncedAt
@@ -1028,10 +1029,9 @@ export class MockAuthService implements IAuthService {
         dbUser = databaseService.seedTestAccountBalance(email, pendingTestDeposit, pendingTestProfit) || dbUser;
       } else if (dbUser.accountMode !== 'test') {
         const callexRes = await callexService.fetchUserSummary(email);
-        if (callexRes.success && callexRes.data) {
-          dbUser = databaseService.applyCallexSummary(email, {
+        if (callexRes.success && callexRes.data && callexRes.registered) {
+          dbUser = databaseService.applyCallexLiveSnapshot(email, {
             total_deposits: callexRes.data.total_deposits,
-            total_copytrade_profit: callexRes.data.total_copytrade_profit,
             total_balance: callexRes.data.total_balance,
             registered: callexRes.registered,
             syncedAt: callexRes.syncedAt
